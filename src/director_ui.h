@@ -1,0 +1,287 @@
+#pragma once
+
+#include "skyrim_cinema/camera_profiles.h"
+#include "skyrim_cinema/edit_sequence.h"
+#include "skyrim_cinema/hotkey_config.h"
+#include "skyrim_cinema/jkl_transport.h"
+#include "skyrim_cinema/key_conflicts.h"
+#include "skyrim_cinema/preflight.h"
+#include "skyrim_cinema/scc_console.h"
+#include "skyrim_cinema/storage_budget.h"
+#include "skyrim_cinema/video_compositor.h"
+#include "skyrim_cinema/video_exporter.h"
+#include "skyrim_cinema/video_player.h"
+#include "skyrim_cinema/video_recorder.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+struct IDXGISwapChain;
+
+namespace skyrim_cinema
+{
+    struct TakeRecord
+    {
+        std::string id;
+        std::string label;
+        std::string profile_name;
+        std::string mode;
+        std::string status;
+        std::string created_utc;
+        double duration_seconds{0.0};
+        std::uint64_t byte_size{0};
+        std::filesystem::path manifest_path;
+        std::filesystem::path mp4_path;
+        int video_width{0};
+        int video_height{0};
+        double video_fps{0.0};
+        bool has_video{false};
+    };
+
+    enum class RebindTarget
+    {
+        none = 0,
+        toggle,
+        rec_start,
+        rec_stop,
+        rec_pause,
+    };
+
+    class DirectorUI final : public ISccCommandTarget
+    {
+    public:
+        void initialize(
+            const std::filesystem::path& ini_path,
+            const std::filesystem::path& profiles_dir,
+            const std::filesystem::path& default_export_dir,
+            const std::filesystem::path& default_takes_dir);
+
+        void set_game_key_bindings(std::vector<GameKeyBinding> bindings);
+        void set_controlmap_rescan_callback(std::function<std::vector<GameKeyBinding>()> fn);
+
+        /// DX11 capture hook called cleanly BEFORE ImGui overlay compositing.
+        void capture_backbuffer_if_recording(
+            ID3D11Device* device,
+            ID3D11DeviceContext* context,
+            IDXGISwapChain* swap_chain,
+            unsigned int backbuffer_w,
+            unsigned int backbuffer_h);
+
+        /// Requests/uploads active NLE monitor video frame to GPU texture before ImGui::NewFrame().
+        void upload_preview_texture(ID3D11Device* device, ID3D11DeviceContext* context);
+
+        /// Releases transient GPU staging/preview textures on DXGI ResizeBuffers.
+        void on_resize_buffers() noexcept;
+
+        /// Advances active recording clock and storage watchdog every frame (even when panel is closed).
+        void tick_recording(double delta_seconds);
+
+        /// Renders non-intrusive top-left HUD badge while recording, paused, low/full storage, or on toast.
+        void render_hud_strip();
+
+        /// Renders the Director panel when `panel_open` is true.
+        void render(bool& panel_open, double delta_seconds);
+
+        /// Renders an independent floating Video Monitor window when detached from Edit (NLE).
+        void render_popout_monitor();
+
+        [[nodiscard]] bool is_rebinding_hotkey() const noexcept { return rebind_target_ != RebindTarget::none; }
+        bool handle_hotkey_rebind(std::uint32_t vk, bool shift, bool ctrl, bool alt);
+        void handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held, bool want_text_input);
+
+        // Recording lifecycle
+        bool start_recording(std::string_view label, std::string* out_message = nullptr);
+        bool stop_recording(bool interrupted_full = false, std::string* out_message = nullptr);
+        bool toggle_recording_pause(std::string* out_message = nullptr);
+
+        void sync_panel_flag(bool open) noexcept { panel_open_ref_ = open; }
+        [[nodiscard]] bool consume_requested_panel_open(bool& out_open) noexcept
+        {
+            if (!panel_open_request_pending_) {
+                return false;
+            }
+            out_open = requested_panel_open_;
+            panel_open_request_pending_ = false;
+            return true;
+        }
+
+        [[nodiscard]] const DirectorSettings& settings() const noexcept { return settings_; }
+        [[nodiscard]] const StorageStatus& storage_status() const noexcept { return storage_status_; }
+
+        // ISccCommandTarget overrides (28 commands)
+        [[nodiscard]] SccResult scc_status() override;
+        [[nodiscard]] SccResult scc_set_panel_open(bool open) override;
+        [[nodiscard]] SccResult scc_set_hotkey(std::string_view which, std::string_view combo) override;
+        [[nodiscard]] SccResult scc_preflight(bool acknowledge) override;
+        [[nodiscard]] SccResult scc_rec_start(std::string_view mode, std::string_view label) override;
+        [[nodiscard]] SccResult scc_rec_stop() override;
+        [[nodiscard]] SccResult scc_rec_toggle_pause() override;
+        [[nodiscard]] SccResult scc_storage(std::string_view subcmd, double value_gb) override;
+        [[nodiscard]] SccResult scc_list_takes() override;
+        [[nodiscard]] SccResult scc_list_profiles() override;
+        [[nodiscard]] SccResult scc_select_profile(std::string_view name) override;
+        [[nodiscard]] SccResult scc_select_rig(std::string_view id_or_index) override;
+        [[nodiscard]] SccResult scc_set_fov(double fov_deg) override;
+        [[nodiscard]] SccResult scc_nle_play(double rate) override;
+        [[nodiscard]] SccResult scc_nle_pause() override;
+        [[nodiscard]] SccResult scc_nle_seek(double seconds) override;
+        [[nodiscard]] SccResult scc_nle_step(int frames) override;
+        [[nodiscard]] SccResult scc_nle_mark(std::string_view action) override;
+        [[nodiscard]] SccResult scc_nle_add_cut() override;
+        [[nodiscard]] SccResult scc_nle_undo() override;
+        [[nodiscard]] SccResult scc_nle_redo() override;
+        [[nodiscard]] SccResult scc_export_cfg(std::string_view key, std::string_view val) override;
+        [[nodiscard]] SccResult scc_export_trigger() override;
+        [[nodiscard]] SccResult scc_trace(std::string_view mode) override;
+        [[nodiscard]] SccResult scc_reload() override;
+        [[nodiscard]] SccResult scc_keys(std::string_view subcmd, std::string_view arg) override;
+
+    private:
+        enum class TimelineDragMode
+        {
+            none = 0,
+            trim_left,
+            trim_right,
+            reorder,
+        };
+
+        struct PendingConflictPrompt
+        {
+            bool active{false};
+            HotkeySlot slot{HotkeySlot::toggle};
+            HotkeyBinding candidate{};
+            HotkeyBinding suggested{};
+            ConflictReport report{};
+        };
+
+        void render_record_tab();
+        void render_edit_tab();
+        void render_export_tab();
+        void render_settings_tab();
+        void render_storage_gauge();
+
+        void render_media_bin(float pane_height);
+        void render_video_monitor_pane(float pane_height, bool allow_popout_btn);
+        void render_video_monitor_canvas(float max_w, float max_h);
+        void render_clip_inspector();
+        void render_visual_timeline(float timeline_height);
+
+        void load_profiles();
+        void scan_takes_directory();
+        void refresh_storage_status();
+        void refresh_conflict_cache();
+        [[nodiscard]] std::filesystem::path find_mp4_for_take(std::string_view take_id) const;
+        [[nodiscard]] std::unordered_map<std::string, std::filesystem::path> build_take_mp4_map() const;
+        [[nodiscard]] bool start_sequence_export(std::string* out_message = nullptr);
+        [[nodiscard]] std::filesystem::path resolved_takes_dir() const;
+        [[nodiscard]] std::filesystem::path resolved_export_dir() const;
+        [[nodiscard]] HotkeyBinding* hotkey_for_target(RebindTarget target) noexcept;
+        [[nodiscard]] HotkeyBinding* hotkey_for_slot(HotkeySlot slot) noexcept;
+        [[nodiscard]] static HotkeySlot slot_for_target(RebindTarget target) noexcept;
+
+        void push_undo_state();
+        void undo_edit();
+        void redo_edit();
+        void sync_sequence_transport();
+        void select_source_take(int take_index);
+        void insert_take_at(int take_index, std::size_t insert_pos, bool full_take = false);
+        void append_marked_cut();
+        void split_selected_at_playhead();
+        void duplicate_selected_clip();
+        void delete_selected_clip();
+        void delete_take_files(int take_index);
+        void save_project_file();
+        void load_project_file();
+        void save_settings_safe(const char* success_message);
+        void sync_text_buffers_from_settings();
+        void show_hud_toast(std::string message, double duration_seconds = 3.5);
+
+        DirectorSettings settings_{};
+        std::filesystem::path ini_path_;
+        std::filesystem::path profiles_dir_;
+        std::filesystem::path default_export_dir_;
+        std::filesystem::path default_takes_dir_;
+
+        std::vector<CameraProfile> profiles_;
+        int selected_profile_{0};
+        int selected_rig_{0};
+
+        PreflightConditions preflight_conditions_{};
+        RecordingMode recording_mode_{RecordingMode::timed};
+        CaptureClock capture_clock_{};
+        bool recording_paused_{false};
+        std::string active_take_id_;
+        std::string active_take_label_;
+        std::filesystem::path active_take_mp4_;
+        std::uint64_t active_take_bytes_{0};
+        double active_take_partial_sec_{0.0};
+        int next_take_number_{1};
+        int capture_res_preset_{1}; // 0=Native, 1=1080p, 2=720p
+        unsigned int last_backbuffer_w_{1920};
+        unsigned int last_backbuffer_h_{1080};
+
+        std::vector<TakeRecord> takes_;
+        int selected_source_take_{-1}; // -1 = synthetic demo-take-01
+
+        StorageStatus storage_status_{};
+        double storage_poll_accum_{0.0};
+        bool full_alert_latched_{false};
+
+        JklTransport source_transport_{};
+        JklTransport sequence_transport_{};
+        EditSequence sequence_{};
+        std::vector<std::vector<EditClip>> undo_stack_;
+        std::vector<std::vector<EditClip>> redo_stack_;
+        int selected_clip_{-1};
+        int next_clip_number_{1};
+        bool preview_sequence_mode_{false};
+
+        // Pro Graphical NLE state
+        int monitor_size_preset_{1}; // 0=Compact, 1=Medium, 2=Large
+        bool popout_monitor_{false};
+        bool show_safe_guides_{true};
+        float timeline_zoom_px_per_sec_{45.0F};
+        bool timeline_snap_{true};
+        TimelineDragMode timeline_drag_mode_{TimelineDragMode::none};
+        std::string drag_clip_id_;
+        Timestamp drag_initial_in_{};
+        Timestamp drag_initial_out_{};
+        float drag_start_mouse_x_{0.0F};
+        std::size_t drag_target_index_{0};
+        bool ruler_scrubbing_{false};
+
+        // Embedded Stage 2 Media Foundation engine
+        VideoRecorder video_recorder_{};
+        VideoPlayer video_player_{};
+        VideoExporter video_exporter_{};
+
+        // Assigned-key conflict analysis & interactive resolution
+        std::vector<GameKeyBinding> game_key_bindings_;
+        std::function<std::vector<GameKeyBinding>()> rescan_controlmap_fn_;
+        std::vector<ConflictReport> slot_conflict_reports_;
+        PendingConflictPrompt conflict_prompt_{};
+
+        RebindTarget rebind_target_{RebindTarget::none};
+        char export_folder_buf_[512]{};
+        char export_filename_buf_[256]{"SkyrimCinemaExport.mp4"};
+        char takes_folder_buf_[512]{};
+        char project_path_buf_[512]{};
+        char media_filter_buf_[128]{};
+        char take_label_buf_[128]{};
+        std::string status_banner_;
+
+        std::string hud_toast_;
+        double hud_toast_timer_{0.0};
+
+        bool panel_open_ref_{false};
+        bool panel_open_request_pending_{false};
+        bool requested_panel_open_{false};
+    };
+} // namespace skyrim_cinema

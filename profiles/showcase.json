@@ -1,0 +1,79 @@
+{
+  "builtin": true,
+  "id": "showcase",
+  "name": "Character showcase",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "rigs": [
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 35.0,
+      "id": "portrait",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        160.0,
+        140.0
+      ],
+      "role": "Front portrait",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 45.0,
+      "id": "three-quarter",
+      "motion": "fixed",
+      "offset": [
+        150.0,
+        150.0,
+        130.0
+      ],
+      "role": "Three-quarter",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 55.0,
+      "id": "full-body",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        350.0,
+        100.0
+      ],
+      "role": "Full body",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 50.0,
+      "id": "orbit",
+      "motion": "orbit",
+      "offset": [
+        0.0,
+        300.0,
+        140.0
+      ],
+      "role": "Orbit",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "rotation_units": "degrees",
+  "schema_version": 1,
+  "units": "skyrim_game_units"
+}

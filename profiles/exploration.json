@@ -1,0 +1,79 @@
+{
+  "builtin": true,
+  "id": "exploration",
+  "name": "Exploration",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "rigs": [
+    {
+      "anchor": "player",
+      "fov_degrees": 65.0,
+      "id": "rear",
+      "motion": "follow",
+      "offset": [
+        0.0,
+        -350.0,
+        160.0
+      ],
+      "role": "Rear follow",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "player",
+      "fov_degrees": 60.0,
+      "id": "side",
+      "motion": "follow",
+      "offset": [
+        300.0,
+        0.0,
+        140.0
+      ],
+      "role": "Side tracking",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "player",
+      "fov_degrees": 45.0,
+      "id": "low",
+      "motion": "fixed",
+      "offset": [
+        100.0,
+        -150.0,
+        40.0
+      ],
+      "role": "Low-angle detail",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "scene_origin",
+      "fov_degrees": 80.0,
+      "id": "wide",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        -800.0,
+        350.0
+      ],
+      "role": "Establishing wide",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "rotation_units": "degrees",
+  "schema_version": 1,
+  "units": "skyrim_game_units"
+}

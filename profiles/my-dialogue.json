@@ -1,0 +1,79 @@
+{
+  "builtin": false,
+  "id": "my-dialogue",
+  "name": "My dialogue setup",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "rigs": [
+    {
+      "anchor": "scene_origin",
+      "fov_degrees": 70.0,
+      "id": "wide",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        -400.0,
+        160.0
+      ],
+      "role": "Wide two-shot",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 40.0,
+      "id": "speaker-a",
+      "motion": "fixed",
+      "offset": [
+        100.0,
+        -160.0,
+        140.0
+      ],
+      "role": "Speaker A close-up",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_b",
+      "fov_degrees": 40.0,
+      "id": "speaker-b",
+      "motion": "fixed",
+      "offset": [
+        -100.0,
+        -160.0,
+        140.0
+      ],
+      "role": "Speaker B close-up",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 55.0,
+      "id": "shoulder",
+      "motion": "fixed",
+      "offset": [
+        50.0,
+        -100.0,
+        140.0
+      ],
+      "role": "Over-shoulder",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "rotation_units": "degrees",
+  "schema_version": 1,
+  "units": "skyrim_game_units"
+}

@@ -1,0 +1,514 @@
+#include "skyrim_cinema/video_compositor.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <system_error>
+
+using Microsoft::WRL::ComPtr;
+
+namespace skyrim_cinema
+{
+    namespace
+    {
+        struct ScopedComMf
+        {
+            bool com_init{false};
+            bool mf_init{false};
+
+            ScopedComMf() noexcept
+            {
+                const HRESULT chr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                com_init = (chr == S_OK || chr == S_FALSE);
+                if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
+                    mf_init = true;
+                }
+            }
+
+            ~ScopedComMf()
+            {
+                if (mf_init) {
+                    MFShutdown();
+                }
+                if (com_init) {
+                    CoUninitialize();
+                }
+            }
+        };
+
+        [[nodiscard]] inline std::uint8_t clamp_u8(int v) noexcept
+        {
+            return static_cast<std::uint8_t>(std::clamp(v, 0, 255));
+        }
+
+        [[nodiscard]] inline std::uint8_t lerp_u8(std::uint8_t a, std::uint8_t b, float t) noexcept
+        {
+            const float f = static_cast<float>(a) + (static_cast<float>(b) - static_cast<float>(a)) * t;
+            return clamp_u8(static_cast<int>(std::lround(f)));
+        }
+
+        inline void scale_rgba_into(const RgbaFrame& src, int dst_w, int dst_h, RgbaFrame& out)
+        {
+            if (src.width == dst_w && src.height == dst_h) {
+                out = src;
+                return;
+            }
+            out.width = dst_w;
+            out.height = dst_h;
+            out.pixels.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h) * 4ULL);
+            for (int y = 0; y < dst_h; ++y) {
+                const int sy = std::clamp((y * src.height) / dst_h, 0, src.height - 1);
+                const std::uint8_t* srow = src.pixels.data() + static_cast<std::size_t>(sy) * static_cast<std::size_t>(src.width) * 4ULL;
+                std::uint8_t* drow = out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_w) * 4ULL;
+                for (int x = 0; x < dst_w; ++x) {
+                    const int sx = std::clamp((x * src.width) / dst_w, 0, src.width - 1);
+                    const std::uint8_t* sp = srow + static_cast<std::size_t>(sx) * 4ULL;
+                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                    dp[3] = 255;
+                }
+            }
+        }
+    } // namespace
+
+    void convert_backbuffer_to_bgra32(
+        const std::uint8_t* src_pixels,
+        int src_w,
+        int src_h,
+        int src_pitch,
+        bool src_is_bgra,
+        int dst_w,
+        int dst_h,
+        std::uint8_t* dst_bgra) noexcept
+    {
+        if (src_pixels == nullptr || dst_bgra == nullptr ||
+            src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 || src_pitch < src_w * 4) {
+            return;
+        }
+
+        const int dst_pitch = dst_w * 4;
+        if (src_w == dst_w && src_h == dst_h && src_is_bgra) {
+            for (int y = 0; y < dst_h; ++y) {
+                std::memcpy(
+                    dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch),
+                    src_pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(src_pitch),
+                    static_cast<std::size_t>(dst_pitch));
+            }
+            return;
+        }
+
+        std::vector<int> x_map(static_cast<std::size_t>(dst_w));
+        for (int x = 0; x < dst_w; ++x) {
+            x_map[static_cast<std::size_t>(x)] =
+                std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
+        }
+
+        for (int y = 0; y < dst_h; ++y) {
+            const int sy = std::clamp(
+                static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
+            const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(src_pitch);
+            std::uint8_t* drow = dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
+
+            if (src_is_bgra) {
+                for (int x = 0; x < dst_w; ++x) {
+                    const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                    dp[3] = 255;
+                }
+            } else {
+                for (int x = 0; x < dst_w; ++x) {
+                    const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                    dp[0] = sp[2]; // R -> B
+                    dp[1] = sp[1]; // G -> G
+                    dp[2] = sp[0]; // B -> R
+                    dp[3] = 255;
+                }
+            }
+        }
+    }
+
+    void convert_bgra32_to_rgba32(
+        const std::uint8_t* src_pixels,
+        int src_w,
+        int src_h,
+        std::int32_t src_stride,
+        int dst_w,
+        int dst_h,
+        RgbaFrame& out) noexcept
+    {
+        if (src_pixels == nullptr || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+            return;
+        }
+        const bool bottom_up = (src_stride < 0);
+        const int abs_stride = std::max<int>(src_w * 4, std::abs(src_stride));
+
+        out.width = dst_w;
+        out.height = dst_h;
+        out.pixels.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h) * 4ULL);
+
+        std::vector<int> x_map(static_cast<std::size_t>(dst_w));
+        for (int x = 0; x < dst_w; ++x) {
+            x_map[static_cast<std::size_t>(x)] =
+                std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
+        }
+
+        const int dst_pitch = dst_w * 4;
+        for (int y = 0; y < dst_h; ++y) {
+            const int mapped_y = std::clamp(
+                static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
+            const int sy = bottom_up ? (src_h - 1 - mapped_y) : mapped_y;
+            const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(abs_stride);
+            std::uint8_t* drow = out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
+
+            for (int x = 0; x < dst_w; ++x) {
+                const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                dp[0] = sp[2]; // R
+                dp[1] = sp[1]; // G
+                dp[2] = sp[0]; // B
+                dp[3] = 255;
+            }
+        }
+    }
+
+    void composite_transition_frame(
+        const RgbaFrame& primary,
+        const RgbaFrame* partner,
+        TransitionType type,
+        float progress,
+        bool is_outgoing,
+        float opacity,
+        RgbaFrame& out)
+    {
+        if (!primary.valid()) {
+            out = RgbaFrame{};
+            return;
+        }
+
+        out = primary;
+        const float op = std::clamp(opacity, 0.0F, 1.0F);
+        const std::size_t px_count = static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height);
+
+        if (op < 0.999F) {
+            for (std::size_t i = 0; i < px_count; ++i) {
+                std::uint8_t* p = out.pixels.data() + i * 4ULL;
+                p[0] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(p[0]) * op)));
+                p[1] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(p[1]) * op)));
+                p[2] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(p[2]) * op)));
+                p[3] = 255;
+            }
+        }
+
+        const float t = std::clamp(progress, 0.0F, 1.0F);
+        if (type == TransitionType::none) {
+            return;
+        }
+
+        if (type == TransitionType::fade_black || type == TransitionType::fade_white ||
+            type == TransitionType::dip_black) {
+            float fx_alpha = 0.0F;
+            std::uint8_t fill_v = 0;
+            if (type == TransitionType::fade_black) {
+                fx_alpha = is_outgoing ? t : (1.0F - t);
+                fill_v = 0;
+            } else if (type == TransitionType::fade_white) {
+                fx_alpha = is_outgoing ? t : (1.0F - t);
+                fill_v = 255;
+            } else { // dip_black
+                fx_alpha = (t <= 0.5F) ? (t * 2.0F) : ((1.0F - t) * 2.0F);
+                fill_v = 0;
+            }
+            for (std::size_t i = 0; i < px_count; ++i) {
+                std::uint8_t* p = out.pixels.data() + i * 4ULL;
+                p[0] = lerp_u8(p[0], fill_v, fx_alpha);
+                p[1] = lerp_u8(p[1], fill_v, fx_alpha);
+                p[2] = lerp_u8(p[2], fill_v, fx_alpha);
+                p[3] = 255;
+            }
+            return;
+        }
+
+        RgbaFrame scaled_partner;
+        const bool has_partner = (partner != nullptr && partner->valid());
+        if (has_partner) {
+            scale_rgba_into(*partner, out.width, out.height, scaled_partner);
+        }
+
+        if (type == TransitionType::cross_dissolve) {
+            const float partner_alpha = is_outgoing ? t : (1.0F - t);
+            if (!has_partner) {
+                for (std::size_t i = 0; i < px_count; ++i) {
+                    std::uint8_t* p = out.pixels.data() + i * 4ULL;
+                    p[0] = lerp_u8(p[0], 0, partner_alpha);
+                    p[1] = lerp_u8(p[1], 0, partner_alpha);
+                    p[2] = lerp_u8(p[2], 0, partner_alpha);
+                }
+                return;
+            }
+            for (std::size_t i = 0; i < px_count; ++i) {
+                std::uint8_t* dst = out.pixels.data() + i * 4ULL;
+                const std::uint8_t* src2 = scaled_partner.pixels.data() + i * 4ULL;
+                dst[0] = lerp_u8(dst[0], src2[0], partner_alpha);
+                dst[1] = lerp_u8(dst[1], src2[1], partner_alpha);
+                dst[2] = lerp_u8(dst[2], src2[2], partner_alpha);
+                dst[3] = 255;
+            }
+            return;
+        }
+
+        if (type == TransitionType::wipe_left || type == TransitionType::wipe_right) {
+            const float reveal = is_outgoing ? t : (1.0F - t);
+            const int split_x = static_cast<int>(std::lround(static_cast<float>(out.width) * reveal));
+            for (int y = 0; y < out.height; ++y) {
+                std::uint8_t* dst_row = out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width) * 4ULL;
+                const std::uint8_t* p_row = has_partner
+                                                ? (scaled_partner.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width) * 4ULL)
+                                                : nullptr;
+                for (int x = 0; x < out.width; ++x) {
+                    const bool use_partner =
+                        (type == TransitionType::wipe_left) ? (x < split_x) : (x >= (out.width - split_x));
+                    if (use_partner) {
+                        std::uint8_t* dp = dst_row + static_cast<std::size_t>(x) * 4ULL;
+                        if (p_row != nullptr) {
+                            const std::uint8_t* sp = p_row + static_cast<std::size_t>(x) * 4ULL;
+                            dp[0] = sp[0];
+                            dp[1] = sp[1];
+                            dp[2] = sp[2];
+                        } else {
+                            dp[0] = 0;
+                            dp[1] = 0;
+                            dp[2] = 0;
+                        }
+                        dp[3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    void render_slate_rgba_frame(
+        int width,
+        int height,
+        std::uint32_t accent_rgb,
+        double phase_seconds,
+        RgbaFrame& out)
+    {
+        out.width = std::max(16, width);
+        out.height = std::max(16, height);
+        out.pixels.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height) * 4ULL);
+
+        const int ar = static_cast<int>((accent_rgb >> 16) & 0xFFU);
+        const int ag = static_cast<int>((accent_rgb >> 8) & 0xFFU);
+        const int ab = static_cast<int>(accent_rgb & 0xFFU);
+
+        const int cx = static_cast<int>(
+            static_cast<double>(out.width) * (0.5 + 0.14 * std::sin(phase_seconds * 1.4)));
+        const int cy = static_cast<int>(
+            static_cast<double>(out.height) * (0.5 + 0.08 * std::cos(phase_seconds * 0.9)));
+
+        for (int y = 0; y < out.height; ++y) {
+            const float fy = static_cast<float>(y) / static_cast<float>(out.height);
+            for (int x = 0; x < out.width; ++x) {
+                const float fx = static_cast<float>(x) / static_cast<float>(out.width);
+                const float mix = (1.0F - fx * 0.5F) * (1.0F - fy * 0.5F);
+                int r = static_cast<int>(18.0F + static_cast<float>(ar) * 0.28F * mix);
+                int g = static_cast<int>(22.0F + static_cast<float>(ag) * 0.28F * mix);
+                int b = static_cast<int>(32.0F + static_cast<float>(ab) * 0.34F * mix);
+                const int dx = x - cx;
+                const int dy = y - cy;
+                const int d2 = dx * dx + dy * dy;
+                if ((d2 >= 780 && d2 <= 900) || (std::abs(dx) <= 10 && std::abs(dy) <= 1) ||
+                    (std::abs(dy) <= 10 && std::abs(dx) <= 1)) {
+                    r = std::min(255, r + 90);
+                    g = std::min(255, g + 95);
+                    b = std::min(255, b + 110);
+                }
+                std::uint8_t* dp =
+                    out.pixels.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width) +
+                                         static_cast<std::size_t>(x)) * 4ULL;
+                dp[0] = clamp_u8(r);
+                dp[1] = clamp_u8(g);
+                dp[2] = clamp_u8(b);
+                dp[3] = 255;
+            }
+        }
+    }
+
+    Mp4Metadata probe_mp4_metadata(const std::filesystem::path& mp4_path) noexcept
+    {
+        Mp4Metadata meta;
+        std::error_code ec;
+        if (!std::filesystem::exists(mp4_path, ec) || ec) {
+            return meta;
+        }
+        meta.byte_size = static_cast<std::uint64_t>(std::filesystem::file_size(mp4_path, ec));
+
+        ScopedComMf com_mf;
+        if (!com_mf.mf_init) {
+            return meta;
+        }
+
+        ComPtr<IMFAttributes> attrs;
+        if (SUCCEEDED(MFCreateAttributes(&attrs, 1))) {
+            attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        }
+
+        ComPtr<IMFSourceReader> reader;
+        if (FAILED(MFCreateSourceReaderFromURL(mp4_path.c_str(), attrs.Get(), &reader)) || !reader) {
+            return meta;
+        }
+
+        ComPtr<IMFMediaType> native_type;
+        if (SUCCEEDED(reader->GetNativeMediaType(
+                static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &native_type)) &&
+            native_type) {
+            UINT32 w = 0;
+            UINT32 h = 0;
+            if (SUCCEEDED(MFGetAttributeSize(native_type.Get(), MF_MT_FRAME_SIZE, &w, &h))) {
+                meta.width = static_cast<int>(w);
+                meta.height = static_cast<int>(h);
+            }
+            UINT32 num = 0;
+            UINT32 den = 1;
+            if (SUCCEEDED(MFGetAttributeRatio(native_type.Get(), MF_MT_FRAME_RATE, &num, &den)) && den > 0) {
+                meta.fps = static_cast<double>(num) / static_cast<double>(den);
+            }
+        }
+
+        PROPVARIANT var{};
+        PropVariantInit(&var);
+        if (SUCCEEDED(reader->GetPresentationAttribute(
+                static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &var))) {
+            ULONGLONG dur_hns = 0;
+            if (var.vt == VT_UI8) {
+                dur_hns = var.uhVal.QuadPart;
+            } else if (var.vt == VT_I8 && var.hVal.QuadPart > 0) {
+                dur_hns = static_cast<ULONGLONG>(var.hVal.QuadPart);
+            }
+            meta.duration_seconds = static_cast<double>(dur_hns) / 10'000'000.0;
+        }
+        PropVariantClear(&var);
+
+        meta.valid = (meta.width > 0 && meta.height > 0);
+        return meta;
+    }
+
+    bool write_png_rgba(
+        const RgbaFrame& frame,
+        const std::filesystem::path& png_path,
+        std::string* out_error) noexcept
+    {
+        if (!frame.valid()) {
+            if (out_error) {
+                *out_error = "Invalid RGBA frame buffer.";
+            }
+            return false;
+        }
+
+        ScopedComMf com_mf;
+        if (png_path.has_parent_path()) {
+            std::error_code ec;
+            std::filesystem::create_directories(png_path.parent_path(), ec);
+        }
+
+        ComPtr<IWICImagingFactory> factory;
+        HRESULT hr = CoCreateInstance(
+            CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+        if (FAILED(hr) || !factory) {
+            if (out_error) {
+                *out_error = "Failed to create WIC imaging factory.";
+            }
+            return false;
+        }
+
+        ComPtr<IWICStream> stream;
+        hr = factory->CreateStream(&stream);
+        if (FAILED(hr) || !stream) {
+            return false;
+        }
+        hr = stream->InitializeFromFilename(png_path.c_str(), GENERIC_WRITE);
+        if (FAILED(hr)) {
+            if (out_error) {
+                *out_error = "Cannot open PNG destination path.";
+            }
+            return false;
+        }
+
+        ComPtr<IWICBitmapEncoder> encoder;
+        hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+        if (FAILED(hr) || !encoder) {
+            return false;
+        }
+        hr = encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+        if (FAILED(hr)) {
+            return false;
+        }
+
+        ComPtr<IWICBitmapFrameEncode> frame_enc;
+        hr = encoder->CreateNewFrame(&frame_enc, nullptr);
+        if (FAILED(hr) || !frame_enc) {
+            return false;
+        }
+        hr = frame_enc->Initialize(nullptr);
+        if (FAILED(hr)) {
+            return false;
+        }
+        hr = frame_enc->SetSize(static_cast<UINT>(frame.width), static_cast<UINT>(frame.height));
+        if (FAILED(hr)) {
+            return false;
+        }
+
+        WICPixelFormatGUID pix_fmt = GUID_WICPixelFormat32bppRGBA;
+        hr = frame_enc->SetPixelFormat(&pix_fmt);
+        if (FAILED(hr)) {
+            return false;
+        }
+
+        std::vector<std::uint8_t> mutable_bytes;
+        const std::uint8_t* write_ptr = frame.pixels.data();
+        if (pix_fmt == GUID_WICPixelFormat32bppBGRA) {
+            mutable_bytes.resize(frame.pixels.size());
+            for (std::size_t i = 0; i < frame.pixels.size(); i += 4) {
+                mutable_bytes[i + 0] = frame.pixels[i + 2];
+                mutable_bytes[i + 1] = frame.pixels[i + 1];
+                mutable_bytes[i + 2] = frame.pixels[i + 0];
+                mutable_bytes[i + 3] = frame.pixels[i + 3];
+            }
+            write_ptr = mutable_bytes.data();
+        }
+
+        const UINT stride = static_cast<UINT>(frame.width * 4);
+        const UINT buf_size = stride * static_cast<UINT>(frame.height);
+        hr = frame_enc->WritePixels(
+            static_cast<UINT>(frame.height),
+            stride,
+            buf_size,
+            const_cast<BYTE*>(write_ptr));
+        if (FAILED(hr)) {
+            return false;
+        }
+        hr = frame_enc->Commit();
+        if (FAILED(hr)) {
+            return false;
+        }
+        hr = encoder->Commit();
+        return SUCCEEDED(hr);
+    }
+} // namespace skyrim_cinema

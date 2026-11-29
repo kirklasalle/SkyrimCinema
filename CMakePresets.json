@@ -1,0 +1,89 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "standalone-debug",
+      "displayName": "Standalone Replay Buffer (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "standalone-release",
+      "displayName": "Standalone Replay Buffer (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "skse-debug",
+      "displayName": "SKSE Plugin & Director Tools (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/skse",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "BUILD_SKSE_PLUGIN": "ON",
+        "BUILD_DIRECTOR_TOOLS": "ON"
+      }
+    },
+    {
+      "name": "skse-release",
+      "displayName": "SKSE Plugin & Director Tools (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/skse-release",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "BUILD_SKSE_PLUGIN": "ON",
+        "BUILD_DIRECTOR_TOOLS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "standalone-debug",
+      "configurePreset": "standalone-debug"
+    },
+    {
+      "name": "standalone-release",
+      "configurePreset": "standalone-release"
+    },
+    {
+      "name": "skse-debug",
+      "configurePreset": "skse-debug"
+    },
+    {
+      "name": "skse-release",
+      "configurePreset": "skse-release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "standalone-debug",
+      "configurePreset": "standalone-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "standalone-release",
+      "configurePreset": "standalone-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "skse-debug",
+      "configurePreset": "skse-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "skse-release",
+      "configurePreset": "skse-release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

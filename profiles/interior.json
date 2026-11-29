@@ -1,0 +1,79 @@
+{
+  "builtin": true,
+  "id": "interior",
+  "name": "Interior scene",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "rigs": [
+    {
+      "anchor": "scene_origin",
+      "fov_degrees": 75.0,
+      "id": "master",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        -350.0,
+        150.0
+      ],
+      "role": "Wide master",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "scene_origin",
+      "fov_degrees": 75.0,
+      "id": "reverse",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        350.0,
+        150.0
+      ],
+      "role": "Reverse wide",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "actor_a",
+      "fov_degrees": 50.0,
+      "id": "medium",
+      "motion": "fixed",
+      "offset": [
+        100.0,
+        -200.0,
+        140.0
+      ],
+      "role": "Subject medium",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "anchor": "scene_origin",
+      "fov_degrees": 35.0,
+      "id": "insert",
+      "motion": "fixed",
+      "offset": [
+        0.0,
+        -100.0,
+        70.0
+      ],
+      "role": "Insert/detail",
+      "rotation_degrees": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "rotation_units": "degrees",
+  "schema_version": 1,
+  "units": "skyrim_game_units"
+}

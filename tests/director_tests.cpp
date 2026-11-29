@@ -1,0 +1,825 @@
+#include "skyrim_cinema/preflight.h"
+#include "skyrim_cinema/edit_sequence.h"
+#include "skyrim_cinema/hotkey_config.h"
+#include "skyrim_cinema/jkl_transport.h"
+#include "skyrim_cinema/key_conflicts.h"
+#include "skyrim_cinema/scc_console.h"
+#include "skyrim_cinema/storage_budget.h"
+#include "skyrim_cinema/video_compositor.h"
+#include "skyrim_cinema/video_exporter.h"
+#include "skyrim_cinema/video_player.h"
+#include "skyrim_cinema/video_recorder.h"
+
+#include <Windows.h>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+#include <unordered_map>
+
+using namespace skyrim_cinema;
+using namespace std::chrono_literals;
+
+namespace
+{
+    void require(bool condition, const char* message)
+    {
+        if (!condition) {
+            throw std::runtime_error(message);
+        }
+    }
+
+    template <class Action>
+    void rejects(Action action)
+    {
+        bool rejected{};
+        try {
+            action();
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        require(rejected, "Invalid operation must report an error.");
+    }
+
+    PreflightConditions ready_conditions()
+    {
+        PreflightConditions result;
+        result.runtime_supported = true;
+        result.dependencies_ready = true;
+        result.capture_adapter_ready = true;
+        result.gameplay_active = true;
+        result.anchors_resolved = true;
+        result.locations_supported = true;
+        result.storage_writable = true;
+        result.storage_budget_available = true;
+        result.buffer_ready = true;
+        result.camera_motion_supported = true;
+        result.limitations_acknowledged = true;
+        result.actors = {1, 2};
+        return result;
+    }
+
+    void profiles(const std::filesystem::path& directory)
+    {
+        const auto builtins = builtin_profiles();
+        require(builtins.size() == 6, "Expected six built-in profiles.");
+        for (const auto& profile : builtins) {
+            validate_profile(profile);
+            const auto path = directory / (profile.id + ".json");
+            save_profile(profile, path);
+            const auto loaded = load_profile(path);
+            require(loaded.id == profile.id && loaded.rigs.size() == 4, "Built-in round trip failed.");
+            const auto copy = custom_copy(loaded, "custom-" + profile.id, "Edited profile");
+            require(!copy.builtin, "Custom copies must be editable.");
+            auto edited = copy;
+            edited.rigs[0].fov_degrees = 42;
+            edited.rigs[0].offset.x = 123;
+            const auto custom_path = directory / (copy.id + ".json");
+            save_profile(edited, custom_path, SaveMode::create_new);
+            rejects([&]() { save_profile(edited, custom_path, SaveMode::create_new); });
+            const auto reloaded = load_profile(custom_path);
+            require(reloaded.rigs[0].fov_degrees == 42 && reloaded.rigs[0].offset.x == 123,
+                    "Custom edits must persist.");
+            require(load_profile(path).rigs[0].fov_degrees == profile.rigs[0].fov_degrees,
+                    "Custom edits must not change built-in templates.");
+            edited.rigs[0].fov_degrees = 43;
+            save_profile(edited, custom_path, SaveMode::replace_existing);
+            require(load_profile(custom_path).rigs[0].fov_degrees == 43, "Atomic replacement failed.");
+        }
+        auto invalid = builtins[0];
+        invalid.rigs[0].fov_degrees = 30;
+        rejects([&]() { validate_profile(invalid); });
+        auto custom = custom_copy(builtins[0], "my-scene", "My scene");
+        auto snapshot = custom;
+        custom.rigs[0].offset.x = 999;
+        require(snapshot.rigs[0].offset.x != 999, "Profile snapshots must not alias edited profiles.");
+        rejects([&]() { (void)custom_copy(builtins[0], "dialogue", "Bad copy"); });
+        auto empty = custom;
+        empty.rigs.clear();
+        rejects([&]() { validate_profile(empty); });
+        auto bad_fov = custom;
+        bad_fov.rigs[0].fov_degrees = 180;
+        rejects([&]() { validate_profile(bad_fov); });
+        custom.rigs.push_back(custom.rigs[0]);
+        rejects([&]() { validate_profile(custom); });
+        custom.rigs.pop_back();
+        custom.rigs[1].id = custom.rigs[0].id;
+        rejects([&]() { validate_profile(custom); });
+        custom.rigs[1].id = "different";
+        custom.rigs[0].offset.x = std::numeric_limits<float>::infinity();
+        rejects([&]() { validate_profile(custom); });
+
+        // Out-of-bounds transforms and unsafe text / control characters must fail validation.
+        auto huge_offset = snapshot;
+        huge_offset.rigs[0].offset.x = kMaxProfileOffsetUnits + 1.0F;
+        rejects([&]() { validate_profile(huge_offset); });
+        auto huge_rotation = snapshot;
+        huge_rotation.rigs[0].rotation_degrees.z = kMaxProfileRotationDegrees + 1.0F;
+        rejects([&]() { validate_profile(huge_rotation); });
+        auto escape_name = snapshot;
+        escape_name.name = "Scene\x1b[31m";
+        rejects([&]() { validate_profile(escape_name); });
+        auto newline_role = snapshot;
+        newline_role.rigs[0].role = "Wide\nShot";
+        rejects([&]() { validate_profile(newline_role); });
+        auto blank_name = snapshot;
+        blank_name.name = "   \t ";
+        rejects([&]() { validate_profile(blank_name); });
+        auto invalid_utf8 = snapshot;
+        invalid_utf8.notes = std::string(1, static_cast<char>(0xff));
+        rejects([&]() { validate_profile(invalid_utf8); });
+        rejects([&]() { save_profile(invalid_utf8, directory / "bad-encoding.json"); });
+
+        const auto malformed = directory / "malformed.json";
+        { std::ofstream file(malformed); file << "{\"id\":\"a\",\"id\":\"b\"}"; }
+        rejects([&]() { (void)load_profile(malformed); });
+        { std::ofstream file(malformed); file << "{"; }
+        rejects([&]() { (void)load_profile(malformed); });
+        { std::ofstream file(malformed); file << std::string(kMaxProfileBytes + 1, ' '); }
+        rejects([&]() { (void)load_profile(malformed); });
+        rejects([&]() { (void)load_profile(directory / "missing.json"); });
+        const auto existing = directory / "dialogue.json";
+        std::ifstream input(existing, std::ios::binary);
+        const std::string valid_json{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        input.close();
+        const auto rejects_change = [&](const std::string& from, const std::string& to) {
+            auto changed = valid_json;
+            const auto at = changed.find(from);
+            require(at != std::string::npos, "JSON test fixture member missing.");
+            changed.replace(at, from.size(), to);
+            { std::ofstream file(malformed); file << changed; }
+            rejects([&]() { (void)load_profile(malformed); });
+        };
+        rejects_change("\"schema_version\": 1", "\"schema_version\": 2");
+        rejects_change("\"rotation_units\": \"degrees\"", "\"rotation_units\": \"radians\"");
+        rejects_change("\"builtin\": true", "\"builtin\": \"true\"");
+        rejects_change("\"schema_version\": 1", "\"unexpected\": 0, \"schema_version\": 1");
+        rejects_change("\"fov_degrees\": 70.0", "\"fov_degrees\": \"70\"");
+        rejects_change("\"motion\": \"fixed\"", "\"motion\": \"invalid-motion\"");
+        rejects_change("\"offset\": [\n        0.0,", "\"offset\": [\n        1e308,");
+        rejects_change("\"notes\":", "\"notes\": " + std::string(32, '[') + "0" + std::string(32, ']') + ", \"duplicate_notes\":");
+        rejects([&]() { save_profile(custom, existing); });
+        require(load_profile(existing).builtin, "A failed edit must not replace an existing valid file.");
+        require(SetFileAttributesW(existing.c_str(), FILE_ATTRIBUTE_READONLY) != 0,
+                "Cannot set up a readonly replacement test.");
+        rejects([&]() { save_profile(builtins[0], existing); });
+        require(SetFileAttributesW(existing.c_str(), FILE_ATTRIBUTE_NORMAL) != 0,
+                "Cannot reset the readonly replacement test.");
+        require(load_profile(existing).id == builtins[0].id, "A failed write must preserve the original.");
+        rejects([&]() { save_profile(builtins[0], directory / "missing-directory" / "profile.json"); });
+        for (const auto& item : std::filesystem::directory_iterator(directory)) {
+            require(item.path().filename().string().find(".tmp-") == std::string::npos,
+                    "Successful writes must not leave temporary files.");
+        }
+    }
+
+    void preflight_and_clock()
+    {
+        const auto profile = builtin_profiles()[0];
+        auto conditions = ready_conditions();
+        const auto initial_report = run_preflight(profile, conditions);
+        require(initial_report.ready(), "Valid preflight must pass.");
+        require(initial_report.estimated_storage_bytes > 0 && !initial_report.recording_scope.empty(),
+                "Preflight report must expose storage estimate and recording scope.");
+        bool PreflightConditions::* const fields[]{
+            &PreflightConditions::runtime_supported, &PreflightConditions::dependencies_ready,
+            &PreflightConditions::capture_adapter_ready, &PreflightConditions::gameplay_active,
+            &PreflightConditions::anchors_resolved, &PreflightConditions::locations_supported,
+            &PreflightConditions::storage_writable, &PreflightConditions::storage_budget_available,
+            &PreflightConditions::buffer_ready, &PreflightConditions::limitations_acknowledged};
+        for (const auto member : fields) {
+            conditions = ready_conditions();
+            conditions.*member = false;
+            require(!run_preflight(profile, conditions).ready(), "Missing preflight prerequisite must block Start.");
+        }
+        conditions = ready_conditions();
+        conditions.limitations_acknowledged = false;
+        require(!run_preflight(profile, conditions).warnings.empty(),
+                "Unacknowledged limitations must populate warnings alongside blocking error.");
+        conditions = ready_conditions();
+        conditions.operation_in_progress = true;
+        require(!run_preflight(profile, conditions).ready(), "Busy recorder must block Start.");
+        conditions = ready_conditions();
+        conditions.actors = {1, 1};
+        require(!run_preflight(profile, conditions).ready(), "Duplicate actors must block Start.");
+        conditions.actors = {0};
+        require(!run_preflight(profile, conditions).ready(), "Actor zero must block Start.");
+        conditions.actors = {};
+        require(!run_preflight(profile, conditions).ready(), "No actors must block Start.");
+        conditions.actors = {1, 2, 3, 4, 5};
+        require(!run_preflight(profile, conditions).ready(), "Too many actors must block Start.");
+        conditions.actors = {1};
+        require(!run_preflight(profile, conditions).ready(),
+                "Profile using actor_b must block Start when fewer than 2 actors are selected.");
+        conditions = ready_conditions();
+        conditions.camera_motion_supported = false;
+        const auto motion_blocked = run_preflight(builtin_profiles()[2], conditions);
+        require(!motion_blocked.ready() && !motion_blocked.warnings.empty(),
+                "Unsupported motion must block Start and record motion warning.");
+
+        conditions = ready_conditions();
+        const auto report = run_preflight(profile, conditions);
+        CaptureClock clock;
+        // Default-constructed PreflightReport must never be accepted.
+        const PreflightReport forged_report;
+        require(!forged_report.ready(), "Default-constructed preflight report must not be ready.");
+        rejects([&]() { clock.start(forged_report, RecordingMode::timed); });
+        rejects([&]() { clock.start(run_preflight(profile, {}), RecordingMode::timed); });
+        require(!clock.recording() && clock.elapsed() == 0us, "Failed preflight must not start the clock.");
+
+        clock.start(report, RecordingMode::timed);
+        rejects([&]() { clock.start(report, RecordingMode::timed); });
+        clock.advance(0us);
+        require(clock.elapsed() == 0us, "Paused time must not advance capture.");
+        rejects([&]() { clock.advance(-1us); });
+        clock.advance(1199s);
+        require(clock.recording(), "Timed capture must remain active before the limit.");
+        clock.advance(2s);
+        require(!clock.recording() && clock.take_pending() && clock.elapsed() == 1200s,
+                "Timed capture must stop exactly at 20 minutes even after a long update.");
+        rejects([&]() { clock.advance(1us); });
+        rejects([&]() { clock.start(report, RecordingMode::timed); });
+        clock.acknowledge_finalized();
+        // Reusing a consumed PreflightReport must be rejected.
+        rejects([&]() { clock.start(report, RecordingMode::rolling); });
+
+        const auto rolling_report = run_preflight(profile, conditions);
+        clock.start(rolling_report, RecordingMode::rolling);
+        clock.advance(1320s);
+        require(clock.recording() && clock.elapsed() == 1320s, "Rolling capture must continue past 20 minutes.");
+        clock.stop();
+        require(clock.take_pending(), "Stopped capture must await finalization.");
+        clock.acknowledge_finalized();
+        rejects([&]() { clock.acknowledge_finalized(); });
+
+        // Partial interruption & finalization failure recovery transitions.
+        const auto partial_report = run_preflight(profile, conditions);
+        clock.start(partial_report, RecordingMode::timed);
+        clock.advance(10s);
+        clock.interrupt_partial();
+        require(clock.state() == CaptureState::interrupted_partial && clock.take_pending(),
+                "Interrupted capture must expose interrupted_partial state.");
+        clock.fail_finalization();
+        require(clock.state() == CaptureState::failed_finalization && !clock.take_pending(),
+                "Failed finalization must enter failed_finalization.");
+        rejects([&]() { clock.start(run_preflight(profile, conditions), RecordingMode::timed); });
+        clock.reset_after_failure();
+        require(clock.state() == CaptureState::idle, "Reset after failure must return clock to idle.");
+    }
+
+    void edit_sequence()
+    {
+        EditSequence sequence;
+        require(!sequence.sample(0us), "An empty sequence has no source frame.");
+        const EditClip first{"first", "take-a", 60s, 10s, 20s, "wide"};
+        sequence.append(first);
+        sequence.append({"second", "take-a", 60s, 30s, 35s, "close-up"});
+        require(sequence.duration() == 15s, "Sequence duration must sum trimmed excerpts.");
+        auto selected = sequence.sample(0us);
+        require(selected && selected->source_time == 10s && selected->clip_id == "first",
+                "Sequence start must map to source In.");
+        selected = sequence.sample(10s);
+        require(selected && selected->source_time == 30s && selected->clip_id == "second",
+                "A cut boundary belongs to the next clip, not the preceding Out.");
+        require(!sequence.sample(15s), "Sequence Out is exclusive.");
+        sequence.move("second", 0);
+        require(sequence.sample(0us)->camera_id == "close-up", "Reorder must move the camera/shot reference.");
+        sequence.move("second", 1);
+        require(sequence.sample(0us)->clip_id == "first", "Reorder must work in both directions.");
+        sequence.trim("first", 12s, 18s);
+        require(sequence.duration() == 11s && first.source_in == 10s,
+                "Trim must change the sequence, not the source clip.");
+        const auto before = sequence.duration();
+        rejects([&]() { sequence.trim("first", 20s, 10s); });
+        rejects([&]() { sequence.trim("first", 0s, 61s); });
+        rejects([&]() { sequence.append(first); });
+        rejects([&]() { sequence.append({"third", "take-a", 120s, 0s, 5s, "wide"}); });
+        rejects([&]() { sequence.append({"../bad", "take-a", 60s, 0s, 5s, "wide"}); });
+        rejects([&]() { sequence.append({"third", "../take", 60s, 0s, 5s, "wide"}); });
+        rejects([&]() { sequence.append({"third", "take-a", 60s, 0s, 5s, "bad cam"}); });
+        rejects([&]() { sequence.move("first", 2); });
+        rejects([&]() { sequence.remove("missing"); });
+        rejects([&]() { (void)sequence.sample(-1us); });
+        require(sequence.duration() == before, "Rejected edits must not change the sequence.");
+        sequence.remove("first");
+        require(sequence.duration() == 5s && sequence.clips().size() == 1,
+                "Remove affects only the selected occurrence.");
+        rejects([&]() { sequence.append({"bad", "take", 10s, 0s, 0s, "wide"}); });
+        rejects([&]() { sequence.append({"bad", "", 10s, 0s, 1s, "wide"}); });
+
+        // Indexed O(log N) boundary sampling across 50 clips.
+        EditSequence indexed;
+        for (int i = 0; i < 50; ++i) {
+            indexed.append({"clip-" + std::to_string(i), "take-multi", 100s,
+                            std::chrono::seconds{i}, std::chrono::seconds{i + 1}, "wide"});
+        }
+        require(indexed.duration() == 50s, "50 one-second clips must sum to 50s.");
+        const auto mid_clip = indexed.sample(37s + 500ms);
+        require(mid_clip && mid_clip->clip_id == "clip-37" && mid_clip->source_time == 37s + 500ms,
+                "Indexed sampling must resolve clip 37 accurately.");
+
+        EditSequence overflow;
+        const Timestamp maximum{(std::numeric_limits<Timestamp::rep>::max)()};
+        overflow.append({"long", "take", maximum, 0us, maximum, "wide"});
+        rejects([&]() { overflow.append({"extra", "take", 1us, 0us, 1us, "wide"}); });
+        require(overflow.duration() == maximum, "Duration overflow must not mutate the sequence.");
+    }
+
+    void jkl_and_hotkey_config(const std::filesystem::path& directory)
+    {
+        JklTransport transport;
+        transport.set_duration(60s);
+        require(transport.direction() == ShuttleDirection::paused && transport.rate() == 0.0,
+                "Transport must start paused.");
+
+        transport.press_l(false);
+        require(transport.rate() == 1.0 && transport.status_label() == "FWD 1x", "L must start +1x.");
+        transport.press_l(false);
+        require(transport.rate() == 2.0 && transport.status_label() == "FWD 2x", "L x2 must step to +2x.");
+        transport.press_l(false);
+        require(transport.rate() == 4.0, "L x3 must step to +4x.");
+        transport.press_l(false);
+        require(transport.rate() == 8.0, "L x4 must clamp at +8x.");
+        transport.press_l(false);
+        require(transport.rate() == 8.0, "L x5 must remain at +8x.");
+
+        transport.advance(2.0);
+        require(transport.playhead() == 16s, "Advance at 8x for 2s must move 16s.");
+
+        transport.press_k();
+        require(transport.direction() == ShuttleDirection::paused && transport.rate() == 0.0,
+                "K must pause immediately.");
+
+        transport.press_j(false);
+        require(transport.rate() == -1.0 && transport.status_label() == "REV 1x", "J must start -1x.");
+        transport.press_j(false);
+        require(transport.rate() == -2.0, "J x2 must step to -2x.");
+        transport.press_j(false);
+        require(transport.rate() == -4.0, "J x3 must step to -4x.");
+        transport.press_j(false);
+        require(transport.rate() == -8.0, "J x4 must step to -8x.");
+        transport.advance(5.0);
+        require(transport.playhead() == 0us && transport.direction() == ShuttleDirection::paused,
+                "Reverse advance past 0 must clamp and auto-pause.");
+
+        transport.seek(10s);
+        transport.press_l(true);
+        require(transport.rate() == 0.25 && transport.status_label() == "JOG +0.25x",
+                "K+L must jog +0.25x.");
+        transport.press_j(true);
+        require(transport.rate() == -0.25 && transport.status_label() == "JOG -0.25x",
+                "K+J must jog -0.25x.");
+
+        transport.step_frames(30, 30.0);
+        require(transport.direction() == ShuttleDirection::paused && transport.playhead() == 11s,
+                "Stepping 30 frames at 30fps must advance 1s and pause.");
+        transport.step_frames(-15, 30.0);
+        require(transport.playhead() == 10s + 500ms, "Negative step must move backward.");
+
+        transport.mark_in();
+        transport.seek(25s);
+        transport.mark_out();
+        require(transport.mark_in_time() == 10s + 500ms && transport.mark_out_time() == 25s,
+                "In/Out markers must record playhead positions.");
+
+        transport.seek(60s);
+        transport.toggle_play_pause();
+        require(transport.playhead() == 0us && transport.rate() == 1.0,
+                "Play from end must wrap to 0 and start +1x.");
+        transport.advance(60.0);
+        require(transport.playhead() == 60s && transport.direction() == ShuttleDirection::paused,
+                "Forward advance to duration must clamp and auto-pause.");
+
+        // Hotkey parsing, formatting, and INI persistence.
+        const auto default_hk = parse_hotkey("Shift+F8");
+        require(format_hotkey(default_hk) == "Shift+F8", "Shift+F8 round trip failed.");
+        require(matches_hotkey(default_hk, VK_F8, true, false, false), "Shift+F8 must match.");
+        require(!matches_hotkey(default_hk, VK_F8, false, false, false), "Unmodified F8 must not match.");
+
+        const auto chord = parse_hotkey("ctrl + shift + c");
+        require(format_hotkey(chord) == "Ctrl+Shift+C", "Normalized chord formatting failed.");
+        const auto disabled = parse_hotkey("Disabled");
+        require(!disabled.enabled && format_hotkey(disabled) == "Disabled", "Disabled hotkey failed.");
+        rejects([&]() { (void)parse_hotkey(""); });
+        rejects([&]() { (void)parse_hotkey("Shift"); });
+        rejects([&]() { (void)parse_hotkey("Escape"); });
+
+        // Numpad hotkey support.
+        const auto np7 = parse_hotkey("NumPad7");
+        require(format_hotkey(np7) == "NumPad7" && np7.vk_code == VK_NUMPAD7 && !np7.shift,
+                "NumPad7 parsing/formatting failed.");
+        require(format_hotkey(parse_hotkey("np9")) == "NumPad9", "np9 alias failed.");
+
+        DirectorSettings settings;
+        require(settings.trace_logging, "Trace logging must default to enabled for diagnostics.");
+        require(format_hotkey(settings.rec_start_hotkey) == "Shift+F6", "Default Start Rec hotkey must be Shift+F6.");
+        require(format_hotkey(settings.rec_stop_hotkey) == "Shift+F10", "Default Stop Rec hotkey must be Shift+F10.");
+        require(format_hotkey(settings.rec_pause_hotkey) == "Shift+F7", "Default Pause Rec hotkey must be Shift+F7.");
+
+        // Legacy v1 Shift+R/S/P INI auto-migration test.
+        const auto v1_ini = directory / "LegacyV1.ini";
+        {
+            std::ofstream out(v1_ini, std::ios::binary | std::ios::trunc);
+            out << "[Controls]\r\nToggleHotkey=Shift+F8\r\nRecordStartHotkey=Shift+R\r\n"
+                << "RecordStopHotkey=Shift+S\r\nRecordPauseHotkey=Shift+P\r\n";
+        }
+        const auto migrated = load_director_settings(v1_ini);
+        require(migrated.controls_schema_version == 2 &&
+                format_hotkey(migrated.rec_start_hotkey) == "Shift+F6" &&
+                format_hotkey(migrated.rec_stop_hotkey) == "Shift+F10" &&
+                format_hotkey(migrated.rec_pause_hotkey) == "Shift+F7",
+                "Legacy Shift+R/S/P INI must auto-migrate to clean Function-Key defaults.");
+        settings.toggle_hotkey = chord;
+        settings.rec_start_hotkey = parse_hotkey("Ctrl+F9");
+        settings.rec_stop_hotkey = parse_hotkey("Ctrl+F10");
+        settings.rec_pause_hotkey = parse_hotkey("Alt+P");
+        settings.panel_opacity = 0.75F;
+        settings.trace_logging = false;
+        settings.storage_config.max_storage_gb = 25.5;
+        settings.storage_config.min_free_disk_gb = 4.25;
+        settings.storage_config.takes_folder = "D:\\Takes\\Whiterun";
+        settings.export_config.format = ExportFormat::png_sequence;
+        settings.export_config.preset = QualityPreset::high_quality;
+        settings.export_config.width = 3840;
+        settings.export_config.height = 2160;
+        settings.export_config.fps = 60;
+        settings.export_config.include_game_audio = false;
+        settings.export_config.output_folder = "D:\\Exports\\Whiterun";
+
+        const auto ini_path = directory / "SkyrimCinema.ini";
+        save_director_settings(settings, ini_path);
+        const auto reloaded = load_director_settings(ini_path);
+        require(format_hotkey(reloaded.toggle_hotkey) == "Ctrl+Shift+C", "INI hotkey did not persist.");
+        require(format_hotkey(reloaded.rec_start_hotkey) == "Ctrl+F9", "INI RecordStartHotkey did not persist.");
+        require(format_hotkey(reloaded.rec_stop_hotkey) == "Ctrl+F10", "INI RecordStopHotkey did not persist.");
+        require(format_hotkey(reloaded.rec_pause_hotkey) == "Alt+P", "INI RecordPauseHotkey did not persist.");
+        require(std::abs(reloaded.panel_opacity - 0.75F) < 0.01F, "INI opacity did not persist.");
+        require(!reloaded.trace_logging, "INI TraceLogging=0 did not persist.");
+        require(std::abs(reloaded.storage_config.max_storage_gb - 25.5) < 0.01 &&
+                std::abs(reloaded.storage_config.min_free_disk_gb - 4.25) < 0.01 &&
+                reloaded.storage_config.takes_folder == "D:\\Takes\\Whiterun",
+                "INI storage settings did not persist.");
+        require(reloaded.export_config.format == ExportFormat::png_sequence &&
+                reloaded.export_config.preset == QualityPreset::high_quality &&
+                reloaded.export_config.width == 3840 &&
+                reloaded.export_config.height == 2160 &&
+                reloaded.export_config.fps == 60 &&
+                !reloaded.export_config.include_game_audio &&
+                reloaded.export_config.output_folder == "D:\\Exports\\Whiterun",
+                "INI export settings did not persist.");
+    }
+
+    class MockSccTarget final : public ISccCommandTarget
+    {
+    public:
+        std::string last_call;
+        std::string last_arg1;
+        std::string last_arg2;
+        double last_double{0.0};
+        int last_int{0};
+        bool last_bool{false};
+
+        SccResult ok(const char* name)
+        {
+            last_call = name;
+            return {true, true, {std::string{"OK:"} + name}};
+        }
+
+        SccResult scc_status() override { return ok("status"); }
+        SccResult scc_set_panel_open(bool open) override { last_bool = open; return ok(open ? "open" : "close"); }
+        SccResult scc_set_hotkey(std::string_view w, std::string_view c) override { last_arg1 = w; last_arg2 = c; return ok("hotkey"); }
+        SccResult scc_preflight(bool ack) override { last_bool = ack; return ok("preflight"); }
+        SccResult scc_rec_start(std::string_view m, std::string_view l) override { last_arg1 = m; last_arg2 = l; return ok("rec"); }
+        SccResult scc_rec_stop() override { return ok("stop"); }
+        SccResult scc_rec_toggle_pause() override { return ok("pause"); }
+        SccResult scc_storage(std::string_view sub, double gb) override { last_arg1 = sub; last_double = gb; return ok("storage"); }
+        SccResult scc_list_takes() override { return ok("takes"); }
+        SccResult scc_list_profiles() override { return ok("profiles"); }
+        SccResult scc_select_profile(std::string_view n) override { last_arg1 = n; return ok("profile"); }
+        SccResult scc_select_rig(std::string_view id) override { last_arg1 = id; return ok("rig"); }
+        SccResult scc_set_fov(double deg) override { last_double = deg; return ok("fov"); }
+        SccResult scc_nle_play(double r) override { last_double = r; return ok("play"); }
+        SccResult scc_nle_pause() override { return ok("pauseedit"); }
+        SccResult scc_nle_seek(double s) override { last_double = s; return ok("seek"); }
+        SccResult scc_nle_step(int f) override { last_int = f; return ok("step"); }
+        SccResult scc_nle_mark(std::string_view a) override { last_arg1 = a; return ok("mark"); }
+        SccResult scc_nle_add_cut() override { return ok("cut"); }
+        SccResult scc_nle_undo() override { return ok("undo"); }
+        SccResult scc_nle_redo() override { return ok("redo"); }
+        SccResult scc_export_cfg(std::string_view k, std::string_view v) override { last_arg1 = k; last_arg2 = v; return ok("exportcfg"); }
+        SccResult scc_export_trigger() override { return ok("export"); }
+        SccResult scc_trace(std::string_view m) override { last_arg1 = m; return ok("trace"); }
+        SccResult scc_reload() override { return ok("reload"); }
+        SccResult scc_keys(std::string_view s, std::string_view a) override { last_arg1 = s; last_arg2 = a; return ok("keys"); }
+    };
+
+    void storage_budget_and_scc_console(const std::filesystem::path& directory)
+    {
+        // Storage budget evaluation tests.
+        const auto s_ok = evaluate_storage_budget(1ULL * 1024ULL * 1024ULL * 1024ULL, 2, 10.0, 50ULL * 1024ULL * 1024ULL * 1024ULL, 2.0, true);
+        require(s_ok.health == StorageHealth::ok, "Expected StorageHealth::ok with ample space.");
+        require(std::string{storage_health_label(s_ok.health)} == "OK", "Expected OK label.");
+
+        const auto s_low = evaluate_storage_budget(9500ULL * 1024ULL * 1024ULL, 4, 10.0, 50ULL * 1024ULL * 1024ULL * 1024ULL, 2.0, true);
+        require(s_low.health == StorageHealth::low, "Expected StorageHealth::low near cap.");
+
+        const auto s_full_cap = evaluate_storage_budget(10ULL * 1024ULL * 1024ULL * 1024ULL, 5, 10.0, 50ULL * 1024ULL * 1024ULL * 1024ULL, 2.0, true);
+        require(s_full_cap.health == StorageHealth::full && s_full_cap.remaining_budget_bytes == 0,
+                "Expected StorageHealth::full when cap is exhausted.");
+
+        const auto s_full_disk = evaluate_storage_budget(0, 0, 10.0, 1500ULL * 1024ULL * 1024ULL, 2.0, true);
+        require(s_full_disk.health == StorageHealth::full && s_full_disk.remaining_budget_bytes == 0,
+                "Expected StorageHealth::full when free disk <= reserve.");
+        require(format_bytes_human(1536) == "1.5 KiB", "format_bytes_human must format KiB cleanly.");
+
+        // Live disk folder scan test.
+        const auto takes_dir = directory / "takes";
+        std::filesystem::create_directories(takes_dir);
+        {
+            std::ofstream m1(takes_dir / "take-0001.sctake.json", std::ios::binary);
+            m1 << "{\"id\":\"take-0001\"}";
+            std::ofstream r1(takes_dir / "take-0001.screplay", std::ios::binary);
+            r1 << std::string(4096, 'A');
+        }
+        const auto live = query_live_storage_status(takes_dir, 10.0, 0.01);
+        require(live.take_count == 1 && live.used_by_takes_bytes >= 4096,
+                "query_live_storage_status must count manifests and artifact bytes.");
+
+        // SCC console prefix detection and command dispatching.
+        require(!is_scc_command_line("player.additem f 100"), "Vanilla command must not match scc prefix.");
+        require(is_scc_command_line("  SCCHELP"), "Case-insensitive scchelp must match prefix.");
+        require(is_scc_command_line("sccrec rolling"), "sccrec must match prefix.");
+
+        MockSccTarget mock;
+        require(!execute_scc_command("coc whiterunorigin", mock).recognized,
+                "Non-scc command must return recognized=false.");
+
+        const auto help_all = execute_scc_command("scchelp", mock);
+        require(help_all.recognized && help_all.ok && help_all.lines.size() >= 28,
+                "scchelp must list all 28 commands.");
+        const auto help_nle = execute_scc_command("scchelp nle", mock);
+        require(help_nle.recognized && help_nle.ok && !help_nle.lines.empty(),
+                "scchelp nle must return NLE category help.");
+        const auto help_bad = execute_scc_command("scchelp boguscat", mock);
+        require(help_bad.recognized && !help_bad.ok, "Invalid scchelp category must report error.");
+
+        require(execute_scc_command("SCCSTATUS", mock).ok && mock.last_call == "status", "sccstatus failed.");
+        require(execute_scc_command("sccopen", mock).ok && mock.last_bool, "sccopen failed.");
+        require(execute_scc_command("sccclose", mock).ok && !mock.last_bool, "sccclose failed.");
+        require(execute_scc_command("scchotkey recstart Ctrl+Shift+R", mock).ok &&
+                mock.last_arg1 == "recstart" && mock.last_arg2 == "Ctrl+Shift+R", "scchotkey failed.");
+        require(execute_scc_command("scckeys", mock).ok && mock.last_call == "keys" && mock.last_arg1 == "status", "scckeys status failed.");
+        require(execute_scc_command("scckeys check Shift+S", mock).ok &&
+                mock.last_arg1 == "check" && mock.last_arg2 == "Shift+S", "scckeys check failed.");
+        require(execute_scc_command("scckeys preset numpad", mock).ok &&
+                mock.last_arg1 == "preset" && mock.last_arg2 == "numpad", "scckeys preset failed.");
+        require(execute_scc_command("sccpreflight ack", mock).ok && mock.last_bool, "sccpreflight failed.");
+        require(execute_scc_command("sccrec rolling Whiterun Gate", mock).ok &&
+                mock.last_arg1 == "rolling" && mock.last_arg2 == "Whiterun Gate", "sccrec failed.");
+        require(execute_scc_command("sccstop", mock).ok && mock.last_call == "stop", "sccstop failed.");
+        require(execute_scc_command("sccpause", mock).ok && mock.last_call == "pause", "sccpause failed.");
+        require(execute_scc_command("sccstorage cap 12.5", mock).ok &&
+                mock.last_arg1 == "cap" && std::abs(mock.last_double - 12.5) < 0.001, "sccstorage failed.");
+        require(execute_scc_command("scctakes", mock).ok && mock.last_call == "takes", "scctakes failed.");
+        require(execute_scc_command("sccprofiles", mock).ok && mock.last_call == "profiles", "sccprofiles failed.");
+        require(execute_scc_command("sccprofile \"Dialogue coverage\"", mock).ok &&
+                mock.last_arg1 == "Dialogue coverage", "sccprofile failed.");
+        require(execute_scc_command("sccrig 2", mock).ok && mock.last_arg1 == "2", "sccrig failed.");
+        require(execute_scc_command("sccfov 55", mock).ok && std::abs(mock.last_double - 55.0) < 0.001, "sccfov failed.");
+        require(execute_scc_command("sccplay 2", mock).ok && std::abs(mock.last_double - 2.0) < 0.001, "sccplay failed.");
+        require(execute_scc_command("sccpauseedit", mock).ok && mock.last_call == "pauseedit", "sccpauseedit failed.");
+        require(execute_scc_command("sccseek 4.5", mock).ok && std::abs(mock.last_double - 4.5) < 0.001, "sccseek failed.");
+        require(execute_scc_command("sccstep -10", mock).ok && mock.last_int == -10, "sccstep failed.");
+        require(execute_scc_command("sccmark in", mock).ok && mock.last_arg1 == "in", "sccmark failed.");
+        require(execute_scc_command("scccut", mock).ok && mock.last_call == "cut", "scccut failed.");
+        require(execute_scc_command("sccundo", mock).ok && mock.last_call == "undo", "sccundo failed.");
+        require(execute_scc_command("sccredo", mock).ok && mock.last_call == "redo", "sccredo failed.");
+        require(execute_scc_command("sccexportcfg fps 60", mock).ok &&
+                mock.last_arg1 == "fps" && mock.last_arg2 == "60", "sccexportcfg failed.");
+        require(execute_scc_command("sccexport", mock).ok && mock.last_call == "export", "sccexport failed.");
+        require(execute_scc_command("scctrace on", mock).ok && mock.last_arg1 == "on", "scctrace failed.");
+        require(execute_scc_command("sccreload", mock).ok && mock.last_call == "reload", "sccreload failed.");
+
+        const auto bad_num = execute_scc_command("sccfov notanumber", mock);
+        require(bad_num.recognized && !bad_num.ok, "Invalid numeric arg must return recognized=true, ok=false.");
+        const auto unknown_scc = execute_scc_command("sccnonexistent", mock);
+        require(unknown_scc.recognized && !unknown_scc.ok,
+                "Unknown scc verb must still be intercepted with a helpful hint.");
+    }
+
+    void advanced_nle_and_key_conflicts(const std::filesystem::path& directory)
+    {
+        // Upgraded EditSequence: split, duplicate, insert_at, speed, transitions, project save/load.
+        EditSequence seq;
+        EditClip c1{"cut-1", "take-0001", 20s, 0s, 10s, "wide", "Intro", 1.0, 1.0F, 1.0F, false,
+                    {TransitionType::fade_black, 1s}, {TransitionType::none, 0s}};
+        EditClip c2{"cut-2", "take-0002", 20s, 2s, 12s, "close", "Reply", 2.0, 0.9F, 0.5F, false,
+                    {TransitionType::cross_dissolve, 1s}, {TransitionType::dip_black, 1s}};
+        seq.append(c1);
+        seq.insert_at(1, c2);
+        require(seq.duration() == 15s, "Speed 2.0x on 10s clip must yield 5s timeline duration (10+5=15s).");
+
+        // Sample during Cross Dissolve at start of cut-2 (t=10.5s -> progress 0.5, blend partner = take-0001).
+        const auto fx_samp = seq.sample(10s + 500ms);
+        require(fx_samp.has_value() &&
+                fx_samp->active_transition == TransitionType::cross_dissolve &&
+                std::abs(fx_samp->transition_progress - 0.5F) < 0.02F &&
+                fx_samp->blend_partner_take_id == "take-0001",
+                "Cross dissolve must blend against previous clip at mid-transition.");
+
+        // Split cut-1 at 4s into cut-1 (4s) + cut-1b (6s).
+        seq.split("cut-1", 4s, "cut-1b");
+        require(seq.clips().size() == 3 &&
+                clip_timeline_duration(seq.clips()[0]) == 4s &&
+                clip_timeline_duration(seq.clips()[1]) == 6s &&
+                seq.duration() == 15s,
+                "Split must preserve total duration and clear interior cut transitions.");
+
+        // Duplicate cut-1 at index 1.
+        seq.duplicate("cut-1", "cut-1-copy");
+        require(seq.clips().size() == 4 && seq.clips()[1].id == "cut-1-copy",
+                "Duplicate must insert clone adjacent to original.");
+
+        // Save/load portable JSON project.
+        const auto proj_path = directory / "test_project.scproj.json";
+        save_sequence_project(seq, proj_path);
+        const EditSequence loaded = load_sequence_project(proj_path);
+        require(loaded.clips().size() == seq.clips().size() &&
+                loaded.duration() == seq.duration() &&
+                loaded.clips()[3].transition_in.type == TransitionType::cross_dissolve &&
+                loaded.clips()[3].speed == 2.0,
+                "Loaded sequence project must preserve cuts, speeds, and transitions.");
+
+        // Assigned-key conflict resolution engine tests.
+        const auto map = default_skyrim_control_map();
+        require(dinput_scancode_to_vk(0x13) == 'R' && dinput_scancode_to_vk(0x40) == VK_F6 &&
+                dinput_scancode_to_vk(0x47) == VK_NUMPAD7,
+                "DirectInput DIK->VK translation failed.");
+
+        DirectorSettings safe_settings;
+        require(analyze_hotkey_conflict(HotkeySlot::toggle, safe_settings.toggle_hotkey, safe_settings, map).worst == ConflictSeverity::clean,
+                "Default Shift+F8 toggle must be CLEAN.");
+        require(analyze_hotkey_conflict(HotkeySlot::rec_start, safe_settings.rec_start_hotkey, safe_settings, map).worst == ConflictSeverity::clean,
+                "Default Shift+F6 rec_start must be CLEAN.");
+        require(analyze_hotkey_conflict(HotkeySlot::rec_pause, safe_settings.rec_pause_hotkey, safe_settings, map).worst == ConflictSeverity::clean,
+                "Default Shift+F7 rec_pause must be CLEAN.");
+        require(analyze_hotkey_conflict(HotkeySlot::rec_stop, safe_settings.rec_stop_hotkey, safe_settings, map).worst == ConflictSeverity::clean,
+                "Default Shift+F10 rec_stop must be CLEAN.");
+
+        // Shift+S / Shift+R / Shift+P must flag HIGH gameplay collision against Skyrim ControlMap.
+        require(analyze_hotkey_conflict(HotkeySlot::rec_stop, parse_hotkey("Shift+S"), safe_settings, map).worst == ConflictSeverity::high,
+                "Shift+S must report HIGH conflict (Shift=Run + S=Back).");
+        require(analyze_hotkey_conflict(HotkeySlot::rec_start, parse_hotkey("Shift+R"), safe_settings, map).worst == ConflictSeverity::high,
+                "Shift+R must report HIGH conflict (Shift=Run + R=Ready Weapon).");
+
+        // Bare W / Esc / Duplicate must be FORBIDDEN.
+        require(analyze_hotkey_conflict(HotkeySlot::rec_start, parse_hotkey("W"), safe_settings, map).worst == ConflictSeverity::forbidden,
+                "Bare W must be FORBIDDEN.");
+        const auto dup_rep = analyze_hotkey_conflict(HotkeySlot::rec_stop, safe_settings.toggle_hotkey, safe_settings, map);
+        require(dup_rep.worst == ConflictSeverity::forbidden && dup_rep.has_internal_duplicate &&
+                dup_rep.duplicate_slot == HotkeySlot::toggle,
+                "Duplicate Scope A chord must report internal duplicate.");
+
+        // Numpad preset & suggest_clean_hotkey must produce CLEAN bindings.
+        apply_hotkey_preset(safe_settings, HotkeyPreset::numpad);
+        require(analyze_hotkey_conflict(HotkeySlot::rec_start, safe_settings.rec_start_hotkey, safe_settings, map).worst == ConflictSeverity::clean &&
+                suggest_clean_hotkey(HotkeySlot::rec_start, safe_settings, map).enabled,
+                "Numpad preset and clean hotkey suggestion must be CLEAN.");
+    }
+
+    void media_foundation_nle_roundtrip(const std::filesystem::path& directory)
+    {
+        const auto media_dir = directory / "media";
+        std::filesystem::create_directories(media_dir);
+        const auto take_a = media_dir / "take-a.mp4";
+        const auto take_b = media_dir / "take-b.mp4";
+
+        auto encode_solid_mp4 = [&](const std::filesystem::path& out_path, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+            VideoRecorder rec;
+            VideoRecorderConfig cfg{320, 180, 30, 2'000'000U};
+            std::string err;
+            require(rec.start(out_path, cfg, &err), err.c_str());
+
+            std::vector<std::uint8_t> rgba(320ULL * 180ULL * 4ULL);
+            for (int f = 0; f < 15; ++f) {
+                for (std::size_t i = 0; i < rgba.size(); i += 4ULL) {
+                    rgba[i + 0] = static_cast<std::uint8_t>(std::min<int>(255, r + f * 3));
+                    rgba[i + 1] = g;
+                    rgba[i + 2] = b;
+                    rgba[i + 3] = 255;
+                }
+                require(rec.push_cpu_frame(rgba.data(), 320, 180, 320 * 4, false, static_cast<std::int64_t>(f) * 33'333LL),
+                        "push_cpu_frame must queue synthetic frames.");
+            }
+            std::uint64_t bytes = 0;
+            require(rec.stop(&bytes, &err) && bytes > 1024, "VideoRecorder must finalize non-empty MP4.");
+        };
+
+        encode_solid_mp4(take_a, 200, 40, 35);
+        encode_solid_mp4(take_b, 35, 190, 90);
+
+        const Mp4Metadata meta_a = probe_mp4_metadata(take_a);
+        require(meta_a.valid && meta_a.width == 320 && meta_a.height == 180 && meta_a.duration_seconds > 0.3,
+                "probe_mp4_metadata must read encoded MP4 dimensions and duration.");
+
+        RgbaFrame dec_a;
+        std::string dec_err;
+        require(decode_mp4_frame_at(take_a, 200ms, 320, 180, dec_a, &dec_err) && dec_a.valid(),
+                "decode_mp4_frame_at must decode scrubbed RGBA frame.");
+        require(dec_a.pixels[0] > 140 && dec_a.pixels[2] < 90,
+                "Decoded frame from red take-a must preserve red dominance over blue.");
+
+        // Export 2-clip sequence with Cross Dissolve to both MP4 and PNG sequence.
+        EditSequence seq;
+        seq.append(EditClip{"cut-a", "take-a", 500ms, 0s, 400ms, "wide", "A", 1.0, 1.0F, 1.0F, false, {}, {}});
+        seq.append(EditClip{"cut-b", "take-b", 500ms, 0s, 400ms, "close", "B", 1.0, 1.0F, 1.0F, false,
+                            {TransitionType::cross_dissolve, 200ms}, {}});
+
+        std::unordered_map<std::string, std::filesystem::path> mp4_map = {
+            {"take-a", take_a},
+            {"take-b", take_b},
+        };
+
+        {
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::mp4_h264_mf;
+            ecfg.preset = QualityPreset::balanced;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 30;
+            const auto out_mp4 = media_dir / "exported.mp4";
+            require(exporter.start_export(seq, mp4_map, ecfg, out_mp4), "MP4 export must start.");
+            for (int wait = 0; wait < 200 && exporter.progress().running; ++wait) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const auto prog = exporter.progress();
+            require(prog.finished && prog.succeeded, "MP4 sequence export must finish cleanly.");
+            const auto out_meta = probe_mp4_metadata(out_mp4);
+            require(out_meta.valid && out_meta.duration_seconds > 0.5, "Exported MP4 must be valid playable video.");
+        }
+
+        {
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::png_sequence;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 24;
+            const auto png_dir = media_dir / "png_seq";
+            require(exporter.start_export(seq, mp4_map, ecfg, png_dir), "PNG export must start.");
+            for (int wait = 0; wait < 200 && exporter.progress().running; ++wait) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const auto prog = exporter.progress();
+            require(prog.finished && prog.succeeded, "PNG sequence export must succeed.");
+            const auto f1 = png_dir / "frame_000001.png";
+            require(std::filesystem::exists(f1) && std::filesystem::file_size(f1) > 100,
+                    "Exported PNG sequence must contain valid image frames.");
+            std::ifstream pin(f1, std::ios::binary);
+            char magic[4]{};
+            pin.read(magic, 4);
+            require(static_cast<unsigned char>(magic[0]) == 0x89 && magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G',
+                    "Exported PNG frame must carry PNG magic signature.");
+        }
+    }
+}
+
+int main()
+{
+    const auto directory = std::filesystem::temp_directory_path() /
+        ("skyrim-cinema-director-tests-" + std::to_string(GetCurrentProcessId()));
+    bool owns_directory{};
+    try {
+        owns_directory = std::filesystem::create_directory(directory);
+        require(owns_directory, "Test directory must be unique.");
+        profiles(directory);
+        std::cout << "PASS: built-ins, custom edits, persistence, validation, snapshots and write errors\n";
+        preflight_and_clock();
+        std::cout << "PASS: preflight failures, timed/rolling clocks and finalization boundaries\n";
+        edit_sequence();
+        std::cout << "PASS: non-destructive trims, reorder, cut boundaries and source-time mapping\n";
+        jkl_and_hotkey_config(directory);
+        std::cout << "PASS: J/K/L shuttle transport, hotkey parsing, and INI settings persistence\n";
+        storage_budget_and_scc_console(directory);
+        std::cout << "PASS: storage budget monitoring and 28-command scc console dispatcher\n";
+        advanced_nle_and_key_conflicts(directory);
+        std::cout << "PASS: NLE transitions, split/duplicate, project JSON, and key-conflict engine\n";
+        media_foundation_nle_roundtrip(directory);
+        std::cout << "PASS: Media Foundation H.264 MP4 encode, scrubbed decode, and MP4/PNG sequence export\n";
+        if (owns_directory) {
+            std::filesystem::remove_all(directory);
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        // This is a unique, test-created directory, never a workspace or game directory.
+        if (owns_directory) {
+            std::filesystem::remove_all(directory);
+        }
+        return 1;
+    }
+}

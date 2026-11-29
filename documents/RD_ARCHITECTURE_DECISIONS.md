@@ -1,0 +1,64 @@
+# Skyrim Cinema — R&D Architecture Decisions (`ADR`)
+
+This living Research & Development document records the resolved architectural decisions for Skyrim Cinema's non-mainstream, engine-specific, and experimental subsystems.
+
+---
+
+## ADR-01 (`NOV-01`): SKSE 2.3.1 & Address Library Format V5 ABI Contract
+
+- **Target Runtime:** Steam Skyrim Special Edition / Anniversary Edition **`1.7.104.0`**, SKSE **`2.3.1`** (`skse64_1_7_104.dll`), Address Library Format **V5** (`versionlib-1-7-104-0.bin`).
+- **Binary Verification:**
+  - Inspected `out/bootstrap-test/manager/mods/Address Library 1.7.104/SKSE/Plugins/versionlib-1-7-104-0.bin` (`2,263,132` bytes): 96-byte V5 header (`format = 5`, `version = 1.7.104.0`, `executable = "SkyrimSE.exe"`, `pointerSize = 8`, `dataFormat = 0`, `addressCount = 565,759`) followed by `565,759 × 4`-byte dense RVA table (`96 + 565,759 * 4 = 2,263,132`).
+  - Inspected `skse64_1_7_104.dll` strings confirming `SKSEPlugin_Version`, `Data\SKSE\Plugins\versionlib-%d-%d-%d-%d.bin`, and Address Library v5 compatibility checks.
+  - Empirical ABI confirmation from live SKSE 2.3.1 plugins on `1.7.104.0`: `MCMHelper.dll` (confirmed loaded in `skse64.log` under runtime `01070680` / `1.7.104.0`) exports `SKSEPlugin_Version` with `versionIndependenceEx = 0x00000003` (`noStructUse | addressLibraryV5`), matching `SkyrimCinema.dll`'s `vIndEx = 0x00000003` and `compatibleVersions[0] = 0x01070680`.
+- **Decisions:**
+  1. Pin `Zzyxz/CommonLibSSE-NG` at commit `4e39be7a64dc397ac853bd60eabb848dbe1d468b` with `ENABLE_SKYRIM_AE=ON`, `ENABLE_SKYRIM_SE=OFF`, `ENABLE_SKYRIM_VR=OFF`, `SKSE_SUPPORT_XBYAK=OFF`.
+  2. Retain `version.UsesAddressLibraryV5()`, `version.UsesNoStructs()`, and `version.CompatibleVersions({kSupportedRuntime})` (explicitly runtime-pinned to `1.7.104.0` during Gate 1B/1C). Keep `SKSEPlugin_Query` exporting `info->version = kPluginVersion.pack()`.
+  3. **Exe-relative V5 preflight:** Before calling `SKSE::Init(skse)` (whose `IDDatabase::load()` calls `stl::report_and_fail()` / `TerminateProcess` on missing or corrupt files), resolve `Data/SKSE/Plugins/versionlib-1-7-104-0.bin` (and `AddressLibV2/` fallback) relative to the `SkyrimSE.exe` module path (`GetModuleFileNameW(nullptr, ...)`), validate the 96-byte V5 header and exact file size, and return `false` cleanly on mismatch.
+  4. **Exception & Unicode boundary:** Wrap `SKSEPlugin_Load`, `SKSEPlugin_Query`, and `on_skse_message` in `try/catch (...)` so no C++ exception crosses an `extern "C"` DLL boundary. Write `SkyrimCinema.log` via a `CreateFileW`-backed `spdlog` sink so non-ANSI Windows usernames never fail `CP_ACP` conversion.
+- **Remaining Empirical Gate:** Gate 1B desktop launch via Windows File Explorer (`Verify Cinema Isolation` -> `SKSE Cinema Bootstrap`) must still confirm `SkyrimCinema 0.1.0.0 loaded` and `Lifecycle: game data loaded.` in `SkyrimCinema.log`.
+
+---
+
+## ADR-02 (`NOV-02`): `ReplayBuffer` Sampling Cadence & SLERP Interpolation
+
+- **Invariants:**
+  - `kRetention = 20 minutes` (`1,200,000,000 us`), `kMinSampleInterval = 33,333 us` (~30 Hz), `kMaxFrames = 36,002` (`7,488,416` bytes preallocated).
+  - Mathematical proof of tight capacity bound: retaining at most 1 pre-window anchor frame guarantees $(N - 2) \cdot 33{,}333 \le 1{,}199{,}999{,}999 \implies N \le 36{,}002$.
+- **Decisions:**
+  1. **Keep `kMinSampleInterval = 33,333 us`:** Do not relax the buffer's minimum spacing. The Phase 1C Skyrim capture adapter **must** use a time-gated accumulator (`active_elapsed - last_recorded >= kMinSampleInterval`) rather than raw frame counting so 60/120/144 FPS or jittery frames never trigger `sample_too_soon` rejections.
+  2. **Clean boundary & slot invariants:** Zero unused `actors[actor_count .. kMaxActors-1]` slots on `record()`, and clear `discontinuity_before = false` on interpolated output frames (`before.timestamp < timestamp < after.timestamp`) so teleports do not fire on every intermediate frame.
+  3. **True SLERP:** Upgrade quaternion interpolation from pure NLERP to SLERP when `dot < 0.9995` (with shortest-arc hemisphere alignment and NLERP fallback for near-collinear quaternions `dot >= 0.9995`) to eliminate up to ~4.5° angular-velocity distortion on fast turns across 100 ms gaps.
+
+---
+
+## ADR-03 (`NOV-03`): Camera Profile Schema v1 Coordinate & Optics Contract
+
+- **Decisions (Canonical Schema v1 Geometry Semantics):**
+  1. **World Coordinate System:** Right-handed Z-up Skyrim game units (`1.0` unit $\approx 1.428\text{ cm}$), where `+X` is right, `+Y` is forward, `+Z` is up.
+  2. **Rotation Convention (`rotation_degrees`):** `[pitch_x, roll_y, yaw_z]` in degrees, applied in intrinsic/NetImmerse XYZ order matching `RE::NiMatrix3::SetEulerAnglesXYZ(x_rad, y_rad, z_rad)` (`R_x * R_y * R_z`). Note that in Skyrim, yaw is rotation around `+Z`, pitch around `+X`, and roll around `+Y`.
+  3. **Field of View (`fov_degrees`):** Horizontal FOV in degrees (`[1.0, 179.0]`), matching `RE::PlayerCamera::worldFOV` / `fDefaultWorldFOV:Display`.
+  4. **Domain Bounds:** Finite `double`-validated bounds prior to `float` narrowing: `offset` components within `[-1,000,000, +1,000,000]` game units; `rotation_degrees` components within `[-360.0, +360.0]`.
+  5. **Text & Identifier Hygiene:** Profile/rig/take/camera IDs use strict `[a-z0-9_-]{1,64}`. Text fields (`name`, `role`, `notes`) require valid UTF-8 and disallow ESC (`0x1B`), NUL (`0x00`), DEL (`0x7F`), and unexpected control characters.
+
+---
+
+## ADR-04 (`NOV-04`): Gate 1B Desktop Isolation & Probe Contract
+
+- **Root Cause of Automation Blocker:** Mod Organizer 2.5.2 (`src/spawn.cpp`) spawns USVFS-hooked children with `CREATE_BREAKAWAY_FROM_JOB`. Restricted automation sessions running inside a Windows Job Object with `LimitFlags = 0x00002000` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and no breakaway flags fail deterministically with Win32 `ERROR_ACCESS_DENIED (5)`.
+- **Decisions:**
+  1. `cinema_isolation_probe.exe` must explicitly verify `GetModuleHandleW(L"usvfs_x64.dll") != nullptr` before writing any marker, and roll back the save marker if writing the verification report fails.
+  2. `out/bootstrap-test/` remains strictly local and git-ignored (`/out/`). Because it contains 13.56 GB of copied base-game assets and local path manifests, **never** commit, archive, or redistribute `out/bootstrap-test/`.
+
+---
+
+## ADR-05 (`NOV-05`): Phase 1C Concurrency & Phase 1D Animation / World Archive Strategy
+
+- **Phase 1C Thread-Ownership Model:**
+  - **Game Update Thread (Producer):** Captures validated actor/scene snapshots on the safe game update path, gates cadence at `>= 33,333 us`, and pushes plain POD `SceneFrame` values into a fixed-capacity lock-free single-producer/single-consumer queue (`SpscQueue<SceneFrame, Capacity>`).
+  - **Recorder/Worker Thread (Consumer):** Drains `SpscQueue` into `ReplayBuffer` and handles chunked binary take serialization. Neither `ReplayBuffer` nor disk I/O ever touches Skyrim objects or runs on the render loop.
+  - **DX11 / ImGui Render Thread:** Reads immutable snapshots only; never mutates `TESObjectREFR` / `Actor` state directly.
+- **Phase 1D Animation Fidelity Strategy (Two-Tier Hybrid R&D Gate):**
+  - **Tier A (Graph Variables & Events — First Spike):** Record `BSAnimationGraphEvent` triggers and key `BShkbAnimationGraph` float/int/bool variables (~80–120 B/actor/frame) to test idle/walk/run/turn alignment.
+  - **Tier B (Sampled Bone Pose Chunks — Fidelity Escalation):** If Tier A exhibits unacceptable blend/IK/combat/ragdoll desync during Phase 1D measurements, escalate to keyframed skeleton bone-pose capture (`NiNode` / `hkbCharacter` local transforms) stored in versioned, Zstandard-compressed seekable binary chunks (~400 MB raw -> estimated ~30–80 MB compressed per 4-actor 20-minute take at 30 Hz).
+- **Reproducible World Archive Scope:** Remains an R&D track beyond Phase 1–3; never treat uncaptured/unloaded cells as faithfully reconstructed without explicit world-state checkpoints and mod manifests.
