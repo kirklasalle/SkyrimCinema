@@ -29,6 +29,22 @@ Skyrim Cinema builds against and statically links the following open-source depe
 
 ---
 
+### Windows Platform APIs (Inbox OS Components)
+
+`SkyrimCinema.dll` links directly against standard inbox Windows system DLLs with zero external codec binaries or GPL runtime dependencies:
+- **DirectX 11 & DXGI** (`d3d11.lib`, `dxgi.lib`, `D3DCOMPILER_47`) — Swapchain backbuffer staging ring & Dear ImGui DX11 backend.
+- **Windows Media Foundation** (`mfplat.lib`, `mfreadwrite.lib`, `mfuuid.lib`) — H.264 / AAC `.mp4` hardware/software encoding (`IMFSinkWriter`) and frame-accurate decoding (`IMFSourceReader`).
+- **Windows Imaging Component (WIC)** (`windowscodecs.lib`) — Lossless `.png` image sequence export.
+- **Windows Core Audio / WASAPI Process Loopback** (`mmdevapi.lib`, `ole32.lib`) — Process-isolated 48 kHz stereo game audio capture (`ActivateAudioInterfaceAsync`).
+
+---
+
+### Distribution Policy
+
+No Nexus Mods packaging, Vortex installer metadata, or external redistributable codec packs are included. Direct Steam folder installs and local Mod Organizer 2 manual archive installs are supported.
+
+---
+
 ### External Development / Test Harness (Not Linked or Redistributed)
 
 - **Mod Organizer 2 (v2.5.2)** — GPLv3  

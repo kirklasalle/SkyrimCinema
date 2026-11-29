@@ -16,7 +16,7 @@ This living Research & Development document records the resolved architectural d
   2. Retain `version.UsesAddressLibraryV5()`, `version.UsesNoStructs()`, and `version.CompatibleVersions({kSupportedRuntime})` (explicitly runtime-pinned to `1.7.104.0` during Gate 1B/1C). Keep `SKSEPlugin_Query` exporting `info->version = kPluginVersion.pack()`.
   3. **Exe-relative V5 preflight:** Before calling `SKSE::Init(skse)` (whose `IDDatabase::load()` calls `stl::report_and_fail()` / `TerminateProcess` on missing or corrupt files), resolve `Data/SKSE/Plugins/versionlib-1-7-104-0.bin` (and `AddressLibV2/` fallback) relative to the `SkyrimSE.exe` module path (`GetModuleFileNameW(nullptr, ...)`), validate the 96-byte V5 header and exact file size, and return `false` cleanly on mismatch.
   4. **Exception & Unicode boundary:** Wrap `SKSEPlugin_Load`, `SKSEPlugin_Query`, and `on_skse_message` in `try/catch (...)` so no C++ exception crosses an `extern "C"` DLL boundary. Write `SkyrimCinema.log` via a `CreateFileW`-backed `spdlog` sink so non-ANSI Windows usernames never fail `CP_ACP` conversion.
-- **Remaining Empirical Gate:** Gate 1B desktop launch via Windows File Explorer (`Verify Cinema Isolation` -> `SKSE Cinema Bootstrap`) must still confirm `SkyrimCinema 0.1.0.0 loaded` and `Lifecycle: game data loaded.` in `SkyrimCinema.log`.
+- **Live Verification Status (`2026-11-29`):** Gate 1B, Stage 1, and Stage 2 verified live on Steam Skyrim SE/AE `1.7.104.0` + SKSE `2.3.1` + Address Library V5 (`SkyrimCinema.log`, `skse64.log`), including DX11 swapchain capture, 48 kHz WASAPI audio capture/muxing (`take-0004.mp4`), NLE export (`SkyrimCinemaExport (1).mp4`), and clean `WM_CLOSE`/`WM_DESTROY` pre-unload worker shutdown.
 
 ---
 
@@ -62,3 +62,17 @@ This living Research & Development document records the resolved architectural d
   - **Tier A (Graph Variables & Events — First Spike):** Record `BSAnimationGraphEvent` triggers and key `BShkbAnimationGraph` float/int/bool variables (~80–120 B/actor/frame) to test idle/walk/run/turn alignment.
   - **Tier B (Sampled Bone Pose Chunks — Fidelity Escalation):** If Tier A exhibits unacceptable blend/IK/combat/ragdoll desync during Phase 1D measurements, escalate to keyframed skeleton bone-pose capture (`NiNode` / `hkbCharacter` local transforms) stored in versioned, Zstandard-compressed seekable binary chunks (~400 MB raw -> estimated ~30–80 MB compressed per 4-actor 20-minute take at 30 Hz).
 - **Reproducible World Archive Scope:** Remains an R&D track beyond Phase 1–3; never treat uncaptured/unloaded cells as faithfully reconstructed without explicit world-state checkpoints and mod manifests.
+
+---
+
+## ADR-06 (`NOV-06`): Embedded Media Foundation Micro NLE, WASAPI Process Loopback & Distribution Scope
+
+- **Zero-Redistributable Codec Pipeline:**
+  - Rather than shipping FFmpeg binaries or external GP/LGPL codec packs inside Skyrim plugins, all video capture (`IMFSinkWriter`, `MFVideoFormat_H264` hardware with software fallback), video scrubbing (`IMFSourceReader`, `MFVideoFormat_RGB32`), audio muxing (`MFAudioFormat_AAC` @ 48 kHz stereo), waveform peak extraction, and lossless `.png` sequences (WIC) use inbox Windows Media Foundation APIs.
+- **Process-Isolated Game Audio (`GameAudioCapture`):**
+  - Uses Win10 2004+ / Win11 `ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ...)` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` targeting `GetCurrentProcessId()`, isolating Skyrim audio cleanly without capturing desktop voice chat, browsers, or system notifications.
+- **Synchronous File-Lock Hygiene & Pre-Unload Shutdown:**
+  - Deleting an actively previewed take synchronously waits (`invalidate_file`) until `VideoPlayer`'s decoder thread closes its `IMFSourceReader` handle before `std::filesystem::remove`.
+  - Window subclassing handles `WM_CLOSE` and `WM_DESTROY` (`shutdown_overlay_resources`) so active takes finalize cleanly and all background threads join **before** `DLL_PROCESS_DETACH` loader-lock constraints apply.
+- **Distribution Scope (No Nexus Mods):**
+  - Private GitHub repository supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.

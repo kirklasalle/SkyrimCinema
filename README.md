@@ -1,319 +1,182 @@
-# Skyrim Cinema
+<p align="center">
+  <img src="docs/assets/hero-banner.jpg" alt="Skyrim Cinema — In-Game Director &amp; Micro NLE for Skyrim SE/AE" width="100%" />
+</p>
 
-This project is the beginning of a Skyrim filmmaking and replay mod. The intended
-workflow and development gates are in [ROADMAP.md](ROADMAP.md); see
-"Production process: front to back" there for the stage-by-stage filmmaker flow.
-Living R&D architecture decisions (SKSE ABI, coordinate conventions, SLERP,
-thread ownership, and Phase 1D animation strategy) live in
-[RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md).
-Project licensing and dependency attributions are in [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+<h1 align="center">Skyrim Cinema</h1>
 
-## What exists today
+<p align="center">
+  <strong>An in-game DirectX 11 filmmaking studio, WASAPI game-audio recorder, and non-destructive micro video NLE inside <code>SkyrimCinema.dll</code>.</strong>
+</p>
 
-The project contains a standalone C++ replay-buffer prototype, a profile
-persistence/validation tool, preflight/capture-clock and non-destructive NLE
-cores (supporting trims, razor splits, duplicates, speed/gain controls,
-transitions, and `.scproj.json` persistence), a J/K/L shuttle transport +
-hotkey/INI settings layer, a live Skyrim `ControlMap` assigned-key conflict
-engine (`KeyConflictEngine`), a disk storage budget watchdog (`StorageBudget`),
-a 28-command non-destructive `scc` console command library (`scchelp`), and an
-opt-in SKSE plugin with a DirectX 11 Dear ImGui Director NLE Panel
-(`Shift+F8` toggle; `Shift+F6` Start Rec, `Shift+F7` Pause/Resume,
-`Shift+F10` Stop Rec).
-The buffer stores up to four actors' basic transforms in a bounded, rolling
-20-minute timeline and supports timestamped lookup and interpolation. The
-SKSE plugin opens the DirectInput-responsive translucent Director NLE overlay
-(`Record`, `Edit (NLE)` with Media Bin drag-and-drop, sizable/pop-out GPU
-Video Monitor decoding real H.264 `.mp4` frames with live transition
-compositing, and graphical V1/A1 Timeline, `Export` rendering real H.264 `.mp4`
-and lossless `.png` sequences via Windows Media Foundation/WIC, `Settings` Key
-Conflict Studio) plus real DX11 swapchain-to-MP4 capture (`Shift+F6`/`F7`/`F10`),
-game-only WASAPI Process Loopback audio capture & 48 kHz AAC muxing, real
-extracted `A1` waveform peaks + transition-faded audio mixing on export,
-non-clobbering export auto-numbering (`Name (1).mp4`), clean `WM_CLOSE`/`WM_DESTROY`
-worker shutdown before DLL unload, gameplay HUD status/storage alerts (`[REC]`,
-`[PAUSED]`, `[LOW STORAGE]`, `[STORAGE FULL]`), multi-take management
-(`.mp4`/`.sctake.json`), and J/K/L transport; live Phase 1C Skyrim actor
-skeleton sampling remains pending.
+<p align="center">
+  <img src="https://img.shields.io/badge/Skyrim_AE-1.7.104.0-gold?style=flat-square" alt="Skyrim AE 1.7.104.0" />
+  <img src="https://img.shields.io/badge/SKSE64-2.3.1-blue?style=flat-square" alt="SKSE64 2.3.1" />
+  <img src="https://img.shields.io/badge/C%2B%2B-20_(%2FW4_%2FWX)-00599C?style=flat-square" alt="C++20" />
+  <img src="https://img.shields.io/badge/Capture-DX11_%2B_WASAPI_48kHz-2ea44f?style=flat-square" alt="DX11 + WASAPI" />
+  <img src="https://img.shields.io/badge/Distribution-Private_GitHub_%2F_Direct_Install-444444?style=flat-square" alt="Private GitHub / Direct Install" />
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
+</p>
 
-The [roadmap](ROADMAP.md) now specifies a rebindable hotkey and reusable
-Director's Slate item with shared preflight, a default timed 20-minute take
-(optional rolling mode), persistent scene camera arrays, and six built-in
-camera profiles with custom editing/import/export. Profile JSON files and their
-command-line editor workflow now exist; in-game activation, rig rendering,
-scene-array persistence, and the profile UI do not. It also explains why
-storing numerical state as text is easier than faithfully acquiring and
-replaying all of Skyrim's state.
+---
 
-Capture and timeline tests use synthetic data; profile tests also exercise
-actual temporary-file persistence. Passing them does not establish Skyrim engine
-compatibility or real-time performance. No game files are modified by this
-project's build or tests.
+**Skyrim Cinema** turns **Skyrim Special Edition / Anniversary Edition (`1.7.104.0`)** into a self-contained capture and editing suite without needing external screen recorders or leaving the game window. Press **`Shift+F8`** in-game to open the translucent Dear ImGui Director Panel, capture clean backbuffer video (`1080p` / `720p` / native) and game-only 48 kHz stereo audio straight into H.264+AAC `.mp4` takes, edit clips non-destructively on a visual V1/A1 timeline with transitions, and export finished `.mp4` or lossless `.png` image sequences powered entirely by Windows Media Foundation and WASAPI Process Loopback.
 
-## Build and test on Windows
+> **Distribution Policy:** Distributed strictly for direct Steam installation and local Mod Organizer 2 manual archive installation via this private repository. **Nexus Mods, Vortex installers, and Nexus FOMOD metadata are not supported.**
 
-Open an x64 Visual Studio developer command prompt with CMake and Ninja
-available. Build and test the standalone buffer without third-party
-dependencies:
+---
 
-```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
-ctest --test-dir build --output-on-failure
+## Core Capabilities Today
+
+| Subsystem | Implemented Capabilities |
+|---|---|
+| **Real-Time DX11 Video Capture** | 3-slot non-blocking `ID3D11Texture2D` staging ring captures clean Skyrim swapchain backbuffers **before** ImGui HUD compositing (`Shift+F6` Start, `Shift+F7` Pause/Resume, `Shift+F10` Stop). |
+| **Game-Only WASAPI Audio + AAC** | Windows 10/11 WASAPI Process Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) isolates Skyrim's process tree at **48 kHz 16-bit stereo PCM** and muxes `MFAudioFormat_AAC` into live takes. |
+| **3-Pane Graphical Micro NLE** | **Media Bin** (filter, drag-and-drop onto V1, `+` append, `Ren` label rename, two-step `Del` confirmation with synchronous lock release, `Folder` shortcut) · **GPU Video Monitor** (Source/Program toggle, 16:9 Safe Guides, S/M/L sizing, Pop-Out window, J/K/L & `Space` shuttle) · **V1/A1 Timeline** (drag-drop reorder, edge trim, razor split `C`, duplicate `Ctrl+D`, zoom/snap, real extracted `A1` peak waveforms). |
+| **Non-Destructive Finishing & Export** | Per-clip Speed, Opacity, Volume, Mute, and 7 transitions (`Cut`, `Fade Black`, `Fade White`, `Cross Dissolve`, `Dip Black`, `Wipe Left`, `Wipe Right`); `.scproj.json` project save/load; background Media Foundation H.264+AAC `.mp4` (with transition-faded audio mixing) or lossless WIC `.png` sequences; non-clobbering auto-numbering (`Name (1).mp4`). |
+| **Conflict-Safe Controls & Console** | `KeyConflictEngine` scans live Skyrim `RE::ControlMap` keyboard bindings (56 live bindings verified) to detect conflicts before rebinding; **28 `scc` console commands** (`scchelp`, `scckeys`, `scccatalog`, etc.) wired safely into Skyrim's native console. |
+| **Storage Watchdog & Clean Exit** | Live disk budget monitor (`[OK]`, `[LOW STORAGE]`, `[STORAGE FULL]` automatic partial-take protection) and `WM_CLOSE`/`WM_DESTROY` pre-unload worker teardown before `DLL_PROCESS_DETACH`. |
+
+---
+
+## In-Game Director Control Panel
+
+Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `SkyrimCinema.dll`:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/panel-record-tab.jpg">
+        <img src="docs/assets/panel-record-tab.jpg" alt="Skyrim Cinema In-Game Record Tab" width="100%" />
+      </a>
+      <p><strong>Record Studio Tab</strong> — One-click capture deck (<code>Shift+F6</code>), Native/1080p/720p resolution selector, <code>Game Audio (WASAPI)</code> toggle (<code>H.264+AAC @ 30fps</code>), camera profile &amp; rig table, live preflight gate, storage budget gauge, and recorded takes table with two-step <code>Del</code> protection.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/panel-nle-tab.jpg">
+        <img src="docs/assets/panel-nle-tab.jpg" alt="Skyrim Cinema In-Game Edit NLE Tab" width="100%" />
+      </a>
+      <p><strong>Edit (NLE) 3-Pane Workspace</strong> — Filterable Media Bin on the left, live GPU Source/Program Video Monitor with Safe Guides and J/K/L transport on the right, and visual <code>V1 VID</code> / <code>A1 AUD</code> timeline below rendering real extracted waveform peaks alongside frame-accurate playhead scrubbing.</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Illustrative Video &amp; Audio Export Examples
+
+Both examples below were captured directly inside `SkyrimSE.exe 1.7.104.0` and exported from the embedded Media Foundation pipeline, then trimmed to compact 12-second `1280×720` previews for GitHub viewing (click either poster frame to open/download the `.mp4`):
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/demo-test1-video-capture.mp4">
+        <img src="docs/assets/demo-test1-poster.png" alt="Test 1 Video Capture Poster" width="100%" />
+      </a>
+      <h4>Test 1 — First In-Game H.264 Capture &amp; Export</h4>
+      <ul>
+        <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test1-video-capture.mp4"><code>demo-test1-video-capture.mp4</code></a> (12.0s, 720p @ 30fps, 3.51 MiB)</li>
+        <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport.mp4</code> (<code>1920×1080</code>, 30 fps, <code>45.53s</code>, <code>89.5 MB</code>, H.264 video-only baseline)</li>
+        <li><strong>Milestone Proven:</strong> Clean DX11 staging-ring capture -> GPU monitor scrubbing -> background Media Foundation H.264 sequence export.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/demo-test2-audio-nle-export.mp4">
+        <img src="docs/assets/demo-test2-poster.png" alt="Test 2 WASAPI Audio + NLE Export Poster" width="100%" />
+      </a>
+      <h4>Test 2 — Game-Only WASAPI Audio + Auto-Numbered Export</h4>
+      <ul>
+        <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test2-audio-nle-export.mp4"><code>demo-test2-audio-nle-export.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.92 MiB)</li>
+        <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport (1).mp4</code> (<code>1920×1080</code>, 30 fps, <code>43.11s</code>, <code>87.1 MB</code>, H.264 + AAC from <code>take-0004.mp4</code>)</li>
+        <li><strong>Recorded Telemetry:</strong> <code>1,090</code> video frames encoded, <strong><code>0</code> frames dropped</strong>, <code>2,056,800</code> WASAPI audio samples muxed, real <code>A1</code> waveforms rendered, clean exit teardown logged.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Controls &amp; `scc` Console Library
+
+### Scope A — Global In-Game Hotkeys (Configurable via Settings or `SkyrimCinema.ini`)
+
+| Action | Default Binding | Notes |
+|---|---|---|
+| Toggle Director NLE Panel | `Shift+F8` | Blocks game KBM input cleanly while open; `Esc` closes |
+| Start Recording | `Shift+F6` | Checks preflight + storage budget; captures clean backbuffer + game audio |
+| Pause / Resume Recording | `Shift+F7` | Pauses active clock and mutes audio callback without closing take |
+| Stop &amp; Finalize Take | `Shift+F10` | Finalizes H.264+AAC `.mp4` + `.sctake.json` and extracts `A1` waveform peaks |
+
+### Scope B — Active NLE Panel Shortcuts
+
+- **Transport:** `J` (Reverse shuttle) · `K` (Pause) · `L` (Forward shuttle / multi-tap speed) · `Space` (Play/Stop) · `Left`/`Right` or `K+J`/`K+L` (`-1F` / `+1F`) · `Home`/`End` · `[` / `]` (Prev/Next Cut)
+- **Timeline Edits:** `I` / `O` (Mark In/Out) · `A` (Append cut) · `C` (Razor split at playhead) · `Ctrl+D` (Duplicate clip) · `Delete` (Remove clip) · `Z` / `Y` (Undo / Redo) · `Ctrl+S` (Save `.scproj.json`) · `1`–`4` (Switch active camera rig preview)
+
+### Skyrim Console Commands (`scchelp`)
+
+Open the native Skyrim console (`~`) and enter **`scchelp`** to list all 28 non-destructive commands (`sccstatus`, `sccopen`, `sccclose`, `sccrec start [label]`, `sccrec stop`, `sccrec pause`, `sccmode [timed|rolling]`, `sccbin`, `sccsplit`, `sccproj save|load`, `sccexport ...`, `scckeys`, `scctrace on|off`, etc.).
+
+---
+
+## Installation &amp; Live Testing (Direct Steam / Local MO2)
+
+> **Prerequisites:** Skyrim SE/AE **`1.7.104.0`**, **SKSE64 `2.3.1`**, and **Address Library for SKSE Plugins (Format V5 — `versionlib-1-7-104-0.bin`)**. Nexus Mods / Vortex packages are not provided.
+
+1. Build `skse-release` (see below) to produce [`build\skse-release\SkyrimCinema.dll`](CMakeLists.txt).
+2. Copy **only `SkyrimCinema.dll`** (never `.pdb`) and `profiles\*.json` into your game or local MO2 mod folder:
+   - **Direct Steam Install:** `<SkyrimSE>\Data\SKSE\Plugins\SkyrimCinema.dll`
+   - **Local MO2 Manual Mod:** `<MO2>\mods\Skyrim Cinema\SKSE\Plugins\SkyrimCinema.dll`
+3. Run the bundled preflight &amp; launch verifier:
+   ```bat
+   :: Run all 8 static/runtime/unit-test checks without launching Skyrim:
+   launch_and_test_skyrim_cinema.bat --check-only
+
+   :: Full workflow: verify 8 gates, sync SHA-256, launch SKSE, and inspect post-exit logs:
+   launch_and_test_skyrim_cinema.bat
+   ```
+
+---
+
+## Build &amp; Test on Windows
+
+Requires **Windows 10 2004+ / Windows 11** SDK (`10.0.22000+` for WASAPI Process Loopback), **Visual Studio 2022 Build Tools (x64 MSVC)**, **CMake 3.21+**, **Ninja**, and **vcpkg** (`VCPKG_ROOT` pointing to your local vcpkg checkout).
+
+Four reproducible presets live in [CMakePresets.json](CMakePresets.json) with `/W4 /WX`, static CRT (`/MT` / `/MTd`), and zero warnings allowed:
+
+```bat
+"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
+set "VCPKG_ROOT=D:\vcpkg"
+
+:: Standalone replay-buffer core
+cmake --preset standalone-release && cmake --build --preset standalone-release && ctest --preset standalone-release --output-on-failure
+
+:: Full SKSE64 plugin + Media Foundation NLE + Director CTest suite (Debug & Release)
+cmake --preset skse-debug   && cmake --build --preset skse-debug   && ctest --preset skse-debug   --output-on-failure
+cmake --preset skse-release && cmake --build --preset skse-release && ctest --preset skse-release --output-on-failure
 ```
 
-To build the SKSE bootstrap for the verified Steam runtime **1.7.104**, use
-x64 Visual Studio Build Tools, CMake, and the existing vcpkg installation.
-Set `VCPKG_ROOT` to your vcpkg folder first:
-
-```powershell
-$env:VCPKG_ROOT = "D:\vcpkg"
-cmake -S . -B build\skse -G Ninja `
-  -DCMAKE_BUILD_TYPE=Debug `
-  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
-  -DVCPKG_TARGET_TRIPLET=x64-windows-static `
-  -DBUILD_SKSE_PLUGIN=ON
-cmake --build build\skse --config Debug
-```
-
-vcpkg installs the pinned manifest dependencies (with `spdlog >= 1.15.2` to
-remediate `CVE-2025-6140`), and CMake fetches the 1.7-compatible CommonLib
-source at a pinned commit. [CMakePresets.json](CMakePresets.json) provides
-reproducible presets (`standalone-debug`, `standalone-release`, `skse-debug`,
-`skse-release`) with consistent static CRT (`/MT`/`/MTd`) across all targets.
-The resulting DLL is staged under `build\skse\test-profile\Data\SKSE\Plugins`
-and its PDB symbols separately under `build\skse\test-profile\symbols`. This
-staging directory is **not** the Skyrim installation and is not automatically
-installed to the game. The DLL accepts only runtime 1.7.104, validates the
-Address Library V5 header relative to the executable before `SKSE::Init`,
-and wraps all plugin entry points against uncaught exceptions. To check the
-bootstrap, add only the staged DLL to the `SKSE\Plugins` directory of an
-isolated mod-manager profile, launch Skyrim through SKSE, and check the active
-profile's SKSE log for a `SkyrimCinema 0.1.0.0 loaded` message. Do not copy
-the DLL into the everyday game installation for this test. The plugin has not
-yet been loaded in-game, and actor recording is not implemented.
-
-> **Artifact Warning:** Never commit, archive, or redistribute `out\bootstrap-test\`;
-> it holds 13.56 GB of copied proprietary game files and local machine manifests.
-
-## Isolated bootstrap test: prepared, launch blocked
-
-On 2026-11-11, a separate local test installation was prepared under
-`out\bootstrap-test` because the ordinary game has manually installed SKSE
-plugins. A mod-manager profile alone would not exclude those physical files.
-
-- `game`: 33 copied runtime/base-game files, 13.56 GB, hash-matched to the
-  supplied installation. These are actual copies, not hardlinks or junctions.
-  No loose mods, other SKSE plugins, Creation Club content, or ordinary saves
-  were copied. The installed base assets were not verified against Steam.
-- `manager`: portable [Mod Organizer 2.5.2](https://github.com/ModOrganizer2/modorganizer/releases/tag/v2.5.2),
-  configured to manage that copy, not the Steam game directory.
-- `manager\profiles\Cinema Bootstrap`: profile-local INIs and an empty
-  `saves` folder, with 1280x720 windowed settings.
-- Enabled mods: `Skyrim Cinema Bootstrap` and `Address Library 1.7.104`.
-  The bootstrap is the rebuilt Release DLL; no recording hooks are installed.
-- `protected-files-before.json`: SHA-256 baseline for the original game,
-  ordinary saves/INIs, and existing plugin/load-order lists.
-- `game-copy-manifest.json`: copied-file hashes. `verification-result.json`
-  records the subsequent protection check and whether isolation was verified.
-
-After the attempts, all 502 protected files retained their original hashes
-and file membership, and all 33 copied game files remained byte-identical.
-Both Release core tests passed. The native probe's missing-argument,
-relative-path, and unvirtualized-execution rejection checks also passed.
-
-The manager recognizes the copied game and Steam variant. However, its hooked
-launch returned **Windows error 5 (`ERROR_ACCESS_DENIED`)** for both a PowerShell
-probe and the native `cinema_isolation_probe`. Steam was also not running.
-Follow-up diagnostics identified a process-job restriction in the tool session:
-`IsProcessInJob` returned true, and `QueryInformationJobObject` reported
-`LimitFlags=0x00002000` with neither `BREAKAWAY_OK` nor `SILENT_BREAKAWAY_OK`.
-MO2 2.5.2's
-[process launcher](https://github.com/ModOrganizer2/modorganizer/blob/v2.5.2/src/spawn.cpp)
-explicitly uses `CREATE_BREAKAWAY_FROM_JOB`. This explains error 5 when MO2
-launches a child from this session; it does not prove that a desktop launch
-will pass all other checks. No elevation, ACL changes, antivirus exclusions,
-job-limit changes, or other security changes were attempted.
-All test-manager processes were closed. Skyrim was not launched, no disposable
-save was created, and virtual INI/save isolation has **not** passed.
-
-The native probe is built with `BUILD_SKSE_PLUGIN=ON`. It verifies that
-`usvfs_x64.dll` is loaded, checks redirected INI settings, visible SKSE
-plugins, and the matching Address Library before writing a uniquely identified
-marker through the virtual save path (cleaning up the marker if report writing
-fails). It rejects execution outside MO2 without writing a marker or success
-report. This probes isolation, not Skyrim compatibility, rendering, or
-animation fidelity.
-
-To resume from an interactive Windows desktop:
-
-1. Manually open `out\bootstrap-test\manager\ModOrganizer.exe` from Windows
-   File Explorer, not from this assistant's terminal or a process it launches.
-   The assistant cannot complete the MO2 launch from its restricted process job.
-   Confirm the
-   `Cinema Bootstrap` profile has local INIs and local saves enabled and the
-   managed game path ends in `out\bootstrap-test\game`.
-2. Run
-   **Verify Cinema Isolation** from the manager. For this diagnostic only,
-   MO2's Steam prompt may be declined using **Continue without starting Steam**.
-   The probe does not run Skyrim. A completed report must not already exist;
-   archive any previous report/marker before a repeat.
-   If a desktop launch still returns error 5, stop and retain the new MO2 log;
-   do not disable security protections or change permissions to force it.
-3. Outside MO2, compare `token=` in `out\bootstrap-test\probe-result.txt`
-   with the contents of
-   `manager\profiles\Cinema Bootstrap\saves\SkyrimCinema-isolation-probe.txt`.
-   They must match, and no marker may exist in the ordinary Documents save
-   folder or its `__MO_Saves` / `__MOProfileSave__` sibling folders. Confirm the
-   virtual DLL's source in MO2 is the test mod and its hash matches the staged
-   Release DLL. Do not launch the game if any isolation check fails.
-4. With Steam already running and signed in, choose **SKSE Cinema Bootstrap**.
-   Verify the running executable is the test copy. Reach the main menu, start
-   a new disposable game, save only to the local profile, and quit through the
-   game menu. Do not use an ordinary save or allow a fallback to the Steam copy.
-5. Check `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimCinema.log`
-   for this run's process ID, `loaded on Skyrim runtime 1.7.104.0`, and
-   `Lifecycle: game data loaded.` Correlate with the SKSE log, the profile-local
-   save, and a normal observed exit. Lifecycle messages alone do not prove
-   clean shutdown or successful save loading. Archive logs before another run,
-   because the plugin log is truncated on startup.
-6. Recheck the protected-file baseline. Only after these checks pass should
-   development move to the 60-second one-actor capture/replay spike.
-
-MO2's local-save feature may create an empty `__MO_Saves` placeholder beside
-the ordinary saves. SKSE logs use the normal Documents location and can be
-updated by a real game launch; they are not profile-local. Local profiles
-are not an OS sandbox, so the outside-process checks remain required.
-
-## Live Desktop Launch Helper
-
-[launch_and_test_skyrim_cinema.bat](launch_and_test_skyrim_cinema.bat) runs
-local preflight checks (Skyrim `1.7.104.0`, SKSE `2.3.1`, Address Library V5
-header validation, DLL SHA-256 sync, unit tests, and profile JSON validation),
-launches Skyrim via `skse64_loader.exe`, and verifies `SkyrimCinema.log` and
-`skse64.log` after exit. Pass `--check-only` to run preflight without
-launching the game.
-
-## Camera profile tools
-
-Enable `BUILD_DIRECTOR_TOOLS` in a Windows vcpkg build to build the profile
-library, `cinema_profiles.exe`, and director tests. This is independent of the
-game; it does not install or activate cameras.
-
-```powershell
-cmake -S . -B build\skse-release -G Ninja `
-  -DCMAKE_BUILD_TYPE=Release `
-  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
-  -DVCPKG_TARGET_TRIPLET=x64-windows-static `
-  -DBUILD_SKSE_PLUGIN=ON -DBUILD_DIRECTOR_TOOLS=ON
-cmake --build build\skse-release
-ctest --test-dir build\skse-release --output-on-failure
-```
-
-The [profiles](profiles) directory contains six built-in JSON templates and
-[my-dialogue.json](profiles/my-dialogue.json), a custom example you can edit.
-Built-ins are immutable templates: copy one with a new ID/name, then edit the
-custom file in a text editor and validate it before applying it in future game
-integration.
+### Standalone Camera Profile CLI
 
 ```powershell
 .\build\skse-release\cinema_profiles.exe list
-.\build\skse-release\cinema_profiles.exe copy `
-  .\profiles\dialogue.json my-scene "My scene" .\profiles\my-scene.json
+.\build\skse-release\cinema_profiles.exe copy .\profiles\dialogue.json my-scene "My scene" .\profiles\my-scene.json
 .\build\skse-release\cinema_profiles.exe validate .\profiles\my-scene.json
 ```
 
-To export fresh built-ins to a new directory:
+---
 
-```powershell
-.\build\skse-release\cinema_profiles.exe export-builtins .\out\profile-templates
-```
+## Roadmap: Tracks B–E
 
-Export/copy uses `SaveMode::create_new` (atomic rename without
-`MOVEFILE_REPLACE_EXISTING`) and refuses to overwrite existing files, rolling
-back partial multi-file exports on error. The persistence library validates
-before writing and replaces a single file through a `BCryptGenRandom`-suffixed
-temporary file, flushed write loop, and Windows rename; failed writes report
-errors. This is not a multi-file transaction or a guarantee against every
-power-loss/filesystem failure.
+Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) and [ROADMAP.md](ROADMAP.md):
 
-Schema version 1 uses right-handed Z-up Skyrim game-unit offsets (`+X` right,
-`+Y` forward, `+Z` up; bounded to `[-1000000, 1000000]`) and rotation values
-in degrees (`[pitch_x, roll_y, yaw_z]` matching `NiMatrix3::SetEulerAnglesXYZ`,
-bounded to `[-360, 360]`). Editable fields are profile name/notes (validated
-UTF-8 without unsafe control characters), rig role, anchor (`scene_origin`,
-`player`, `actor_a`, `actor_b`), offset, rotation, horizontal FOV (1-179
-degrees), and motion (`fixed`, `follow`, `dolly`, `orbit`). Each profile has
-two through four distinct rig IDs. A file is limited to 1 MiB; unknown/duplicate
-fields, invalid types, nonfinite/out-of-range transforms, unsafe control bytes,
-and incompatible schemas are rejected.
+- **Track B — Live NLE Audio Monitoring (`WASAPI Render`):** Real-time 48 kHz playback through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, and transition fades.
+- **Track C — Phase 1C Live Multi-Camera Actor Replay:** Game update producer -> lock-free `SpscQueue` -> `ReplayBuffer` (`>= 33,333 us` cadence, SLERP) capturing Player + up to 3 NPCs into `.screplay` v2 for post-take rig switching (`wide`, `speaker-a`, `speaker-b`, `shoulder`).
+- **Track D — Creator Finishing &amp; Exports Manager:** In-panel rendered export browser &amp; two-step delete, master fade-in/out curves, audio ducking, and title/lower-third burn-in compositing.
+- **Track E — Direct-Install &amp; Local MO2 Release Packaging:** Versioned `.zip` release script (`SkyrimCinema.dll`, profiles, launcher, `SHA256SUMS.txt`) for Direct Steam &amp; local MO2 archive installs (**no Nexus Mods**).
 
-Offsets are initial framing suggestions, not final cinematic positions or
-physical lens calibrations. Scene-origin/actor anchor resolution, orientation
-application, preview, paths, focus/DoF, and save-specific array placement still
-require the camera adapter/UI. Editing a template does not change a running
-game. No actor pointers or save-specific IDs are stored in these templates.
+---
 
-## Preflight and clock foundation
+## Architecture &amp; Licensing
 
-The standalone preflight function reports missing prerequisites (and populates
-separate `warnings`, `estimated_storage_bytes`, and `recording_scope` metadata),
-including an unverified capture adapter, unresolved anchors, actor-anchor
-cardinality mismatches, unsupported motion, unavailable storage, invalid actor
-selection, or another active operation. `PreflightReport` can only be marked
-ready by `run_preflight()` and is single-use consumed by `CaptureClock::start()`.
-Its conditions are supplied by the caller; it does not inspect Skyrim or disk
-budgets itself. The future hotkey and Slate must both use this shared path with
-real evidence.
-
-The clock starts at zero only after a verified, unconsumed report, excludes
-caller-supplied paused time, stops timed capture at 1,200 active seconds, and
-exposes explicit `pending_finalization`, `interrupted_partial`, and
-`failed_finalization` states. Rolling mode continues. Tests cover these rules,
-but the clock is not yet connected to sampled frames or take-file writes. There
-is no usable recording hotkey or inventory item in the current DLL.
-
-## Minimal NLE foundation and planned interface
-
-The standalone `EditSequence` core supports one 1x cut-only track: append
-excerpts, trim source In/Out, reorder/remove occurrences, compute sequence
-duration, and map sequence time back to a take and camera reference. Cuts use
-exclusive Out boundaries, preserve source data, and reject invalid edits or
-duration overflow. Tests exercise repeated references to one source take.
-Source duration/identity is caller-supplied; the future media bin must resolve
-and validate actual compatible take files.
-
-This is not an in-game NLE yet. The [minimum NLE specification](ROADMAP.md)
-defines the basic clip bin, preview, timeline, transport, project save/load,
-and export panel. The roadmap also includes the suggested Record/Edit/Export
-screens, shared camera drawer, contextual key bindings, input ownership, and
-accessibility rules. These are design proposals, not available game controls.
-Timeline project persistence, undo/redo, game preview/input
-integration, actual compression, and movie export are not implemented. State
-storage will use a lossless seekable format; rendered video/audio uses its
-own encoder presets. No codec or compression ratio is claimed by the current
-core.
-
-## Prototype behavior
-
-- Timestamps are non-negative microseconds supplied by the caller. The future
-  Skyrim adapter must supply a monotonic timeline and choose when to pause it.
-- Frames can contain zero through four distinct, nonzero take-scoped actor IDs.
-  Their position, orientation, location ID, and discontinuity marker are
-  recorded. Orientations are validated and normalized.
-- Samples must be at least 33,333 microseconds apart. Invalid or too-frequent
-  samples return an explicit status and do not change the timeline.
-- The window retains the most recent 1,200 seconds, plus at most one older
-  sample needed to interpolate its boundary. Lookup before the window fails.
-- A request inside a capture gap over 100 milliseconds reports a gap. Between
-  adjacent frames, actor appearances and disappearances are step changes;
-  location changes and marked discontinuities are not interpolated. Rotational
-  interpolation uses spherical linear interpolation (SLERP) for angles above a
-  small-angle NLERP threshold, and interpolated frames clear
-  `discontinuity_before`.
-- A lookup returns an explicit status and only contains a frame on success;
-  errors never substitute an empty-looking scene.
-- `ReplayBuffer` is not thread-safe; a bounded lock-free `SpscQueue` is
-  provided for the future game-thread-to-worker handoff. The core itself does
-  not read or write Skyrim objects.
+- [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E, excluding Nexus Mods)
+- [RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, and Media Foundation / WASAPI ADRs
+- [ROADMAP.md](ROADMAP.md) — Original staged filmmaking design specification &amp; milestone log
+- [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT license and static dependency attributions (CommonLibSSE-NG, Dear ImGui, nlohmann/json, spdlog, fmt, rapidcsv)

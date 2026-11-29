@@ -798,14 +798,18 @@ The minimal NLE has grown into a self-contained Stage 2 micro video NLE inside
 files (`Shift+F6`/`Shift+F7`/`Shift+F10`), frame-accurate Media Foundation `.mp4`
 decoding into the ImGui GPU Video Monitor (plus standalone `.mp4` drop-in support
 and pixel-level Fade/Dissolve/Dip/Wipe compositing), graphical V1/A1 timeline
-editing, `.scproj.json` project save/load, and background `.mp4` / lossless `.png`
-sequence export (now with game-only WASAPI Process Loopback 48 kHz AAC audio
-capture/muxing, real extracted `A1` timeline waveforms, transition/volume/mute
-audio mixing on export, non-clobbering export auto-numbering, and clean
-pre-unload thread shutdown), alongside live `RE::ControlMap` key-conflict
-resolution, `StorageBudget` monitoring, and the 28-command non-destructive `scc`
-console library (`scchelp`, including `scckeys`). Phase 1C live actor skeleton
-sampling is next.
+editing, Media Bin per-file management (inline safe two-step `Del` with
+synchronous `IMFSourceReader` lock release and timeline cleanup, `Ren` label
+editing, and `Folder` Explorer launch), `.scproj.json` project save/load, and
+background `.mp4` / lossless `.png` sequence export (with game-only WASAPI
+Process Loopback 48 kHz AAC audio capture/muxing, real extracted `A1` timeline
+waveforms, transition/volume/mute audio mixing on export, non-clobbering export
+auto-numbering, and clean `WM_CLOSE`/`WM_DESTROY` thread shutdown), alongside
+live `RE::ControlMap` key-conflict resolution, `StorageBudget` monitoring, and
+the 28-command non-destructive `scc` console library (`scchelp`, including
+`scckeys`). Forward Tracks B–E (Live WASAPI Playback, Phase 1C Live Actor
+Skeleton Replay, Creator Polish, and Direct-Install/Local MO2 Packaging without
+Nexus Mods) are specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
 
 Original brainstorming transcript (archived and superseded — do not treat as
 current specification):
