@@ -21,7 +21,7 @@
 
 **Skyrim Cinema** turns **Skyrim Special Edition / Anniversary Edition (`1.7.104.0`)** into a self-contained capture and editing suite without needing external screen recorders or leaving the game window. Press **`Shift+F8`** in-game to open the translucent Dear ImGui Director Panel, capture clean backbuffer video (`1080p` / `720p` / native) and game-only 48 kHz stereo audio straight into H.264+AAC `.mp4` takes, edit clips non-destructively on a visual V1/A1 timeline with transitions, and export finished `.mp4` or lossless `.png` image sequences powered entirely by Windows Media Foundation and WASAPI Process Loopback.
 
-> **Distribution Policy:** Distributed strictly for direct Steam installation and local Mod Organizer 2 manual archive installation via this private repository. **Nexus Mods, Vortex installers, and Nexus FOMOD metadata are not supported.**
+> **Distribution Policy:** Distributed strictly for direct Steam installation and local Mod Organizer 2 manual archive installation via this private repository.
 
 ---
 
