@@ -789,6 +789,29 @@ namespace
             require(static_cast<unsigned char>(magic[0]) == 0x89 && magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G',
                     "Exported PNG frame must carry PNG magic signature.");
         }
+
+        // Verify VideoPlayer::invalidate_file synchronously drops IMFSourceReader handle for immediate delete.
+        {
+            const auto temp_del = media_dir / "temp-del.mp4";
+            encode_solid_mp4(temp_del, 90, 120, 210);
+            VideoPlayer player;
+            PreviewFrameRequest req;
+            req.primary_mp4 = temp_del;
+            req.primary_time = 150ms;
+            player.request_frame(req);
+            for (int w = 0; w < 100 && player.status_text().find("320x") == std::string::npos; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const std::string st_msg =
+                "VideoPlayer worker must open and decode temp_del before invalidation (status='" +
+                player.status_text() + "').";
+            require(player.status_text().find("320x") != std::string::npos, st_msg.c_str());
+            player.invalidate_file(temp_del);
+            std::error_code del_ec;
+            const bool removed = std::filesystem::remove(temp_del, del_ec);
+            require(removed && !del_ec && !std::filesystem::exists(temp_del, del_ec),
+                    "VideoPlayer::invalidate_file must release file locks synchronously for deletion.");
+        }
     }
 
     void audio_aac_and_export_protection_roundtrip(const std::filesystem::path& directory)

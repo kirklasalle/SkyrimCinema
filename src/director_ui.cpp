@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <shellapi.h>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -957,29 +958,194 @@ bool DirectorUI::stop_recording(bool interrupted_full,
   return write_ok;
 }
 
+std::size_t DirectorUI::count_sequence_clips_for_take(
+    std::string_view take_id) const noexcept {
+  std::size_t count = 0;
+  for (const auto &clip : sequence_.clips()) {
+    if (clip.take_id == take_id) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+bool DirectorUI::rename_take_label(int take_index, std::string_view new_label) {
+  if (take_index < 0 || take_index >= static_cast<int>(takes_.size())) {
+    return false;
+  }
+  std::string clean_label;
+  clean_label.reserve(new_label.size());
+  for (const char ch : new_label) {
+    if (static_cast<unsigned char>(ch) >= 0x20U && ch != '\x7F') {
+      clean_label.push_back(ch);
+    }
+  }
+
+  TakeRecord &target = takes_[static_cast<std::size_t>(take_index)];
+  target.label = clean_label;
+
+  const auto takes_dir = resolved_takes_dir();
+  const std::filesystem::path manifest_path =
+      target.manifest_path.empty() ? (takes_dir / (target.id + ".sctake.json"))
+                                   : target.manifest_path;
+  try {
+    nlohmann::json doc;
+    std::error_code ec;
+    if (std::filesystem::exists(manifest_path, ec) && !ec) {
+      std::ifstream in(manifest_path, std::ios::binary);
+      if (in) {
+        doc = nlohmann::json::parse(in, nullptr, false);
+        if (doc.is_discarded()) {
+          doc = nlohmann::json::object();
+        }
+      }
+    }
+    if (!doc.is_object()) {
+      doc = nlohmann::json::object();
+    }
+    if (!doc.contains("id")) {
+      doc["id"] = target.id;
+      doc["profile"] = target.profile_name;
+      doc["mode"] = target.mode;
+      doc["status"] = target.status;
+      doc["created_utc"] = target.created_utc.empty() ? current_utc_iso8601()
+                                                      : target.created_utc;
+      doc["duration_seconds"] = target.duration_seconds;
+      doc["byte_size"] = target.byte_size;
+      if (!target.mp4_path.empty()) {
+        doc["mp4_file"] = target.mp4_path.filename().string();
+      }
+      doc["video_width"] = target.video_width;
+      doc["video_height"] = target.video_height;
+      doc["video_fps"] = target.video_fps;
+      doc["has_audio"] = target.has_audio;
+    }
+    doc["label"] = clean_label;
+
+    std::filesystem::create_directories(manifest_path.parent_path(), ec);
+    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      status_banner_ = "Renamed in memory, but could not write manifest for '" +
+                       target.id + "'.";
+      return false;
+    }
+    const std::string serialized = doc.dump(2) + "\n";
+    out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+    out.flush();
+    target.manifest_path = manifest_path;
+    spdlog::info("Renamed take '{}' label to '{}'.", target.id, clean_label);
+    status_banner_ = clean_label.empty()
+                         ? ("Cleared label for '" + target.id + "'.")
+                         : ("Renamed '" + target.id + "' to '" + clean_label +
+                            "'.");
+    return true;
+  } catch (const std::exception &error) {
+    status_banner_ = std::string{"Failed renaming take: "} + error.what();
+    spdlog::warn("{}", status_banner_);
+    return false;
+  }
+}
+
+void DirectorUI::open_takes_folder() {
+  const auto takes_dir = resolved_takes_dir();
+  std::error_code ec;
+  std::filesystem::create_directories(takes_dir, ec);
+  ShellExecuteW(nullptr, L"open", takes_dir.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+  status_banner_ = "Opened Takes folder: " + path_to_utf8(takes_dir);
+}
+
 void DirectorUI::delete_take_files(int take_index) {
   if (take_index < 0 || take_index >= static_cast<int>(takes_.size())) {
     return;
   }
+  if (video_exporter_.progress().running) {
+    status_banner_ = "Cannot delete take while an export is running.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
   const TakeRecord target = takes_[static_cast<std::size_t>(take_index)];
+  if (!active_take_id_.empty() && active_take_id_ == target.id) {
+    status_banner_ = "Cannot delete take while recording is active.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+
   if (!target.mp4_path.empty()) {
     video_player_.invalidate_file(target.mp4_path);
   }
-  std::error_code ec;
-  if (!target.mp4_path.empty()) {
-    std::filesystem::remove(target.mp4_path, ec);
-  }
+
+  std::vector<std::string> remove_errors;
+  auto try_remove_file = [&](const std::filesystem::path &path) {
+    if (path.empty()) {
+      return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) || ec) {
+      return;
+    }
+    if (!std::filesystem::remove(path, ec) || ec) {
+      remove_errors.push_back(path.filename().string() +
+                              (ec ? (" (" + ec.message() + ")") : ""));
+    }
+  };
+
+  try_remove_file(target.mp4_path);
+  try_remove_file(target.manifest_path);
   if (!target.manifest_path.empty()) {
-    std::filesystem::remove(target.manifest_path, ec);
     auto replay = target.manifest_path;
     replay.replace_extension();
     replay.replace_extension(".screplay");
-    std::filesystem::remove(replay, ec);
+    try_remove_file(replay);
   }
+
+  std::vector<std::string> doomed_clip_ids;
+  for (const auto &clip : sequence_.clips()) {
+    if (clip.take_id == target.id) {
+      doomed_clip_ids.push_back(clip.id);
+    }
+  }
+  if (!doomed_clip_ids.empty()) {
+    for (const auto &cid : doomed_clip_ids) {
+      sequence_.remove(cid);
+    }
+    undo_stack_.clear();
+    redo_stack_.clear();
+    selected_clip_ = sequence_.clips().empty()
+                         ? -1
+                         : std::min(selected_clip_,
+                                    static_cast<int>(sequence_.clips().size()) - 1);
+    sync_sequence_transport();
+  }
+
+  if (pending_delete_take_id_ == target.id) {
+    pending_delete_take_id_.clear();
+  }
+  if (renaming_take_id_ == target.id) {
+    renaming_take_id_.clear();
+  }
+
   scan_takes_directory();
   refresh_storage_status();
   select_source_take(takes_.empty() ? -1 : static_cast<int>(takes_.size()) - 1);
-  status_banner_ = "Deleted take '" + target.id + "'.";
+
+  if (remove_errors.empty()) {
+    std::string msg = "Deleted take '" + target.id + "' (" +
+                      format_bytes_human(target.byte_size) + ")";
+    if (!doomed_clip_ids.empty()) {
+      msg += " and removed " + std::to_string(doomed_clip_ids.size()) +
+             " timeline clip(s)";
+    }
+    msg += ".";
+    status_banner_ = msg;
+    show_hud_toast(msg, 3.0);
+    spdlog::info("{}", msg);
+  } else {
+    status_banner_ = "Partial delete error for '" + target.id +
+                     "': could not remove " + remove_errors.front();
+    show_hud_toast(status_banner_, 4.5);
+    spdlog::warn("{}", status_banner_);
+  }
 }
 
 void DirectorUI::tick_recording(double delta_seconds) {
@@ -1889,10 +2055,27 @@ void DirectorUI::render_record_tab() {
           insert_take_at(t_idx, sequence_.clips().size(), true);
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Del")) {
-          delete_take_files(t_idx);
-          ImGui::PopID();
-          break;
+        if (pending_delete_take_id_ == take.id) {
+          ImGui::PushStyleColor(ImGuiCol_Button,
+                                ImVec4(0.75F, 0.16F, 0.16F, 1.0F));
+          ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                ImVec4(0.90F, 0.24F, 0.24F, 1.0F));
+          if (ImGui::SmallButton("Sure?")) {
+            ImGui::PopStyleColor(2);
+            delete_take_files(t_idx);
+            ImGui::PopID();
+            break;
+          }
+          ImGui::PopStyleColor(2);
+          ImGui::SameLine();
+          if (ImGui::SmallButton("No")) {
+            pending_delete_take_id_.clear();
+          }
+        } else {
+          if (ImGui::SmallButton("Del")) {
+            pending_delete_take_id_ = take.id;
+            renaming_take_id_.clear();
+          }
         }
         ImGui::PopID();
       }
@@ -1913,7 +2096,7 @@ void DirectorUI::render_media_bin(float pane_height) {
     return;
   }
   ImGui::TextUnformatted("MEDIA BIN (Drag onto Timeline)");
-  ImGui::SetNextItemWidth(-64.0F);
+  ImGui::SetNextItemWidth(-122.0F);
   ImGui::InputTextWithHint("##MediaFilter", "Filter takes...",
                            media_filter_buf_, sizeof(media_filter_buf_));
   ImGui::SameLine();
@@ -1921,12 +2104,90 @@ void DirectorUI::render_media_bin(float pane_height) {
     scan_takes_directory();
     refresh_storage_status();
   }
+  ImGui::SameLine();
+  if (ImGui::Button("Folder")) {
+    open_takes_folder();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Open Takes folder in Windows Explorer");
+  }
   ImGui::Separator();
+
+  auto find_take_idx = [&](std::string_view id) -> int {
+    for (int i = 0; i < static_cast<int>(takes_.size()); ++i) {
+      if (takes_[static_cast<std::size_t>(i)].id == id) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  if (!pending_delete_take_id_.empty()) {
+    const int del_idx = find_take_idx(pending_delete_take_id_);
+    if (del_idx < 0) {
+      pending_delete_take_id_.clear();
+    } else {
+      const TakeRecord &victim = takes_[static_cast<std::size_t>(del_idx)];
+      const std::size_t ref_clips = count_sequence_clips_for_take(victim.id);
+      ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                            ImVec4(0.28F, 0.10F, 0.10F, 0.90F));
+      if (ImGui::BeginChild("ConfirmDeleteTakeBox", ImVec2(0.0F, ref_clips > 0 ? 74.0F : 56.0F), true)) {
+        ImGui::TextColored(ImVec4(1.0F, 0.72F, 0.72F, 1.0F),
+                           "Delete '%s' (%s) from disk?", victim.id.c_str(),
+                           format_bytes_human(victim.byte_size).c_str());
+        if (ref_clips > 0) {
+          ImGui::TextColored(
+              ImVec4(1.0F, 0.85F, 0.45F, 1.0F),
+              "Also removes %zu clip(s) using this take from Timeline V1.",
+              ref_clips);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.75F, 0.16F, 0.16F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.92F, 0.24F, 0.24F, 1.0F));
+        if (ImGui::SmallButton("Confirm Delete")) {
+          ImGui::PopStyleColor(2);
+          delete_take_files(del_idx);
+        } else {
+          ImGui::PopStyleColor(2);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel")) {
+          pending_delete_take_id_.clear();
+        }
+      }
+      ImGui::EndChild();
+      ImGui::PopStyleColor();
+    }
+  }
+
+  if (!renaming_take_id_.empty()) {
+    const int ren_idx = find_take_idx(renaming_take_id_);
+    if (ren_idx < 0) {
+      renaming_take_id_.clear();
+    } else {
+      ImGui::Text("Label for %s:", renaming_take_id_.c_str());
+      ImGui::SetNextItemWidth(-108.0F);
+      const bool enter_pressed = ImGui::InputTextWithHint(
+          "##RenameTakeInput", "Scene / take label...", rename_label_buf_,
+          sizeof(rename_label_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Save") || enter_pressed) {
+        (void)rename_take_label(ren_idx, rename_label_buf_);
+        renaming_take_id_.clear();
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Cancel##Ren")) {
+        renaming_take_id_.clear();
+      }
+      ImGui::Separator();
+    }
+  }
 
   const std::string filter_lower = to_lower_copy(media_filter_buf_);
   auto draw_media_row = [&](int idx, const std::string &id,
                             const std::string &label, double dur_sec,
-                            const char *badge) {
+                            std::uint64_t byte_size, const char *badge) {
     const std::string display = id + (label.empty() ? "" : " - " + label);
     if (!filter_lower.empty() &&
         to_lower_copy(display).find(filter_lower) == std::string::npos) {
@@ -1941,9 +2202,11 @@ void DirectorUI::render_media_bin(float pane_height) {
     ImGui::SameLine();
 
     const bool selected = (idx == selected_source_take_);
+    const float reserve_w = (idx >= 0) ? 94.0F : 28.0F;
     if (ImGui::Selectable(
             display.c_str(), selected, ImGuiSelectableFlags_None,
-            ImVec2(ImGui::GetContentRegionAvail().x - 32.0F, 0.0F))) {
+            ImVec2(std::max(40.0F, ImGui::GetContentRegionAvail().x - reserve_w),
+                   0.0F))) {
       select_source_take(idx);
       preview_sequence_mode_ = false;
     }
@@ -1958,23 +2221,62 @@ void DirectorUI::render_media_bin(float pane_height) {
     if (ImGui::SmallButton("+")) {
       insert_take_at(idx, sequence_.clips().size(), idx >= 0);
     }
-    ImGui::TextDisabled(
-        "   %s | %s",
-        format_timecode(Timestamp{static_cast<std::int64_t>(
-                            std::llround(dur_sec * 1'000'000.0))})
-            .c_str(),
-        badge);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Append full clip to Timeline V1");
+    }
+    if (idx >= 0) {
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Ren")) {
+        renaming_take_id_ = id;
+        pending_delete_take_id_.clear();
+        std::snprintf(rename_label_buf_, sizeof(rename_label_buf_), "%s",
+                      label.c_str());
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Rename clip label");
+      }
+      ImGui::SameLine();
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.48F, 0.16F, 0.16F, 0.90F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.78F, 0.22F, 0.22F, 1.0F));
+      if (ImGui::SmallButton("Del")) {
+        pending_delete_take_id_ = id;
+        renaming_take_id_.clear();
+      }
+      ImGui::PopStyleColor(2);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Delete take files from disk");
+      }
+    }
+    if (idx >= 0) {
+      ImGui::TextDisabled(
+          "   %s | %s | %s",
+          format_timecode(Timestamp{static_cast<std::int64_t>(
+                              std::llround(dur_sec * 1'000'000.0))})
+              .c_str(),
+          badge, format_bytes_human(byte_size).c_str());
+    } else {
+      ImGui::TextDisabled(
+          "   %s | %s",
+          format_timecode(Timestamp{static_cast<std::int64_t>(
+                              std::llround(dur_sec * 1'000'000.0))})
+              .c_str(),
+          badge);
+    }
     ImGui::PopID();
   };
 
   for (int t_idx = static_cast<int>(takes_.size()) - 1; t_idx >= 0; --t_idx) {
     const auto &t = takes_[static_cast<std::size_t>(t_idx)];
     const std::string badge =
-        t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p")
+        t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p" +
+                       (t.has_audio ? "+AAC" : ""))
                     : std::string{"Manifest"};
-    draw_media_row(t_idx, t.id, t.label, t.duration_seconds, badge.c_str());
+    draw_media_row(t_idx, t.id, t.label, t.duration_seconds, t.byte_size,
+                   badge.c_str());
   }
-  draw_media_row(-1, "demo-take-01", "Synthetic 60s", 60.0, "Built-in");
+  draw_media_row(-1, "demo-take-01", "Synthetic 60s", 60.0, 0ULL, "Built-in");
 
   ImGui::EndChild();
 }

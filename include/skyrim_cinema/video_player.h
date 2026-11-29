@@ -101,6 +101,7 @@ namespace skyrim_cinema
 
         mutable std::mutex mutex_;
         std::condition_variable cv_;
+        std::condition_variable invalidate_cv_;
         bool shutdown_{false};
         bool request_pending_{false};
         PreviewFrameRequest pending_req_{};
@@ -108,6 +109,8 @@ namespace skyrim_cinema
         bool has_last_dispatched_{false};
         std::filesystem::path invalidate_path_;
         bool invalidate_pending_{false};
+        std::uint64_t invalidate_generation_{0};
+        std::uint64_t invalidate_completed_generation_{0};
 
         RgbaFrame staged_rgba_;
         std::uint64_t staged_generation_{0};

@@ -205,6 +205,9 @@ namespace skyrim_cinema
         void duplicate_selected_clip();
         void delete_selected_clip();
         void delete_take_files(int take_index);
+        bool rename_take_label(int take_index, std::string_view new_label);
+        void open_takes_folder();
+        [[nodiscard]] std::size_t count_sequence_clips_for_take(std::string_view take_id) const noexcept;
         void save_project_file();
         void load_project_file();
         void save_settings_safe(const char* success_message);
@@ -285,6 +288,9 @@ namespace skyrim_cinema
         char project_path_buf_[512]{};
         char media_filter_buf_[128]{};
         char take_label_buf_[128]{};
+        std::string pending_delete_take_id_;
+        std::string renaming_take_id_;
+        char rename_label_buf_[128]{};
         std::string status_banner_;
 
         std::string hud_toast_;

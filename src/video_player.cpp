@@ -312,6 +312,7 @@ namespace skyrim_cinema
             shutdown_ = true;
         }
         cv_.notify_all();
+        invalidate_cv_.notify_all();
         if (worker_.joinable()) {
             worker_.join();
         }
@@ -333,11 +334,22 @@ namespace skyrim_cinema
 
     void VideoPlayer::invalidate_file(const std::filesystem::path& path)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (shutdown_) {
+            return;
+        }
         invalidate_path_ = path;
         invalidate_pending_ = true;
         has_last_dispatched_ = false;
+        if (request_pending_ &&
+            (pending_req_.primary_mp4 == path || pending_req_.partner_mp4 == path)) {
+            request_pending_ = false;
+        }
+        const std::uint64_t target_gen = ++invalidate_generation_;
         cv_.notify_one();
+        invalidate_cv_.wait_for(lock, std::chrono::seconds{2}, [this, target_gen]() {
+            return shutdown_ || invalidate_completed_generation_ >= target_gen;
+        });
     }
 
     void VideoPlayer::worker_main()
@@ -353,6 +365,7 @@ namespace skyrim_cinema
             PreviewFrameRequest req;
             bool do_decode = false;
             std::filesystem::path to_invalidate;
+            std::uint64_t inv_gen = 0;
 
             {
                 std::unique_lock<std::mutex> lock(mutex_);
@@ -366,6 +379,7 @@ namespace skyrim_cinema
                     to_invalidate = std::move(invalidate_path_);
                     invalidate_path_.clear();
                     invalidate_pending_ = false;
+                    inv_gen = invalidate_generation_;
                 }
                 if (request_pending_) {
                     req = pending_req_;
@@ -374,13 +388,25 @@ namespace skyrim_cinema
                 }
             }
 
-            if (!to_invalidate.empty()) {
-                if (primary_slot.path == to_invalidate) {
-                    primary_slot.reset();
+            if (inv_gen > 0) {
+                if (!to_invalidate.empty()) {
+                    if (primary_slot.path == to_invalidate) {
+                        primary_slot.reset();
+                    }
+                    if (partner_slot.path == to_invalidate) {
+                        partner_slot.reset();
+                    }
                 }
-                if (partner_slot.path == to_invalidate) {
-                    partner_slot.reset();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!to_invalidate.empty()) {
+                        staged_rgba_ = RgbaFrame{};
+                        status_text_.clear();
+                    }
+                    invalidate_completed_generation_ =
+                        std::max(invalidate_completed_generation_, inv_gen);
                 }
+                invalidate_cv_.notify_all();
             }
 
             if (!do_decode || !mf_init) {
@@ -452,7 +478,11 @@ namespace skyrim_cinema
         std::uint64_t gen = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (staged_generation_ == uploaded_generation_ || !staged_rgba_.valid()) {
+            if (!staged_rgba_.valid()) {
+                has_uploaded_frame_ = false;
+                return;
+            }
+            if (staged_generation_ == uploaded_generation_) {
                 return;
             }
             frame_to_upload = staged_rgba_;
