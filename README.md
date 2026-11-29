@@ -29,10 +29,13 @@ Video Monitor decoding real H.264 `.mp4` frames with live transition
 compositing, and graphical V1/A1 Timeline, `Export` rendering real H.264 `.mp4`
 and lossless `.png` sequences via Windows Media Foundation/WIC, `Settings` Key
 Conflict Studio) plus real DX11 swapchain-to-MP4 capture (`Shift+F6`/`F7`/`F10`),
-gameplay HUD status/storage alerts (`[REC]`, `[PAUSED]`, `[LOW STORAGE]`,
-`[STORAGE FULL]`), multi-take management (`.mp4`/`.sctake.json`), and J/K/L
-transport; live Phase 1C Skyrim actor skeleton sampling and WASAPI game-only
-audio muxing remain pending.
+game-only WASAPI Process Loopback audio capture & 48 kHz AAC muxing, real
+extracted `A1` waveform peaks + transition-faded audio mixing on export,
+non-clobbering export auto-numbering (`Name (1).mp4`), clean `WM_CLOSE`/`WM_DESTROY`
+worker shutdown before DLL unload, gameplay HUD status/storage alerts (`[REC]`,
+`[PAUSED]`, `[LOW STORAGE]`, `[STORAGE FULL]`), multi-take management
+(`.mp4`/`.sctake.json`), and J/K/L transport; live Phase 1C Skyrim actor
+skeleton sampling remains pending.
 
 The [roadmap](ROADMAP.md) now specifies a rebindable hotkey and reusable
 Director's Slate item with shared preflight, a default timed 20-minute take

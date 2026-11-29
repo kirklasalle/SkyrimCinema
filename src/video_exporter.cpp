@@ -39,9 +39,141 @@ namespace skyrim_cinema
                 return 16'000'000U;
             }
         }
+
+        struct ClipAudioSpan
+        {
+            std::int64_t tl_start_us{0};
+            std::int64_t tl_end_us{0};
+            EditClip clip;
+            std::vector<std::int16_t> pcm_48k_stereo;
+        };
+
+        void sample_pcm_at(
+            const ClipAudioSpan& span,
+            std::int64_t src_rel_us,
+            float gain,
+            float& mix_l,
+            float& mix_r) noexcept
+        {
+            if (gain <= 0.0001F || span.pcm_48k_stereo.size() < 2ULL) {
+                return;
+            }
+            const std::size_t total_frames = span.pcm_48k_stereo.size() / 2ULL;
+            const std::int64_t raw_idx = (std::max<std::int64_t>(0, src_rel_us) * 48000LL) / 1'000'000LL;
+            const std::size_t frame_idx =
+                std::min(static_cast<std::size_t>(raw_idx), total_frames - 1ULL);
+            const float l = static_cast<float>(span.pcm_48k_stereo[frame_idx * 2ULL]) / 32768.0F;
+            const float r = static_cast<float>(span.pcm_48k_stereo[frame_idx * 2ULL + 1ULL]) / 32768.0F;
+            mix_l += l * gain;
+            mix_r += r * gain;
+        }
+
+        void mix_audio_slice(
+            const std::vector<ClipAudioSpan>& spans,
+            std::size_t& cursor_idx,
+            std::uint64_t sample_start,
+            std::uint64_t sample_end,
+            std::vector<std::int16_t>& out_pcm)
+        {
+            const std::size_t frames = static_cast<std::size_t>(sample_end - sample_start);
+            out_pcm.assign(frames * 2ULL, 0);
+            if (frames == 0 || spans.empty()) {
+                return;
+            }
+
+            for (std::size_t i = 0; i < frames; ++i) {
+                const std::int64_t t_us =
+                    static_cast<std::int64_t>(((sample_start + i) * 1'000'000ULL) / 48000ULL);
+                while (cursor_idx + 1ULL < spans.size() && t_us >= spans[cursor_idx].tl_end_us) {
+                    ++cursor_idx;
+                }
+                const ClipAudioSpan& cur = spans[cursor_idx];
+                if (t_us < cur.tl_start_us || t_us >= cur.tl_end_us) {
+                    continue;
+                }
+
+                const std::int64_t local_us = t_us - cur.tl_start_us;
+                const std::int64_t dur_us = std::max<std::int64_t>(1, cur.tl_end_us - cur.tl_start_us);
+                const std::int64_t half_dur_us = dur_us / 2;
+                const std::int64_t in_dur_us =
+                    std::min<std::int64_t>(cur.clip.transition_in.duration.count(), half_dur_us);
+                const std::int64_t out_dur_us =
+                    std::min<std::int64_t>(cur.clip.transition_out.duration.count(), half_dur_us);
+
+                float primary_gain = cur.clip.muted ? 0.0F : std::clamp(cur.clip.volume, 0.0F, 2.0F);
+                float partner_gain = 0.0F;
+                std::size_t partner_idx = cursor_idx;
+                std::int64_t partner_rel_us = 0;
+
+                if (cur.clip.transition_in.type != TransitionType::none &&
+                    in_dur_us > 0 && local_us < in_dur_us) {
+                    const float p = std::clamp(
+                        static_cast<float>(local_us) / static_cast<float>(in_dur_us), 0.0F, 1.0F);
+                    if (cur.clip.transition_in.type == TransitionType::cross_dissolve && cursor_idx > 0) {
+                        primary_gain *= p;
+                        const ClipAudioSpan& prev = spans[cursor_idx - 1ULL];
+                        if (!prev.clip.muted && !prev.pcm_48k_stereo.empty()) {
+                            partner_idx = cursor_idx - 1ULL;
+                            partner_gain = std::clamp(prev.clip.volume, 0.0F, 2.0F) * (1.0F - p);
+                            const std::int64_t tail_us = in_dur_us - local_us;
+                            const std::int64_t prev_span_us =
+                                (prev.clip.source_out - prev.clip.source_in).count();
+                            partner_rel_us = std::max<std::int64_t>(
+                                0, prev_span_us - static_cast<std::int64_t>(
+                                    std::llround(static_cast<double>(tail_us) * prev.clip.speed)));
+                        }
+                    } else if (cur.clip.transition_in.type == TransitionType::dip_black) {
+                        primary_gain *= std::abs(2.0F * p - 1.0F);
+                    } else {
+                        primary_gain *= p;
+                    }
+                } else if (cur.clip.transition_out.type != TransitionType::none &&
+                           out_dur_us > 0 && local_us >= (dur_us - out_dur_us)) {
+                    const float p = std::clamp(
+                        static_cast<float>(local_us - (dur_us - out_dur_us)) / static_cast<float>(out_dur_us),
+                        0.0F,
+                        1.0F);
+                    if (cur.clip.transition_out.type == TransitionType::cross_dissolve &&
+                        cursor_idx + 1ULL < spans.size()) {
+                        primary_gain *= (1.0F - p);
+                        const ClipAudioSpan& next = spans[cursor_idx + 1ULL];
+                        if (!next.clip.muted && !next.pcm_48k_stereo.empty()) {
+                            partner_idx = cursor_idx + 1ULL;
+                            partner_gain = std::clamp(next.clip.volume, 0.0F, 2.0F) * p;
+                            const std::int64_t head_us = local_us - (dur_us - out_dur_us);
+                            partner_rel_us = static_cast<std::int64_t>(
+                                std::llround(static_cast<double>(head_us) * next.clip.speed));
+                        }
+                    } else if (cur.clip.transition_out.type == TransitionType::dip_black) {
+                        primary_gain *= std::abs(2.0F * p - 1.0F);
+                    } else {
+                        primary_gain *= (1.0F - p);
+                    }
+                }
+
+                float mix_l = 0.0F;
+                float mix_r = 0.0F;
+                const std::int64_t primary_rel_us = static_cast<std::int64_t>(
+                    std::llround(static_cast<double>(local_us) * cur.clip.speed));
+                sample_pcm_at(cur, primary_rel_us, primary_gain, mix_l, mix_r);
+                if (partner_gain > 0.0001F && partner_idx != cursor_idx) {
+                    sample_pcm_at(spans[partner_idx], partner_rel_us, partner_gain, mix_l, mix_r);
+                }
+
+                const float clamped_l = std::clamp(mix_l, -1.0F, 1.0F);
+                const float clamped_r = std::clamp(mix_r, -1.0F, 1.0F);
+                out_pcm[i * 2ULL] = static_cast<std::int16_t>(std::lround(clamped_l * 32767.0F));
+                out_pcm[i * 2ULL + 1ULL] = static_cast<std::int16_t>(std::lround(clamped_r * 32767.0F));
+            }
+        }
     } // namespace
 
     VideoExporter::~VideoExporter()
+    {
+        shutdown();
+    }
+
+    void VideoExporter::shutdown() noexcept
     {
         cancel();
         if (worker_.joinable()) {
@@ -124,6 +256,33 @@ namespace skyrim_cinema
 
         VideoRecorder mp4_writer;
         std::string err;
+        std::vector<ClipAudioSpan> audio_spans;
+        bool export_audio_enabled = false;
+
+        if (cfg.format == ExportFormat::mp4_h264_mf && cfg.include_game_audio) {
+            std::int64_t tl_cursor_us = 0;
+            audio_spans.reserve(sequence.clips().size());
+            for (const auto& clip : sequence.clips()) {
+                ClipAudioSpan span;
+                span.tl_start_us = tl_cursor_us;
+                const std::int64_t clip_tl_us = clip_timeline_duration(clip).count();
+                span.tl_end_us = tl_cursor_us + clip_tl_us;
+                span.clip = clip;
+                tl_cursor_us = span.tl_end_us;
+
+                auto it = take_mp4_map.find(clip.take_id);
+                if (it != take_mp4_map.end() && !it->second.empty()) {
+                    const Mp4Metadata meta = probe_mp4_metadata(it->second);
+                    if (meta.has_audio) {
+                        if (decode_mp4_audio_segment(it->second, clip.source_in, clip.source_out, span.pcm_48k_stereo) &&
+                            !span.pcm_48k_stereo.empty()) {
+                            export_audio_enabled = true;
+                        }
+                    }
+                }
+                audio_spans.push_back(std::move(span));
+            }
+        }
 
         if (cfg.format == ExportFormat::mp4_h264_mf) {
             VideoRecorderConfig rcfg;
@@ -131,6 +290,7 @@ namespace skyrim_cinema
             rcfg.target_height = height;
             rcfg.fps = fps;
             rcfg.bitrate_bps = bitrate_for_preset(cfg.preset);
+            rcfg.enable_audio = export_audio_enabled;
             if (!mp4_writer.start(output_path, rcfg, &err)) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 progress_.running = false;
@@ -157,6 +317,11 @@ namespace skyrim_cinema
 
         bool cancelled = false;
         bool write_ok = true;
+        std::size_t audio_cursor_idx = 0;
+        std::vector<std::int16_t> audio_slice_pcm;
+        const bool mux_audio = (cfg.format == ExportFormat::mp4_h264_mf &&
+                                export_audio_enabled &&
+                                mp4_writer.stats().audio_enabled);
 
         for (std::uint64_t f = 0; f < total_frames; ++f) {
             {
@@ -237,6 +402,14 @@ namespace skyrim_cinema
                     write_ok = false;
                     err = "Failed queuing frame to MP4 sink writer.";
                     break;
+                }
+                if (mux_audio) {
+                    const std::uint64_t sample_start = (f * 48000ULL) / static_cast<std::uint64_t>(fps);
+                    const std::uint64_t sample_end = ((f + 1ULL) * 48000ULL) / static_cast<std::uint64_t>(fps);
+                    mix_audio_slice(audio_spans, audio_cursor_idx, sample_start, sample_end, audio_slice_pcm);
+                    if (!audio_slice_pcm.empty()) {
+                        (void)mp4_writer.push_audio_pcm(audio_slice_pcm.data(), audio_slice_pcm.size() / 2ULL, false);
+                    }
                 }
             } else {
                 char fname[64]{};

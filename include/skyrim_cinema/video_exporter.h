@@ -41,6 +41,7 @@ namespace skyrim_cinema
             const std::filesystem::path& output_path);
 
         void cancel();
+        void shutdown() noexcept;
         [[nodiscard]] ExportProgress progress() const;
 
     private:

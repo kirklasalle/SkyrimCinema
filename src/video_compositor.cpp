@@ -82,6 +82,46 @@ namespace skyrim_cinema
                 }
             }
         }
+
+        [[nodiscard]] bool open_audio_pcm_reader(
+            const std::filesystem::path& mp4_path,
+            ComPtr<IMFSourceReader>& out_reader) noexcept
+        {
+            std::error_code ec;
+            if (mp4_path.empty() || !std::filesystem::exists(mp4_path, ec) || ec) {
+                return false;
+            }
+
+            ComPtr<IMFSourceReader> reader;
+            if (FAILED(MFCreateSourceReaderFromURL(mp4_path.c_str(), nullptr, &reader)) || !reader) {
+                return false;
+            }
+
+            (void)reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+            if (FAILED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE))) {
+                return false;
+            }
+
+            ComPtr<IMFMediaType> pcm_type;
+            if (FAILED(MFCreateMediaType(&pcm_type)) || !pcm_type) {
+                return false;
+            }
+            pcm_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+            pcm_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+            pcm_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2U);
+            pcm_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000U);
+            pcm_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16U);
+            pcm_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 4U);
+            pcm_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192000U);
+
+            if (FAILED(reader->SetCurrentMediaType(
+                    static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr, pcm_type.Get()))) {
+                return false;
+            }
+
+            out_reader = std::move(reader);
+            return true;
+        }
     } // namespace
 
     void convert_backbuffer_to_bgra32(
@@ -392,6 +432,13 @@ namespace skyrim_cinema
             }
         }
 
+        ComPtr<IMFMediaType> audio_type;
+        if (SUCCEEDED(reader->GetNativeMediaType(
+                static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &audio_type)) &&
+            audio_type) {
+            meta.has_audio = true;
+        }
+
         PROPVARIANT var{};
         PropVariantInit(&var);
         if (SUCCEEDED(reader->GetPresentationAttribute(
@@ -510,5 +557,217 @@ namespace skyrim_cinema
         }
         hr = encoder->Commit();
         return SUCCEEDED(hr);
+    }
+
+    std::filesystem::path resolve_unique_export_path(
+        const std::filesystem::path& requested_path,
+        bool overwrite_existing) noexcept
+    {
+        if (overwrite_existing || requested_path.empty()) {
+            return requested_path;
+        }
+        std::error_code ec;
+        if (!std::filesystem::exists(requested_path, ec)) {
+            return requested_path;
+        }
+        const std::filesystem::path parent = requested_path.parent_path();
+        const std::filesystem::path stem = requested_path.stem();
+        const std::filesystem::path ext = requested_path.extension();
+        for (int index = 1; index <= 9999; ++index) {
+            std::filesystem::path candidate =
+                parent / std::filesystem::path{stem.native() + L" (" + std::to_wstring(index) + L")" + ext.native()};
+            if (!std::filesystem::exists(candidate, ec)) {
+                return candidate;
+            }
+        }
+        return requested_path;
+    }
+
+    std::vector<float> extract_mp4_waveform_peaks(
+        const std::filesystem::path& mp4_path,
+        std::size_t bucket_count) noexcept
+    {
+        if (bucket_count == 0) {
+            return {};
+        }
+
+        ScopedComMf com_mf;
+        if (!com_mf.mf_init) {
+            return {};
+        }
+
+        ComPtr<IMFSourceReader> reader;
+        if (!open_audio_pcm_reader(mp4_path, reader)) {
+            return {};
+        }
+
+        // Collapse every 480 stereo frames (10 ms) into a compact peak value before final binning.
+        constexpr std::size_t kBlockFrames = 480ULL;
+        std::vector<float> coarse_peaks;
+        float block_max = 0.0F;
+        std::size_t block_pos = 0;
+
+        for (;;) {
+            DWORD stream_idx = 0;
+            DWORD flags = 0;
+            LONGLONG sample_hns = 0;
+            ComPtr<IMFSample> sample;
+            const HRESULT hr = reader->ReadSample(
+                static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),
+                0,
+                &stream_idx,
+                &flags,
+                &sample_hns,
+                &sample);
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+                break;
+            }
+            if (!sample) {
+                continue;
+            }
+
+            ComPtr<IMFMediaBuffer> buf;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) {
+                continue;
+            }
+
+            BYTE* data = nullptr;
+            DWORD len = 0;
+            if (SUCCEEDED(buf->Lock(&data, nullptr, &len)) && data != nullptr && len >= 4U) {
+                const auto* pcm = reinterpret_cast<const std::int16_t*>(data);
+                const std::size_t frame_count = static_cast<std::size_t>(len) / 4ULL;
+                for (std::size_t i = 0; i < frame_count; ++i) {
+                    const float l = std::abs(static_cast<float>(pcm[i * 2ULL])) / 32768.0F;
+                    const float r = std::abs(static_cast<float>(pcm[i * 2ULL + 1ULL])) / 32768.0F;
+                    block_max = std::max(block_max, std::max(l, r));
+                    ++block_pos;
+                    if (block_pos >= kBlockFrames) {
+                        coarse_peaks.push_back(std::clamp(block_max, 0.0F, 1.0F));
+                        block_max = 0.0F;
+                        block_pos = 0;
+                    }
+                }
+                buf->Unlock();
+            }
+        }
+
+        if (block_pos > 0) {
+            coarse_peaks.push_back(std::clamp(block_max, 0.0F, 1.0F));
+        }
+        if (coarse_peaks.empty()) {
+            return {};
+        }
+
+        std::vector<float> buckets(bucket_count, 0.0F);
+        for (std::size_t b = 0; b < bucket_count; ++b) {
+            const std::size_t start_idx = (b * coarse_peaks.size()) / bucket_count;
+            std::size_t end_idx = ((b + 1ULL) * coarse_peaks.size()) / bucket_count;
+            if (end_idx <= start_idx) {
+                end_idx = std::min(coarse_peaks.size(), start_idx + 1ULL);
+            }
+            float peak = 0.0F;
+            for (std::size_t k = start_idx; k < end_idx; ++k) {
+                peak = std::max(peak, coarse_peaks[k]);
+            }
+            buckets[b] = peak;
+        }
+        return buckets;
+    }
+
+    bool decode_mp4_audio_segment(
+        const std::filesystem::path& mp4_path,
+        Timestamp source_start,
+        Timestamp source_end,
+        std::vector<std::int16_t>& out_pcm_48k_stereo) noexcept
+    {
+        out_pcm_48k_stereo.clear();
+        if (source_end <= source_start) {
+            return true;
+        }
+
+        ScopedComMf com_mf;
+        if (!com_mf.mf_init) {
+            return false;
+        }
+
+        ComPtr<IMFSourceReader> reader;
+        if (!open_audio_pcm_reader(mp4_path, reader)) {
+            return false;
+        }
+
+        const std::int64_t start_us = std::max<std::int64_t>(0, source_start.count());
+        const std::int64_t end_us = std::max<std::int64_t>(start_us, source_end.count());
+        const std::size_t total_frames = static_cast<std::size_t>(
+            std::max<std::int64_t>(1, ((end_us - start_us) * 48000LL) / 1'000'000LL));
+        out_pcm_48k_stereo.assign(total_frames * 2ULL, 0);
+
+        const LONGLONG seek_hns = static_cast<LONGLONG>(std::max<std::int64_t>(0, start_us - 100'000LL)) * 10LL;
+        PROPVARIANT pos{};
+        PropVariantInit(&pos);
+        pos.vt = VT_I8;
+        pos.hVal.QuadPart = seek_hns;
+        (void)reader->SetCurrentPosition(GUID_NULL, pos);
+        PropVariantClear(&pos);
+
+        const LONGLONG start_hns = static_cast<LONGLONG>(start_us) * 10LL;
+        const LONGLONG end_hns = static_cast<LONGLONG>(end_us) * 10LL;
+
+        for (;;) {
+            DWORD stream_idx = 0;
+            DWORD flags = 0;
+            LONGLONG sample_hns = 0;
+            ComPtr<IMFSample> sample;
+            const HRESULT hr = reader->ReadSample(
+                static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),
+                0,
+                &stream_idx,
+                &flags,
+                &sample_hns,
+                &sample);
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+                break;
+            }
+            if (!sample) {
+                continue;
+            }
+            if (sample_hns >= end_hns) {
+                break;
+            }
+
+            ComPtr<IMFMediaBuffer> buf;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) {
+                continue;
+            }
+            BYTE* data = nullptr;
+            DWORD len = 0;
+            if (SUCCEEDED(buf->Lock(&data, nullptr, &len)) && data != nullptr && len >= 4U) {
+                const auto* pcm = reinterpret_cast<const std::int16_t*>(data);
+                const std::size_t frames_in_sample = static_cast<std::size_t>(len) / 4ULL;
+                const LONGLONG sample_dur_hns =
+                    (static_cast<LONGLONG>(frames_in_sample) * 10'000'000LL) / 48000LL;
+                if (sample_hns + sample_dur_hns > start_hns) {
+                    std::size_t src_skip = 0;
+                    if (sample_hns < start_hns) {
+                        src_skip = static_cast<std::size_t>(
+                            ((start_hns - sample_hns) * 48000LL) / 10'000'000LL);
+                    }
+                    const LONGLONG aligned_hns =
+                        sample_hns + (static_cast<LONGLONG>(src_skip) * 10'000'000LL) / 48000LL;
+                    const std::size_t dst_offset = (aligned_hns > start_hns)
+                        ? static_cast<std::size_t>(((aligned_hns - start_hns) * 48000LL) / 10'000'000LL)
+                        : 0ULL;
+                    if (src_skip < frames_in_sample && dst_offset < total_frames) {
+                        const std::size_t copy_frames =
+                            std::min(frames_in_sample - src_skip, total_frames - dst_offset);
+                        std::memcpy(
+                            out_pcm_48k_stereo.data() + dst_offset * 2ULL,
+                            pcm + src_skip * 2ULL,
+                            copy_frames * 2ULL * sizeof(std::int16_t));
+                    }
+                }
+                buf->Unlock();
+            }
+        }
+        return true;
     }
 } // namespace skyrim_cinema

@@ -54,6 +54,7 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
     endif()
 
     add_library(skyrim_cinema_media STATIC
+        "src/audio_capture.cpp"
         "src/video_compositor.cpp"
         "src/video_recorder.cpp"
         "src/video_player.cpp"
@@ -62,7 +63,7 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
     target_compile_features(skyrim_cinema_media PUBLIC cxx_std_20)
     set_target_properties(skyrim_cinema_media PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(skyrim_cinema_media PUBLIC skyrim_cinema_director
-        PRIVATE mfplat mfreadwrite mfuuid windowscodecs d3d11 dxgi ole32)
+        PRIVATE mfplat mfreadwrite mfuuid windowscodecs d3d11 dxgi ole32 mmdevapi)
     if(MSVC)
         target_compile_options(skyrim_cinema_media PRIVATE
             /W4 /WX /permissive- /utf-8 "$<$<CONFIG:Release>:/guard:cf>")

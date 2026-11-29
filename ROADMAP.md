@@ -42,7 +42,7 @@ has a single output and a gate that must pass before the next stage.
 **Status** is honest: only the profile tooling is usable today.
 
 | # | Stage | Where | What you do | Output | Gate to continue | Status |
-|---|-------|-------|-------------|--------|------------------|--------|
+| --- | ------- | ------- | ------------- | -------- | ------------------ | -------- |
 | 0 | Install | Mod manager | Install SKSE, Address Library, Skyrim Cinema in a test profile | Loaded plugin | Plugin log shows clean load | Separate test setup prepared; launch blocked by Windows error 5 |
 | 1 | Plan | Desktop or Director | Pick a built-in camera profile or copy and edit a custom one | Profile JSON | `cinema_profiles validate` passes | **Works (CLI)** |
 | 2 | Stage | In game | Go to the location, choose 1–4 actors, place the camera array from the profile | Scene array | Anchors resolve; array saved | Planned |
@@ -210,7 +210,7 @@ coordinates. Place or resolve its scene origin/targets before use. Lens
 defaults are tuned in-game rather than treated as physically calibrated lenses.
 
 | Profile | Initial camera roles | Intended use / limitations |
-|---|---|---|
+| --- | --- | --- |
 | Dialogue coverage | Wide two-shot, speaker A close-up, speaker B close-up, over-shoulder | Two actors; swap speakers and edit offsets |
 | Action coverage | Wide master, player medium, opponent medium, elevated overview | Controlled action; effects/combat replay support is a separate gate |
 | Exploration | Rear follow, side tracking, low-angle detail, establishing wide | One-location traversal first; no seamless cell streaming promise |
@@ -323,7 +323,7 @@ and Edit, not another application or a mandatory fourth tab.
 ### Four interaction contexts
 
 | Context | What the player sees | Input/world policy |
-|---|---|---|
+| --- | --- | --- |
 | Normal gameplay / recording | Small recording status strip; no editor panels | Normal Skyrim controls; no camera takeover or unsolicited modal prompts |
 | Director panel | Record/Edit/Export, cursor, contextual controls | Route input to the panel; pause normal gameplay and active capture time using the verified pause path |
 | Camera adjustment | Scene preview, rig label, framing guides and lens inspector | Explicit camera-control mode; movement keys operate the rig, never the player |
@@ -446,7 +446,7 @@ setup; Shift+F8 is not guaranteed conflict-free in every mod list. The reusable
 Slate remains an alternative if the quick key is disabled.
 
 | Binding | Context | Action |
-|---|---|---|
+| --- | --- | --- |
 | Shift+F8 | Gameplay or director panel | Open/close Director; never directly start/stop or discard a take |
 | Escape | Panel / selection / camera control | Cancel the current submode first; then close the panel, preserving recording |
 | Space | Edit preview | Play/pause replay, not gameplay or recording |
@@ -501,7 +501,7 @@ But a readable representation does not make the engine state accessible,
 complete, or reversible.
 
 | Data | Capture/replay difficulty |
-|---|---|
+| --- | --- |
 | Loaded actor position and orientation | Relatively straightforward with validated references and safe update timing |
 | Appearance, equipment, actor creation/removal | Requires stable identities, lifecycle events, assets, and checkpoints |
 | Animation event names and variables | Useful clues, but not necessarily animation phase, blends, IK, or final pose |
@@ -799,10 +799,13 @@ files (`Shift+F6`/`Shift+F7`/`Shift+F10`), frame-accurate Media Foundation `.mp4
 decoding into the ImGui GPU Video Monitor (plus standalone `.mp4` drop-in support
 and pixel-level Fade/Dissolve/Dip/Wipe compositing), graphical V1/A1 timeline
 editing, `.scproj.json` project save/load, and background `.mp4` / lossless `.png`
-sequence export, alongside live `RE::ControlMap` key-conflict resolution,
-`StorageBudget` monitoring, and the 28-command non-destructive `scc` console
-library (`scchelp`, including `scckeys`). Phase 1C live actor skeleton sampling
-and WASAPI game-only audio muxing are next.
+sequence export (now with game-only WASAPI Process Loopback 48 kHz AAC audio
+capture/muxing, real extracted `A1` timeline waveforms, transition/volume/mute
+audio mixing on export, non-clobbering export auto-numbering, and clean
+pre-unload thread shutdown), alongside live `RE::ControlMap` key-conflict
+resolution, `StorageBudget` monitoring, and the 28-command non-destructive `scc`
+console library (`scchelp`, including `scckeys`). Phase 1C live actor skeleton
+sampling is next.
 
 Original brainstorming transcript (archived and superseded — do not treat as
 current specification):

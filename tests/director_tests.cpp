@@ -10,7 +10,11 @@
 #include "skyrim_cinema/video_player.h"
 #include "skyrim_cinema/video_recorder.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -786,6 +790,139 @@ namespace
                     "Exported PNG frame must carry PNG magic signature.");
         }
     }
+
+    void audio_aac_and_export_protection_roundtrip(const std::filesystem::path& directory)
+    {
+        const auto audio_dir = directory / "audio_media";
+        std::filesystem::create_directories(audio_dir);
+
+        // 1. Verify non-clobbering export auto-numbering vs explicit overwrite.
+        const auto base_out = audio_dir / "dup.mp4";
+        {
+            std::ofstream f(base_out, std::ios::binary);
+            f << "x";
+        }
+        {
+            std::ofstream f(audio_dir / "dup (1).mp4", std::ios::binary);
+            f << "y";
+        }
+        require(resolve_unique_export_path(base_out, false).filename() == "dup (2).mp4",
+                "resolve_unique_export_path must increment to (2) when base and (1) exist.");
+        require(resolve_unique_export_path(base_out, true) == base_out,
+                "resolve_unique_export_path must preserve original path when overwrite_existing=true.");
+
+        // 2. Encode two H.264+AAC MP4 takes with synthesized 440Hz & 660Hz stereo PCM.
+        auto encode_av_take = [&](const std::filesystem::path& out_path, double freq_hz, std::uint8_t r, std::uint8_t b) {
+            VideoRecorder rec;
+            VideoRecorderConfig cfg;
+            cfg.target_width = 320;
+            cfg.target_height = 180;
+            cfg.fps = 30;
+            cfg.bitrate_bps = 2'000'000U;
+            cfg.enable_audio = true;
+            std::string err;
+            require(rec.start(out_path, cfg, &err), err.c_str());
+            require(rec.stats().audio_enabled, "VideoRecorder must initialize AAC stream when enable_audio=true.");
+
+            std::vector<std::uint8_t> rgba(320ULL * 180ULL * 4ULL);
+            std::vector<std::int16_t> pcm(1600ULL * 2ULL); // 1 video frame @ 30fps = 1600 samples @ 48kHz
+            constexpr double kTwoPi = 6.283185307179586;
+            for (int f = 0; f < 15; ++f) {
+                for (std::size_t i = 0; i < rgba.size(); i += 4ULL) {
+                    rgba[i + 0] = r;
+                    rgba[i + 1] = 80;
+                    rgba[i + 2] = b;
+                    rgba[i + 3] = 255;
+                }
+                require(rec.push_cpu_frame(rgba.data(), 320, 180, 320 * 4, false, static_cast<std::int64_t>(f) * 33'333LL),
+                        "push_cpu_frame must succeed for A/V take.");
+
+                const std::size_t base_sample = static_cast<std::size_t>(f) * 1600ULL;
+                for (std::size_t s = 0; s < 1600ULL; ++s) {
+                    const double t = static_cast<double>(base_sample + s) / 48000.0;
+                    const auto sample = static_cast<std::int16_t>(std::lround(16000.0 * std::sin(kTwoPi * freq_hz * t)));
+                    pcm[s * 2ULL] = sample;
+                    pcm[s * 2ULL + 1ULL] = sample;
+                }
+                require(rec.push_audio_pcm(pcm.data(), 1600ULL, false),
+                        "push_audio_pcm must queue 48kHz stereo PCM samples.");
+            }
+            std::uint64_t bytes = 0;
+            require(rec.stop(&bytes, &err) && bytes > 1024, "VideoRecorder must finalize A/V MP4 cleanly.");
+        };
+
+        const auto take_a = audio_dir / "tone-a.mp4";
+        const auto take_b = audio_dir / "tone-b.mp4";
+        encode_av_take(take_a, 440.0, 210, 40);
+        encode_av_take(take_b, 660.0, 40, 210);
+
+        const Mp4Metadata meta_a = probe_mp4_metadata(take_a);
+        require(meta_a.valid && meta_a.has_audio, "Encoded A/V MP4 must report has_audio=true.");
+
+        const auto peaks_a = extract_mp4_waveform_peaks(take_a, 64ULL);
+        require(peaks_a.size() == 64ULL, "extract_mp4_waveform_peaks must return requested bucket count.");
+        float max_peak_a = 0.0F;
+        for (const float p : peaks_a) {
+            max_peak_a = std::max(max_peak_a, p);
+        }
+        require(max_peak_a > 0.15F, "Waveform peaks from 440Hz tone must exceed 0.15.");
+
+        // 3. Export 2-clip Cross Dissolve sequence with audio ON and verify AAC output.
+        EditSequence seq;
+        seq.append(EditClip{"c-a", "tone-a", 500ms, 0s, 400ms, "wide", "ToneA", 1.0, 1.0F, 1.0F, false, {}, {}});
+        seq.append(EditClip{"c-b", "tone-b", 500ms, 0s, 400ms, "close", "ToneB", 1.0, 1.0F, 0.85F, false,
+                            {TransitionType::cross_dissolve, 200ms}, {}});
+        std::unordered_map<std::string, std::filesystem::path> av_map = {
+            {"tone-a", take_a},
+            {"tone-b", take_b},
+        };
+
+        {
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::mp4_h264_mf;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 30;
+            ecfg.include_game_audio = true;
+            const auto out_av = audio_dir / "mixed_av.mp4";
+            require(exporter.start_export(seq, av_map, ecfg, out_av), "Audio-mixed MP4 export must start.");
+            for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const auto prog = exporter.progress();
+            require(prog.finished && prog.succeeded, "Audio-mixed MP4 export must succeed.");
+            const auto out_meta = probe_mp4_metadata(out_av);
+            require(out_meta.valid && out_meta.has_audio, "Mixed export MP4 must preserve AAC audio stream.");
+            const auto out_peaks = extract_mp4_waveform_peaks(out_av, 32ULL);
+            float out_max = 0.0F;
+            for (const float p : out_peaks) {
+                out_max = std::max(out_max, p);
+            }
+            require(out_max > 0.15F, "Mixed export MP4 waveform peaks must show non-silent mixed audio.");
+        }
+
+        // 4. Verify include_game_audio=false omits audio stream cleanly.
+        {
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::mp4_h264_mf;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 30;
+            ecfg.include_game_audio = false;
+            const auto out_silent = audio_dir / "video_only.mp4";
+            require(exporter.start_export(seq, av_map, ecfg, out_silent), "Silent MP4 export must start.");
+            for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const auto prog = exporter.progress();
+            require(prog.finished && prog.succeeded, "Silent MP4 export must succeed.");
+            const auto out_meta = probe_mp4_metadata(out_silent);
+            require(out_meta.valid && !out_meta.has_audio,
+                    "Export with include_game_audio=false must produce a video-only MP4.");
+        }
+    }
 }
 
 int main()
@@ -810,6 +947,8 @@ int main()
         std::cout << "PASS: NLE transitions, split/duplicate, project JSON, and key-conflict engine\n";
         media_foundation_nle_roundtrip(directory);
         std::cout << "PASS: Media Foundation H.264 MP4 encode, scrubbed decode, and MP4/PNG sequence export\n";
+        audio_aac_and_export_protection_roundtrip(directory);
+        std::cout << "PASS: AAC 48kHz audio muxing, waveform extraction, mixed audio export, and unique filenames\n";
         if (owns_directory) {
             std::filesystem::remove_all(directory);
         }

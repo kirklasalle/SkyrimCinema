@@ -42,6 +42,7 @@ std::atomic<int> g_pending_wheel_y{0};
 std::atomic<int> g_pending_wheel_x{0};
 
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_shutdown_done{false};
 std::atomic<bool> g_panel_open{false};
 std::atomic<bool> g_logged_first_wndproc{false};
 std::atomic<bool> g_logged_first_present{false};
@@ -172,6 +173,47 @@ void release_render_target() noexcept {
   if (g_main_rtv != nullptr) {
     g_main_rtv->Release();
     g_main_rtv = nullptr;
+  }
+}
+
+void shutdown_overlay_resources(bool unsubclass_hwnd) noexcept {
+  const bool first_shutdown = !g_shutdown_done.exchange(true);
+  g_panel_open.store(false);
+  try {
+    std::lock_guard<std::mutex> lock(g_overlay_mutex);
+    if (first_shutdown) {
+      g_director_ui.shutdown();
+      if (g_imgui_initialized) {
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        g_imgui_initialized = false;
+      }
+      release_render_target();
+      if (g_context != nullptr) {
+        g_context->Release();
+        g_context = nullptr;
+      }
+      if (g_device != nullptr) {
+        g_device->Release();
+        g_device = nullptr;
+      }
+      SKSE::log::info("Director overlay & capture threads shut down cleanly before exit.");
+    }
+    if (unsubclass_hwnd && g_hwnd != nullptr && g_orig_wndproc != nullptr) {
+      if (g_hwnd_is_unicode) {
+        SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+      } else {
+        SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC,
+                          reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+      }
+      g_hwnd = nullptr;
+    }
+  } catch (const std::exception &error) {
+    SKSE::log::error("Exception during overlay shutdown: {}", error.what());
+  } catch (...) {
+    SKSE::log::error("Unknown exception during overlay shutdown.");
   }
 }
 
@@ -499,6 +541,14 @@ LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                        static_cast<const void *>(hwnd), msg);
     }
 
+    if (msg == WM_CLOSE || msg == WM_DESTROY) {
+      WNDPROC saved_orig = g_orig_wndproc;
+      const bool unicode = g_hwnd_is_unicode;
+      shutdown_overlay_resources(msg == WM_DESTROY);
+      return unicode ? CallWindowProcW(saved_orig, hwnd, msg, wparam, lparam)
+                     : CallWindowProcA(saved_orig, hwnd, msg, wparam, lparam);
+    }
+
     if (msg == WM_KILLFOCUS ||
         (msg == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE)) {
       set_panel_open(false, "WindowFocusLost");
@@ -586,6 +636,9 @@ void ensure_imgui_initialized(IDXGISwapChain *swap_chain) {
 
 void render_overlay_frame(IDXGISwapChain *swap_chain,
                           const char *entry_point) noexcept {
+  if (g_shutdown_done.load()) {
+    return;
+  }
   thread_local bool in_render = false;
   if (in_render) {
     return;
@@ -731,6 +784,10 @@ HRESULT STDMETHODCALLTYPE hooked_resize_buffers(IDXGISwapChain *swap_chain,
                                                 UINT height,
                                                 DXGI_FORMAT new_format,
                                                 UINT swap_chain_flags) {
+  if (g_shutdown_done.load()) {
+    return g_orig_resize_buffers(swap_chain, buffer_count, width, height,
+                                 new_format, swap_chain_flags);
+  }
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
     SKSE::log::trace("ResizeBuffers called: {}x{}.", width, height);

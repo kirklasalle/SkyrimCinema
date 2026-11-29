@@ -1,5 +1,6 @@
 #pragma once
 
+#include "skyrim_cinema/audio_capture.h"
 #include "skyrim_cinema/camera_profiles.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
@@ -43,6 +44,8 @@ namespace skyrim_cinema
         int video_height{0};
         double video_fps{0.0};
         bool has_video{false};
+        bool has_audio{false};
+        std::vector<float> waveform_peaks{};
     };
 
     enum class RebindTarget
@@ -57,11 +60,16 @@ namespace skyrim_cinema
     class DirectorUI final : public ISccCommandTarget
     {
     public:
+        ~DirectorUI() { shutdown(); }
+
         void initialize(
             const std::filesystem::path& ini_path,
             const std::filesystem::path& profiles_dir,
             const std::filesystem::path& default_export_dir,
             const std::filesystem::path& default_takes_dir);
+
+        /// Finalizes any active recording and joins background worker threads safely prior to DLL unload.
+        void shutdown() noexcept;
 
         void set_game_key_bindings(std::vector<GameKeyBinding> bindings);
         void set_controlmap_rescan_callback(std::function<std::vector<GameKeyBinding>()> fn);
@@ -258,9 +266,11 @@ namespace skyrim_cinema
         bool ruler_scrubbing_{false};
 
         // Embedded Stage 2 Media Foundation engine
+        GameAudioCapture audio_capture_{};
         VideoRecorder video_recorder_{};
         VideoPlayer video_player_{};
         VideoExporter video_exporter_{};
+        bool overwrite_existing_export_{false};
 
         // Assigned-key conflict analysis & interactive resolution
         std::vector<GameKeyBinding> game_key_bindings_;

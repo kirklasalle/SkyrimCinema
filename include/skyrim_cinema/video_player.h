@@ -85,6 +85,9 @@ namespace skyrim_cinema
         /// Frees D3D11 texture/SRV resources cleanly.
         void release_dx11_resources() noexcept;
 
+        /// Stops background decode worker and releases DX11 GPU resources safely before DLL unload.
+        void shutdown() noexcept;
+
         [[nodiscard]] void* srv_texture_id() const noexcept { return srv_; }
         [[nodiscard]] int texture_width() const noexcept { return tex_width_; }
         [[nodiscard]] int texture_height() const noexcept { return tex_height_; }

@@ -298,8 +298,17 @@ namespace skyrim_cinema
 
     VideoPlayer::~VideoPlayer()
     {
+        shutdown();
+    }
+
+    void VideoPlayer::shutdown() noexcept
+    {
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (shutdown_) {
+                release_dx11_resources();
+                return;
+            }
             shutdown_ = true;
         }
         cv_.notify_all();

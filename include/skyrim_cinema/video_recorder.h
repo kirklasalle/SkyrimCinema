@@ -23,13 +23,17 @@ namespace skyrim_cinema
         int target_height{720};
         int fps{30};
         std::uint32_t bitrate_bps{16'000'000};
+        bool enable_audio{false};
+        std::uint32_t audio_bitrate_bps{192'000};
     };
 
     struct VideoRecorderStats
     {
         bool active{false};
+        bool audio_enabled{false};
         std::uint64_t frames_encoded{0};
         std::uint64_t frames_dropped{0};
+        std::uint64_t audio_frames_encoded{0};
         std::uint64_t bytes_on_disk{0};
         double encoded_seconds{0.0};
         std::string last_error{};
@@ -61,6 +65,12 @@ namespace skyrim_cinema
             std::int64_t pts_us,
             bool allow_drop = false);
 
+        /// Queues interleaved 48 kHz 16-bit signed stereo PCM audio frames for AAC muxing.
+        [[nodiscard]] bool push_audio_pcm(
+            const std::int16_t* interleaved_48k_stereo,
+            std::size_t frame_count,
+            bool allow_drop = false);
+
         /// Copies the clean Skyrim swapchain backbuffer via a 3-slot non-blocking staging ring.
         void capture_dx11_backbuffer(
             ID3D11Device* device,
@@ -85,6 +95,14 @@ namespace skyrim_cinema
             std::vector<std::uint8_t> bgra32; // dst_w * dst_h * 4 top-down
         };
 
+        struct QueuedAudio
+        {
+            std::int64_t pts_hns{0};
+            std::int64_t dur_hns{0};
+            std::size_t frame_count{0};
+            std::vector<std::int16_t> pcm; // interleaved 48kHz stereo
+        };
+
         void release_staging_textures() noexcept;
         void worker_main(std::filesystem::path mp4_path);
 
@@ -96,15 +114,19 @@ namespace skyrim_cinema
         std::condition_variable cv_space_;
         std::condition_variable init_cv_;
         std::deque<QueuedFrame> queue_;
+        std::deque<QueuedAudio> audio_queue_;
         std::thread worker_;
 
         bool worker_init_done_{false};
         bool worker_init_ok_{false};
+        bool audio_stream_ready_{false};
         bool stop_requested_{false};
         bool active_{false};
 
         std::uint64_t frames_encoded_{0};
         std::uint64_t frames_dropped_{0};
+        std::uint64_t audio_frames_queued_{0};
+        std::uint64_t audio_frames_encoded_{0};
         std::uint64_t bytes_on_disk_{0};
         std::int64_t first_pts_us_{-1};
         std::int64_t last_pts_us_{-1};
