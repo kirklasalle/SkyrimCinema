@@ -85,15 +85,16 @@ This living Research & Development document records the resolved architectural d
 
 ---
 
-## ADR-07 (`NOV-07`): Legacy Hardware Baseline & Short-Form Acquisition Envelope
+## ADR-07 (`NOV-07`): Legacy Hardware Baseline, Efficiency Envelope & 3-Audience Standard
 
-- **Verified Test Rig Baseline:**
+- **Verified Reference Test Rig (Kirk Allen LaSalle):**
   - **OS:** Windows 10 Pro 64-bit
-  - **CPU:** Intel Core i5-4460 @ 3.20 GHz (Haswell, 4 cores / 4 threads)
-  - **RAM:** 32.0 GB Dual-Channel DDR3 @ 780 MHz
-  - **GPU / VRAM:** NVIDIA GeForce GTX 1050 Ti (4,095 MB VRAM) driving HP Z24x (`1920x1200 @ 59 Hz`, 16:10)
-  - **Storage & Audio:** SATA SSDs (Samsung 850/860/870 EVO, Voyager S3 USB SATA SSD) and Realtek High Definition Audio
-- **Design Decisions:**
-  1. **Short-Form Acquisition Focus:** Skyrim Cinema targets quick, short in-game takes and rapid assembly/finishing rather than multi-hour raw capture marathons. `720p` (`1280x720`) and `1080p` (`1920x1080`, `Balanced 16 Mbps @ 30fps`), plus native `1920x1200` (`16:10`), remain first-class presets to fit comfortably inside `4 GB` VRAM and 4 Haswell threads alongside Skyrim AE gameplay.
-  2. **Zero-Dependency Pixel-Font Titles & Single-Pass Fades:** `burn_title_overlay_rgba` renders clean pill banners using a compact embedded 5x7 glyph table instead of loading heavyweight font rasterizers inside the DX11/MF pipeline, keeping 4-core offline rendering brisk.
-  3. **Bounded Crop Decode:** When computing virtual camera FOV crops during offline export, decode size scales cleanly (`std::min(1920, width * 2)`) rather than forcing unneeded `1080p` decode headroom on `720p` quick exports.
+  - **CPU:** Intel Core i5-4460 @ 3.20 GHz (Haswell, 22nm, 4 cores / 4 threads)
+  - **RAM / Board:** 32.0 GB Dual-Channel DDR3 @ 780 MHz (`11-11-11-28`) on LENOVO motherboard
+  - **GPU / VRAM / Display:** NVIDIA GeForce GTX 1050 Ti (4,095 MB VRAM, ASUStek) · HP Z24x (`1920×1200 @ 59 Hz`, 16:10)
+  - **Storage & Audio:** Samsung SSD 850 EVO 250 GB, 860 EVO 500 GB, 870 EVO 250 GB (SATA SSD) & Voyager S3 USB SATA SSD · Realtek High Definition Audio
+- **Design Decisions & Novel Efficiencies:**
+  1. **Short-Form Acquisition Focus:** Skyrim Cinema targets quick, short in-game takes (`15s–120s`) and rapid non-destructive cutting/finishing rather than multi-hour raw capture marathons. `720p`, `1080p` (`Balanced 16 Mbps @ 30fps`), and native `1920×1200` (`16:10`) co-exist inside `4 GB` VRAM alongside Skyrim AE, proven live at **`0` dropped frames across `1,938` frames** and `3,815,520` WASAPI audio frames (`SkyrimCinemaExport_test2.mp4`).
+  2. **Fixed Memory & Zero-Dependency Finishing:** `ReplayBuffer` uses a fixed `7,488,416`-byte ring; `VideoPlayer` caps preview textures at `960×540`; `AudioPlaybackEngine` holds a 4-take PCM LRU and `40 ms` render lookahead; `burn_title_overlay_rgba` draws crisp lower-third pills via an embedded 5×7 glyph table with zero external font libraries.
+  3. **Bounded Crop Decode:** Virtual camera FOV crop decodes scale with export size (`std::min(1920, width * 2)`) to avoid wasting Haswell 4-core CPU budget on `720p` quick exports.
+  4. **3-Audience Baseline Policy (Users, Developers & AI Agency):** All future code, tests, documentation, and AI agent analysis (`AGENTS.md`) must preserve and measure against this legacy hardware envelope as an explicit engineering standard.

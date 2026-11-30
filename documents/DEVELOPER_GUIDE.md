@@ -188,9 +188,19 @@ Verified checks include SkyrimSE `1.7.104.0`, SKSE64 `2.3.1`, Address Library V5
 
 ---
 
-## 7. Deployment Packaging & Hardware Target Envelope
+## 7. Engineering Efficiency Analysis & Legacy Hardware Budget
 
-- **Verified Legacy Hardware Target (`ADR-07`):** Windows 10 Pro x64, Intel Core i5-4460 (`4C/4T`), `32 GB` DDR3, NVIDIA GTX 1050 Ti (`4 GB` VRAM), HP Z24x (`1920x1200`), SATA SSDs, Realtek HD Audio. Keep capture/export paths allocation-free and decode crop passes bounded (`std::min(1920, width * 2)`) for brisk short-clip turnaround on 4-core CPUs.
+Every architectural subsystem in Skyrim Cinema is intentionally constrained to shine on **real-world legacy hardware** (**Kirk Allen LaSalle's verified test rig: Windows 10 Pro x64, Intel Core i5-4460 22nm Haswell 4C/4T @ 3.20 GHz, 32 GB DDR3 @ 780 MHz, Lenovo motherboard, NVIDIA GTX 1050 Ti 4,095 MB VRAM, HP Z24x `1920×1200 @ 59 Hz`, Samsung EVO SATA SSDs, Realtek HD Audio**)—and enforced for AI code analysis via [`../AGENTS.md`](../AGENTS.md):
+
+| Subsystem | Measured Footprint / Design Choice | Why It Excels on `4C/4T` + `4 GB` VRAM |
+| --- | --- | --- |
+| **Capture Ring (`VideoRecorder`)** | 3-slot DX11 `ID3D11Texture2D` staging ring (~`24 MiB` @ `1080p`) + inbox MF H.264/AAC | Eliminates external OBS/FFmpeg process overhead; verified **`1,938` frames with `0` dropped frames** + **`3,815,520` WASAPI audio frames** @ `1080p30` |
+| **Telemetry Buffer (`ReplayBuffer`)** | Fixed **`7,488,416` bytes (`~7.14 MiB`)** preallocated (`36,002` frames) + lock-free `SpscQueue<SceneFrame, 256>` | Zero heap allocations on Skyrim's game thread (`SKSE::TaskInterface::AddTask`) across 20 minutes @ `30 Hz` |
+| **NLE Preview (`VideoPlayer`)** | Single coalesced worker thread + bounded `960×540` BGRA dynamic texture (~`2 MiB` VRAM) | Smooth scrub responsiveness without starving Skyrim SE's shared `4,095 MB` VRAM pool |
+| **Live WASAPI Audio (`AudioPlaybackEngine`)** | Shared `100 ms` render buffer (`40 ms` = `1,920` frames lookahead) + `4`-take PCM LRU | Near-zero latency `1x` monitoring with instant `Stop()+Reset()` silence and bounded DDR3 RAM |
+| **Offline Finishing (`VideoExporter`)** | Bounded crop decode (`std::min(1920, width * 2)`), allocation-free `5×7` glyph burn-in (`burn_title_overlay_rgba`), single-pass master fades | Fast short-take exports (`720p`, `1080p`, native `1920×1200` 16:10) on 4 logical CPU cores without external font libs |
+
+### Deployment Packaging (No Nexus Mods)
 - **Live Steam Game Directory:**
   - `G:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\SKSE\Plugins\SkyrimCinema.dll` (Release binary only, zero `.pdb`)
 - **Local Mod Organizer 2 (MO2) Archive:**
