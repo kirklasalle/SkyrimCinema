@@ -197,26 +197,26 @@ Every architectural subsystem in Skyrim Cinema is intentionally constrained to s
 | **Capture Ring (`VideoRecorder`)** | 3-slot DX11 `ID3D11Texture2D` staging ring (~`24 MiB` @ `1080p`) + inbox MF H.264/AAC | Eliminates external OBS/FFmpeg process overhead; verified **`1,938` frames with `0` dropped frames** + **`3,815,520` WASAPI audio frames** @ `1080p30` |
 | **Telemetry Buffer (`ReplayBuffer`)** | Fixed **`7,488,416` bytes (`~7.14 MiB`)** preallocated (`36,002` frames) + lock-free `SpscQueue<SceneFrame, 256>` | Zero heap allocations on Skyrim's game thread (`SKSE::TaskInterface::AddTask`) across 20 minutes @ `30 Hz` |
 | **NLE Preview (`VideoPlayer`)** | Single coalesced worker thread + bounded `960×540` BGRA dynamic texture (~`2 MiB` VRAM) | Smooth scrub responsiveness without starving Skyrim SE's shared `4,095 MB` VRAM pool |
-| **Live WASAPI Audio (`AudioPlaybackEngine`)** | Shared `100 ms` render buffer (`40 ms` = `1,920` frames lookahead) + `4`-take PCM LRU | Near-zero latency `1x` monitoring with instant `Stop()+Reset()` silence and bounded DDR3 RAM |
+| **Live WASAPI Audio (`AudioPlaybackEngine`)** | Shared `100 ms` render buffer (`40 ms` = `1,920` frames lookahead) + `4`-take PCM LRU + zero-alloc atomic L/R peak telemetry (`compute_stereo_peak_levels`) | Near-zero latency `1x` monitoring with instant `Stop()+Reset()` silence, real-time dBFS bar, and bounded DDR3 RAM |
 | **Offline Finishing (`VideoExporter`)** | Bounded crop decode (`std::min(1920, width * 2)`), allocation-free `5×7` glyph burn-in (`burn_title_overlay_rgba`), single-pass master fades | Fast short-take exports (`720p`, `1080p`, native `1920×1200` 16:10) on 4 logical CPU cores without external font libs |
 | **4-Way Concurrent Execution (`SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg`)** | Active Skyrim DX11 + background `03:10.87` (`5,726`-frame, ~`367.9 MiB`) H.264+AAC export + foreground `960×540` Pop-Out playback (`[FWD 1x]`) + live `48 kHz` WASAPI monitor | Proven live on Haswell 4C/4T + 4 GB GTX 1050 Ti: async MF workers + capped preview texture keep NLE review fluid even during multi-minute `1080p` encoding |
 
 ### Deployment & Track E Release Packaging (No Nexus Mods)
-Run `scripts/package_release.ps1` to verify all 4 CMake presets, ABI hygiene, and bundle clean Direct Steam / local MO2 archives:
+Run `scripts/package_release.ps1` to verify all 4 CMake presets, ABI hygiene, and bundle clean Direct Steam / local MO2 archives (`launch_and_test_skyrim_cinema.bat --check-only` automatically syncs both `SkyrimCinema.dll` and all `profiles\*.json` by SHA-256):
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.0"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.1"
 ```
 - **ABI & Zero-Redistributable Gate (`dumpbin`):** Verified **3 SKSE exports only** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **13 Windows inbox DLL dependents only** (`D3DCOMPILER_47`, `ole32`, `bcrypt`, `USER32`, `MFPlat`, `MFReadWrite`, `MMDevAPI`, `KERNEL32`, `GDI32`, `SHELL32`, `IMM32`, `dwmapi`, `VERSION`) with static `/MT` CRT and zero external codec/FFmpeg DLLs.
 - **Generated Artifacts (`out\releases\`):**
-  - `SkyrimCinema-v0.1.0-ae1.7.104.zip` (`Data\SKSE\Plugins\SkyrimCinema.dll`, `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`, `launch_and_test_skyrim_cinema.bat`, `README.md`, `documents\USER_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — **zero `.pdb`** and **zero Nexus/Vortex/FOMOD files**)
+  - `SkyrimCinema-v0.1.1-ae1.7.104.zip` (`Data\SKSE\Plugins\SkyrimCinema.dll`, `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`, `launch_and_test_skyrim_cinema.bat`, `README.md`, `documents\USER_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — **zero `.pdb`** and **zero Nexus/Vortex/FOMOD files**)
   - `SHA256SUMS.txt` covering both the release `.zip` and `Data/SKSE/Plugins/SkyrimCinema.dll`
 
 ---
 
-## 8. Roadmap Status (Tracks B–E)
+## 8. Roadmap Status (Tracks B–E & `v0.1.1`)
 
 Architectural decisions are tracked in [`./RD_ARCHITECTURE_DECISIONS.md`](./RD_ARCHITECTURE_DECISIONS.md), and the detailed implementation schedule is maintained in [`./TRACKS_B_TO_E_PLAN.md`](./TRACKS_B_TO_E_PLAN.md):
-- **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render.
+- **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render + `v0.1.1` zero-allocation L/R stereo level meter (`current_peak_levels`).
 - **Track C (Complete):** Phase 1C `.screplay` v2 actor telemetry (`SkyrimSceneBridge` + `ReplayCaptureSession`), live `FreeCameraState` rig driver (`CameraRigSolver`), and View Monitor multi-camera cutting (`[1]–[4]`, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, per-angle/crop export).
 - **Track D (Complete):** Creator Finishing & Rendered Exports Manager (Master Fade-In/Out video+audio, lower-third title burn-in, `1920x1200` support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zoom, two-step Export delete).
-- **Track E (Complete):** Direct-Install & Local MO2 Release Packaging Script (`scripts/package_release.ps1`, `dumpbin` ABI gate, `SkyrimCinema-v0.1.0-ae1.7.104.zip`, `SHA256SUMS.txt`, zero Nexus Mods).
+- **Track E (Complete):** Direct-Install & Local MO2 Release Packaging Script (`scripts/package_release.ps1`, `dumpbin` ABI gate, `SkyrimCinema-v0.1.1-ae1.7.104.zip`, `SHA256SUMS.txt`, zero Nexus Mods).

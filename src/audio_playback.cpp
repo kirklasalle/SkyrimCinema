@@ -235,6 +235,28 @@ struct WasapiRenderDevice {
 
 }  // namespace
 
+StereoPeakLevels compute_stereo_peak_levels(
+    const std::vector<std::int16_t>& stereo_pcm) noexcept
+{
+    int max_l = 0;
+    int max_r = 0;
+    for (std::size_t i = 0; i + 1U < stereo_pcm.size(); i += 2U) {
+        const int abs_l = std::abs(static_cast<int>(stereo_pcm[i]));
+        const int abs_r = std::abs(static_cast<int>(stereo_pcm[i + 1U]));
+        if (abs_l > max_l) {
+            max_l = abs_l;
+        }
+        if (abs_r > max_r) {
+            max_r = abs_r;
+        }
+    }
+    constexpr float kInvFullScale = 1.0F / 32768.0F;
+    StereoPeakLevels out;
+    out.left = std::clamp(static_cast<float>(max_l) * kInvFullScale, 0.0F, 1.0F);
+    out.right = std::clamp(static_cast<float>(max_r) * kInvFullScale, 0.0F, 1.0F);
+    return out;
+}
+
 void mix_timeline_pcm_window(
     const EditSequence& sequence,
     Timestamp timeline_start,
@@ -356,6 +378,8 @@ void AudioPlaybackEngine::stop()
     std::lock_guard<std::mutex> lock(mutex_);
     active_ = false;
     ++ui_update_seq_;
+    peak_left_.store(0.0F, std::memory_order_release);
+    peak_right_.store(0.0F, std::memory_order_release);
     cv_.notify_one();
 }
 
@@ -396,11 +420,21 @@ void AudioPlaybackEngine::shutdown()
         to_join.join();
     }
     playing_.store(false, std::memory_order_release);
+    peak_left_.store(0.0F, std::memory_order_release);
+    peak_right_.store(0.0F, std::memory_order_release);
 }
 
 bool AudioPlaybackEngine::is_playing() const noexcept
 {
     return playing_.load(std::memory_order_acquire);
+}
+
+StereoPeakLevels AudioPlaybackEngine::current_peak_levels() const noexcept
+{
+    return StereoPeakLevels{
+        peak_left_.load(std::memory_order_acquire),
+        peak_right_.load(std::memory_order_acquire),
+    };
 }
 
 std::string AudioPlaybackEngine::last_error() const
@@ -559,6 +593,8 @@ void AudioPlaybackEngine::worker_loop()
                 was_active = false;
             }
             playing_.store(false, std::memory_order_release);
+            peak_left_.store(0.0F, std::memory_order_release);
+            peak_right_.store(0.0F, std::memory_order_release);
             continue;
         }
 
@@ -598,6 +634,8 @@ void AudioPlaybackEngine::worker_loop()
                 last_error_ = init_err;
             }
             playing_.store(false, std::memory_order_release);
+            peak_left_.store(0.0F, std::memory_order_release);
+            peak_right_.store(0.0F, std::memory_order_release);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
@@ -622,11 +660,15 @@ void AudioPlaybackEngine::worker_loop()
         if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
             wasapi.reset();
             playing_.store(false, std::memory_order_release);
+            peak_left_.store(0.0F, std::memory_order_release);
+            peak_right_.store(0.0F, std::memory_order_release);
             continue;
         }
         if (FAILED(hr)) {
             wasapi.reset();
             playing_.store(false, std::memory_order_release);
+            peak_left_.store(0.0F, std::memory_order_release);
+            peak_right_.store(0.0F, std::memory_order_release);
             continue;
         }
 
@@ -671,11 +713,29 @@ void AudioPlaybackEngine::worker_loop()
                 }
             }
 
+            {
+                const StereoPeakLevels inst = compute_stereo_peak_levels(mix_buffer);
+                const float prev_l = peak_left_.load(std::memory_order_relaxed);
+                const float prev_r = peak_right_.load(std::memory_order_relaxed);
+                float next_l = std::max(inst.left, prev_l * 0.72F);
+                float next_r = std::max(inst.right, prev_r * 0.72F);
+                if (next_l < 0.002F) {
+                    next_l = 0.0F;
+                }
+                if (next_r < 0.002F) {
+                    next_r = 0.0F;
+                }
+                peak_left_.store(next_l, std::memory_order_release);
+                peak_right_.store(next_r, std::memory_order_release);
+            }
+
             BYTE* render_ptr = nullptr;
             hr = wasapi.render_client->GetBuffer(max_feed, &render_ptr);
             if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
                 wasapi.reset();
                 playing_.store(false, std::memory_order_release);
+                peak_left_.store(0.0F, std::memory_order_release);
+                peak_right_.store(0.0F, std::memory_order_release);
                 continue;
             }
             if (SUCCEEDED(hr) && render_ptr != nullptr) {
@@ -690,6 +750,8 @@ void AudioPlaybackEngine::worker_loop()
         if (!wasapi.start_stream()) {
             wasapi.reset();
             playing_.store(false, std::memory_order_release);
+            peak_left_.store(0.0F, std::memory_order_release);
+            peak_right_.store(0.0F, std::memory_order_release);
             continue;
         }
         {

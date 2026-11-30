@@ -49,7 +49,7 @@ Skyrim Cinema was built, tuned, and verified live on **Kirk Allen LaSalle's 2014
 
 ### Option A — Direct Steam Installation
 
-1. Build `skse-release` or run `scripts\package_release.ps1` to generate `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` (verify integrity against `SHA256SUMS.txt`).
+1. Build `skse-release` or run `scripts\package_release.ps1` to generate `out\releases\SkyrimCinema-v0.1.1-ae1.7.104.zip` (verify integrity against `SHA256SUMS.txt`).
 2. Extract the archive's `Data\` folder directly into your Skyrim directory (containing `SkyrimCinema.dll` and built-in `profiles\*.json`):
    ```text
    <Skyrim Special Edition>\Data\SKSE\Plugins\SkyrimCinema.dll
@@ -60,7 +60,7 @@ Skyrim Cinema was built, tuned, and verified live on **Kirk Allen LaSalle's 2014
 
 ### Option B — Local Mod Organizer 2 (MO2) Manual Archive Installation
 
-1. In Mod Organizer 2, choose **Install a new mod from an archive...** and select **`SkyrimCinema-v0.1.0-ae1.7.104.zip`** (or extract `Data\SKSE\Plugins\*` directly under `mods\Skyrim Cinema\SKSE\Plugins\`). No Nexus Mods or FOMOD installer is needed.
+1. In Mod Organizer 2, choose **Install a new mod from an archive...** and select **`SkyrimCinema-v0.1.1-ae1.7.104.zip`** (or extract `Data\SKSE\Plugins\*` directly under `mods\Skyrim Cinema\SKSE\Plugins\`). No Nexus Mods or FOMOD installer is needed.
 2. Enable **Skyrim Cinema** in MO2's left pane alongside **Address Library V5**.
 3. Run **SKSE** from MO2's executable dropdown.
 
@@ -88,7 +88,7 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 
 ### Filmmaker's Reference — Scope B In-Panel NLE Shortcuts (Zero Gameplay Conflict)
 
-Inside **Settings**, **Scope B** gives filmmakers single-key and modified editing shortcuts active only while the NLE panel is open, beneath live-audited `CLEAN` Scope A global hotkeys:
+Inside **Settings**, **Scope B** gives filmmakers single-key and modified editing shortcuts active only while the NLE panel is open (including `A: Cut & Continue` and `[ / ] | Ctrl+=/-` timeline zoom), beneath live-audited `CLEAN` Scope A global hotkeys:
 
 <p align="center">
   <img src="screenshots/SkyrimCinema_Settings_ScopeB_Filmmaker_Shortcuts.jpg" alt="For Filmmakers — Scope B In-Panel NLE Shortcuts highlighted inside Settings tab" width="90%" />
@@ -123,7 +123,7 @@ Inside **Settings**, **Scope B** gives filmmakers single-key and modified editin
    - Click the next camera (`[2] speaker-a`), continue playing/cutting, and repeat until your scene is assembled cleanly across angles!
    - In **Program (Timeline)** mode, enable **`Live Cut`** to split and switch cameras dynamically at the playhead by clicking any camera button.
    - Need real 3D geometry for an alternate angle (not just virtual FOV crop framing)? Click **`Shoot 3D`** on that camera to record a `<take>__<cam>.mp4` angle pass using Skyrim's `FreeCameraState` + `.screplay` v2 actor replay, or click **`Link...`** to bind any recorded MP4 in your Media Bin!
-4. Scrub or press **`Space` / `L`** to preview **Program (Timeline)** with **`Safe Guides`**, transitions (`Cut`, `Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), per-clip speed (`0.25x–4.0x`), opacity, and **live 48 kHz WASAPI audio monitoring** (**`Monitor Audio`** toggle + **`Vol 0%–150%`** slider).
+4. Scrub or press **`Space` / `L`** to preview **Program (Timeline)** with **`Safe Guides`**, transitions (`Cut`, `Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), per-clip speed (`0.25x–4.0x`), opacity, and **live 48 kHz WASAPI audio monitoring** (**`Monitor Audio`** toggle, **`Vol 0%–150%`** slider, and live green/amber/red **stereo L/R level meter** with dBFS hover readout).
 5. Split clips (`C`), duplicate (`Dup`), reorder, inspect real decoded **`A1 AUD`** waveform bars, and save/load `.json` projects anytime.
 
 ### Step 4 — Export (`Export` Tab)
@@ -139,7 +139,7 @@ Inside **Settings**, **Scope B** gives filmmakers single-key and modified editin
 ![Edit (NLE) Workspace](screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png)
 
 - **Left Pane — Media Bin:** Lists every captured MP4 take with duration, file size, format tag (`MP4 1080p`), filter box (`Filter takes...`), **`+`** append button, inline **`Ren`** (rename) / **`Del`** (safe cache invalidation + disk delete with confirmation) / **`Folder`** actions, plus the built-in `demo-take-01` synthetic clip.
-- **Top-Right Pane — Dual Video Monitor & Camera Views Bar:** Switch instantly between **Source** and **Program (Timeline)** preview, toggle broadcast **Safe Guides** (`4:3` / title-safe / action-safe frames), **Pop-Out**, toggle **Monitor Audio**, adjust **Vol (`0%–150%`)**, click **Camera View buttons (`[1]–[4]`)** directly above the video frame (with **`Live Cut`**, **`Live Cam`**, **`Shoot 3D`**, and **`Link...`** controls), operate transport (`|<`, `J`, `K`, `L`, `-1f`, `+1f`, `Space`, `>|`), and cut continuously with **`A: Cut & Continue`**.
+- **Top-Right Pane — Dual Video Monitor & Camera Views Bar:** Switch instantly between **Source** and **Program (Timeline)** preview, toggle broadcast **Safe Guides** (`4:3` / title-safe / action-safe frames), **Pop-Out**, toggle **Monitor Audio**, adjust **Vol (`0%–150%`)** with the live stereo L/R peak bar beside it, click **Camera View buttons (`[1]–[4]`)** directly above the video frame (with **`Live Cut`**, **`Live Cam`**, **`Shoot 3D`**, and **`Link...`** controls), operate transport (`|<`, `J`, `K`, `L`, `-1f`, `+1f`, `Space`, `>|`), and cut continuously with **`A: Cut & Continue`**.
 - **Bottom Pane — Dual Track Timeline (`V1 VID` / `A1 AUD`):**
   - Top toolbar: `C: Split`, `Dup`, `Del`, `Undo`, `Redo`, zoom scale (`px/s`), `Snap`, `Save Proj`, `Load Proj`.
   - Clip inspector row: exact clip `In` / `Out`, **`Cam`** selector, speed (`Spd`), video opacity (`Opac`), clip audio volume (`Vol`), `Mute` toggle, `Start FX` and `End FX` transition selectors & durations.

@@ -3314,6 +3314,50 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
                          "Vol %.0f%%")) {
     monitor_volume_ = std::clamp(mon_vol_pct / 100.0F, 0.0F, 1.5F);
   }
+  {
+    const StereoPeakLevels mon_peaks = audio_playback_.current_peak_levels();
+    const float peak_l = monitor_muted_ ? 0.0F : std::clamp(mon_peaks.left, 0.0F, 1.0F);
+    const float peak_r = monitor_muted_ ? 0.0F : std::clamp(mon_peaks.right, 0.0F, 1.0F);
+    ImGui::SameLine();
+    const float meter_h = ImGui::GetFrameHeight();
+    const ImVec2 meter_size(48.0F, meter_h);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + meter_size.x, p0.y + meter_size.y);
+    ImGui::Dummy(meter_size);
+    if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+      dl->AddRectFilled(p0, p1, IM_COL32(18, 20, 26, 220), 3.0F);
+      dl->AddRect(p0, p1, IM_COL32(72, 78, 92, 200), 3.0F);
+      const float inner_w = std::max(1.0F, meter_size.x - 4.0F);
+      const float bar_h = std::max(2.0F, (meter_size.y - 6.0F) * 0.5F);
+      const auto bar_col = [](float v) noexcept -> ImU32 {
+        if (v >= 0.92F) {
+          return IM_COL32(235, 64, 52, 250);
+        }
+        if (v >= 0.72F) {
+          return IM_COL32(236, 186, 54, 240);
+        }
+        return IM_COL32(62, 200, 108, 240);
+      };
+      const ImVec2 l0(p0.x + 2.0F, p0.y + 2.0F);
+      const ImVec2 r0(p0.x + 2.0F, p0.y + 4.0F + bar_h);
+      if (peak_l > 0.002F) {
+        dl->AddRectFilled(l0, ImVec2(l0.x + inner_w * peak_l, l0.y + bar_h),
+                          bar_col(peak_l), 1.0F);
+      }
+      if (peak_r > 0.002F) {
+        dl->AddRectFilled(r0, ImVec2(r0.x + inner_w * peak_r, r0.y + bar_h),
+                          bar_col(peak_r), 1.0F);
+      }
+    }
+    if (ImGui::IsItemHovered()) {
+      const float db_l =
+          (peak_l > 1.0e-4F) ? (20.0F * std::log10(peak_l)) : -96.0F;
+      const float db_r =
+          (peak_r > 1.0e-4F) ? (20.0F * std::log10(peak_r)) : -96.0F;
+      ImGui::SetTooltip("Live Stereo Output (L: %.1f dBFS | R: %.1f dBFS)",
+                        static_cast<double>(db_l), static_cast<double>(db_r));
+    }
+  }
 
   // Filmmaker Multi-Camera View Switcher Bar
   {

@@ -77,7 +77,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if ($needsCopy) { Copy-Item -LiteralPath $src -Destination $dst -Force } " ^
   "$verifyHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash; " ^
   "if ($verifyHash -ne $srcHash) { Write-Error 'SHA-256 mismatch after copy!'; exit 1 } " ^
-  "Write-Output ('  OK: Installed DLL SHA-256 matches build (' + $verifyHash + ').')"
+  "Write-Output ('  OK: Installed DLL SHA-256 matches build (' + $verifyHash + ').'); " ^
+  "$profSrc = $env:PROFILES_DIR; $profDst = Join-Path $env:PLUGINS_DIR 'SkyrimCinema\profiles'; " ^
+  "if (Test-Path -LiteralPath $profSrc) { " ^
+  "  if (-not (Test-Path -LiteralPath $profDst)) { New-Item -ItemType Directory -Path $profDst -Force | Out-Null }; " ^
+  "  $synced = 0; " ^
+  "  Get-ChildItem -LiteralPath $profSrc -Filter '*.json' -File | ForEach-Object { " ^
+  "    $dstProf = Join-Path $profDst $_.Name; " ^
+  "    $sh = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash; " ^
+  "    $needProf = -not (Test-Path -LiteralPath $dstProf); " ^
+  "    if (-not $needProf) { if ((Get-FileHash -LiteralPath $dstProf -Algorithm SHA256).Hash -ne $sh) { $needProf = $true } }; " ^
+  "    if ($needProf) { Copy-Item -LiteralPath $_.FullName -Destination $dstProf -Force }; " ^
+  "    $synced++ " ^
+  "  }; " ^
+  "  Write-Output ('  OK: Synced/verified ' + $synced + ' camera profiles in ""' + $profDst + '"".') " ^
+  "}"
 if errorlevel 1 goto :fail
 
 echo [Check 5/8] Running C++ unit test suites...
@@ -185,7 +199,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if ($item.LastWriteTimeUtc -lt $launchUtc.AddSeconds(-5)) { Write-Host 'FAIL: SkyrimCinema.log was not updated during this launch.' -ForegroundColor Red; $ok = $false } " ^
   "$text = Get-Content -LiteralPath $logPath -Raw; " ^
   "Write-Host '--- SkyrimCinema.log ---'; Write-Host $text; " ^
-  "if ($text -notmatch 'SkyrimCinema 0\.1\.0\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
+  "if ($text -notmatch 'SkyrimCinema 0\.1\.1\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
   "if ($pidStr -and ($text -notmatch ('process ' + [regex]::Escape($pidStr)))) { Write-Host ('FAIL: Log PID does not match SkyrimSE.exe PID ' + $pidStr) -ForegroundColor Red; $ok = $false } " ^
   "if ($text -notmatch 'Lifecycle: game data loaded\.') { Write-Host 'FAIL: Missing Lifecycle: game data loaded.' -ForegroundColor Red; $ok = $false } " ^
   "if (Test-Path -LiteralPath $skseLog) { " ^

@@ -22,7 +22,7 @@
 
 namespace {
 constexpr REL::Version kSupportedRuntime{1, 7, 104, 0};
-constexpr REL::Version kPluginVersion{0, 1, 0, 0};
+constexpr REL::Version kPluginVersion{0, 1, 1, 0};
 constexpr char kPluginName[] = "SkyrimCinema";
 
 class Win32FileSink final : public spdlog::sinks::base_sink<std::mutex> {

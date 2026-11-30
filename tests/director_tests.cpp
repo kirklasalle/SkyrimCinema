@@ -1060,6 +1060,31 @@ namespace
         engine.stop();
         engine.shutdown();
         require(!engine.is_playing(), "AudioPlaybackEngine must not report playing after stop/shutdown.");
+        const auto idle_peaks = engine.current_peak_levels();
+        require(idle_peaks.left == 0.0F && idle_peaks.right == 0.0F,
+                "AudioPlaybackEngine peak meter must reset to 0 after stop/shutdown.");
+
+        const auto empty_peaks = compute_stereo_peak_levels({});
+        require(empty_peaks.left == 0.0F && empty_peaks.right == 0.0F,
+                "Empty PCM buffer must yield zero stereo peaks.");
+
+        const std::vector<std::int16_t> test_pcm = {-32768, 16384, 0, -8192};
+        const auto test_peaks = compute_stereo_peak_levels(test_pcm);
+        require(test_peaks.left >= 0.999F && test_peaks.right >= 0.49F && test_peaks.right <= 0.51F,
+                "compute_stereo_peak_levels must measure INT16_MIN and half-scale right peaks accurately.");
+
+        bool found_cut_continue = false;
+        bool found_ctrl_zoom = false;
+        for (const auto& sc : panel_nle_shortcuts()) {
+            if (sc.action != nullptr && std::string(sc.action).find("Cut & Continue") != std::string::npos) {
+                found_cut_continue = true;
+            }
+            if (sc.keys != nullptr && std::string(sc.keys).find("Ctrl+=/-") != std::string::npos) {
+                found_ctrl_zoom = true;
+            }
+        }
+        require(found_cut_continue && found_ctrl_zoom,
+                "Scope B panel_nle_shortcuts must reflect Cut & Continue and Ctrl+=/- zoom labels.");
     }
 
     void track_c_screplay_v2_and_multicam_tests(const std::filesystem::path& directory)

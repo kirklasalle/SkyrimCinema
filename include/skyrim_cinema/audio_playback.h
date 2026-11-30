@@ -20,6 +20,17 @@ struct AudioPlaybackTake {
     std::filesystem::path mp4_path{};
 };
 
+/// Normalized stereo peak levels in [0.0, 1.0].
+struct StereoPeakLevels {
+    float left{0.0F};
+    float right{0.0F};
+};
+
+/// Computes instantaneous stereo L/R peak amplitude in [0.0, 1.0] from
+/// interleaved 16-bit PCM frames without heap allocations.
+[[nodiscard]] StereoPeakLevels compute_stereo_peak_levels(
+    const std::vector<std::int16_t>& stereo_pcm) noexcept;
+
 /// Mixes a 48 kHz 16-bit signed stereo PCM window starting at `timeline_start`
 /// for `frame_count` frames (`2 * frame_count` interleaved L/R samples) across
 /// `sequence`. Applies clip `speed`, `source_in`, `volume`, `muted`,
@@ -59,6 +70,7 @@ public:
     void shutdown();
 
     [[nodiscard]] bool is_playing() const noexcept;
+    [[nodiscard]] StereoPeakLevels current_peak_levels() const noexcept;
     [[nodiscard]] std::string last_error() const;
 
 private:
@@ -94,6 +106,8 @@ private:
     std::uint64_t invalidate_gen_{0};
 
     std::atomic<bool> playing_{false};
+    std::atomic<float> peak_left_{0.0F};
+    std::atomic<float> peak_right_{0.0F};
     std::string last_error_{};
 
     std::vector<CachedPcm> pcm_cache_{};
