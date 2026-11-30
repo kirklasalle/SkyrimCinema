@@ -58,6 +58,18 @@ namespace skyrim_cinema
         std::unordered_map<std::string, std::filesystem::path> angle_mp4s{};
     };
 
+    struct ExportRecord
+    {
+        std::string name;
+        std::filesystem::path path;
+        bool is_png_sequence{false};
+        double duration_seconds{0.0};
+        std::uint64_t byte_size{0};
+        int width{0};
+        int height{0};
+        bool has_audio{false};
+    };
+
     enum class RebindTarget
     {
         none = 0,
@@ -205,6 +217,9 @@ namespace skyrim_cinema
 
         void load_profiles();
         void scan_takes_directory();
+        void scan_exports_directory();
+        void open_exports_folder();
+        void delete_export_entry(int export_index);
         void refresh_storage_status();
         void refresh_conflict_cache();
         [[nodiscard]] std::filesystem::path find_mp4_for_take(std::string_view take_id) const;
@@ -278,6 +293,10 @@ namespace skyrim_cinema
 
         std::vector<TakeRecord> takes_;
         int selected_source_take_{-1}; // -1 = synthetic demo-take-01
+        std::vector<ExportRecord> exports_;
+        std::string pending_delete_export_name_;
+        bool last_export_was_running_{false};
+        char title_overlay_buf_[128]{};
 
         StorageStatus storage_status_{};
         double storage_poll_accum_{0.0};

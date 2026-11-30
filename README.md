@@ -235,8 +235,25 @@ Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS
 
 - **Track B — Live NLE Audio Monitoring (`WASAPI Render`) [Completed]:** Real-time 48 kHz playback (`AudioPlaybackEngine` + `mix_timeline_pcm_window`) through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, transition fades, and live **Monitor Audio** toggle + **Vol `0%–150%`** gain slider.
 - **Track C — Phase 1C Live Multi-Camera Actor Replay & View Monitor [Completed]:** Game update producer (`SKSE::TaskInterface`) -> lock-free `SpscQueue` -> `ReplayBuffer` capturing Player + up to 3 NPCs into binary `.screplay` v2; clickable **`[1]–[4]` Camera View buttons** on the Video Monitor with **`A: Cut & Continue`**, **`Live Cut`**, **`Shoot 3D`** (`FreeCameraState`), **`Link...`**, virtual FOV framing preview, and per-angle/crop MP4 export with continuous master audio.
-- **Track D — Creator Finishing &amp; Exports Manager:** In-panel rendered export browser &amp; two-step delete, master fade-in/out curves, audio ducking, and title/lower-third burn-in compositing.
+- **Track D — Creator Finishing &amp; Exports Manager [Completed]:** In-panel **Rendered Exports Manager** (`Refresh`, `Open Exports Folder`, `Play`, two-step `Del`), synchronized **Master Fade-In/Out (`0.0s–3.0s`)** video + AAC audio curves, zero-dependency **Lower-Third Title Burn-In**, `1920x1200` (`16:10`) native resolution option, and `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` timeline zoom.
 - **Track E — Direct-Install &amp; Local MO2 Release Packaging:** Versioned `.zip` release script (`SkyrimCinema.dll`, profiles, launcher, `SHA256SUMS.txt`) for Direct Steam &amp; local MO2 archive installs (**no Nexus Mods**).
+
+---
+
+## Verified Reference Test Machine (Legacy Hardware Baseline)
+
+Skyrim Cinema is engineered specifically for **quick, short-form video acquisition and straightforward in-game editing** so creators do not need high-end workstations:
+
+| Component | Verified Reference Hardware |
+| --- | --- |
+| **OS** | Windows 10 Pro 64-bit |
+| **CPU** | Intel Core i5-4460 @ 3.20 GHz (Haswell, 4 cores / 4 threads) |
+| **RAM** | 32.0 GB Dual-Channel DDR3 @ 780 MHz |
+| **GPU / Display** | NVIDIA GeForce GTX 1050 Ti (4,095 MB VRAM) · HP Z24x (`1920×1200 @ 59 Hz`) |
+| **Storage** | SATA SSDs (Samsung 850 EVO 250 GB, 860 EVO 500 GB, 870 EVO 250 GB, Voyager S3 USB SATA SSD) |
+| **Audio** | Realtek High Definition Audio (WASAPI Process Loopback + Render) |
+
+> **Recommended Short-Take Settings for 4-Core / 4 GB VRAM Rigs:** `720p` or `1080p` (`Balanced 16 Mbps @ 30fps`) or native `1920×1200` (`16:10`), capturing focused takes (`15s–120s`) before cutting and rendering directly in-game.
 
 ---
 

@@ -214,6 +214,7 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
 
   load_profiles();
   scan_takes_directory();
+  scan_exports_directory();
   refresh_storage_status();
 
   preflight_conditions_.runtime_supported = true;
@@ -1675,6 +1676,119 @@ void DirectorUI::sync_text_buffers_from_settings() {
   const auto p_count =
       std::min<std::size_t>(proj_utf8.size(), sizeof(project_path_buf_) - 1);
   std::memcpy(project_path_buf_, proj_utf8.data(), p_count);
+
+  std::memset(title_overlay_buf_, 0, sizeof(title_overlay_buf_));
+  const auto t_count =
+      std::min<std::size_t>(settings_.export_config.title_text.size(),
+                            sizeof(title_overlay_buf_) - 1);
+  std::memcpy(title_overlay_buf_, settings_.export_config.title_text.data(),
+              t_count);
+}
+
+void DirectorUI::scan_exports_directory() {
+  exports_.clear();
+  const auto exp_dir = resolved_export_dir();
+  std::error_code ec;
+  if (!std::filesystem::exists(exp_dir, ec) || ec) {
+    return;
+  }
+
+  for (const auto &entry : std::filesystem::directory_iterator(exp_dir, ec)) {
+    if (ec) {
+      break;
+    }
+    if (entry.is_regular_file(ec) && !ec) {
+      if (to_lower_copy(entry.path().extension().string()) != ".mp4") {
+        continue;
+      }
+      const Mp4Metadata meta = probe_mp4_metadata(entry.path());
+      ExportRecord rec;
+      rec.name = entry.path().filename().string();
+      rec.path = entry.path();
+      rec.is_png_sequence = false;
+      rec.duration_seconds = meta.duration_seconds;
+      rec.byte_size =
+          std::max<std::uint64_t>(meta.byte_size,
+                                  static_cast<std::uint64_t>(entry.file_size(ec)));
+      rec.width = meta.width;
+      rec.height = meta.height;
+      rec.has_audio = meta.has_audio;
+      exports_.push_back(std::move(rec));
+    } else if (entry.is_directory(ec) && !ec) {
+      if (!std::filesystem::exists(entry.path() / "frame_000001.png", ec) ||
+          ec) {
+        continue;
+      }
+      std::uint64_t total_bytes = 0;
+      std::uint64_t frame_count = 0;
+      for (const auto &fentry :
+           std::filesystem::directory_iterator(entry.path(), ec)) {
+        if (!ec && fentry.is_regular_file(ec)) {
+          ++frame_count;
+          total_bytes += static_cast<std::uint64_t>(fentry.file_size(ec));
+        }
+      }
+      ExportRecord rec;
+      rec.name = entry.path().filename().string();
+      rec.path = entry.path();
+      rec.is_png_sequence = true;
+      rec.duration_seconds = static_cast<double>(frame_count) /
+                             static_cast<double>(std::max(1, settings_.export_config.fps));
+      rec.byte_size = total_bytes;
+      exports_.push_back(std::move(rec));
+    }
+  }
+
+  std::sort(exports_.begin(), exports_.end(),
+            [](const ExportRecord &a, const ExportRecord &b) {
+              return a.name > b.name;
+            });
+}
+
+void DirectorUI::open_exports_folder() {
+  const auto exp_dir = resolved_export_dir();
+  std::error_code ec;
+  std::filesystem::create_directories(exp_dir, ec);
+  ShellExecuteW(nullptr, L"open", exp_dir.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+  status_banner_ = "Opened Exports folder: " + path_to_utf8(exp_dir);
+}
+
+void DirectorUI::delete_export_entry(int export_index) {
+  if (export_index < 0 || export_index >= static_cast<int>(exports_.size())) {
+    return;
+  }
+  const ExportRecord target = exports_[static_cast<std::size_t>(export_index)];
+  if (video_exporter_.progress().running &&
+      video_exporter_.progress().output_path == target.path) {
+    status_banner_ = "Cannot delete export while it is actively rendering.";
+    return;
+  }
+
+  if (!target.is_png_sequence) {
+    video_player_.invalidate_file(target.path);
+    audio_playback_.invalidate_file(target.path);
+  }
+
+  std::error_code ec;
+  bool ok = false;
+  if (target.is_png_sequence) {
+    ok = (std::filesystem::remove_all(target.path, ec) > 0) && !ec;
+  } else {
+    ok = std::filesystem::remove(target.path, ec) && !ec;
+  }
+  if (pending_delete_export_name_ == target.name) {
+    pending_delete_export_name_.clear();
+  }
+  scan_exports_directory();
+  if (ok) {
+    status_banner_ = "Deleted export '" + target.name + "' (" +
+                     format_bytes_human(target.byte_size) + ").";
+    show_hud_toast(status_banner_, 3.0);
+  } else {
+    status_banner_ = "Could not remove export '" + target.name +
+                     (ec ? ("': " + ec.message()) : "'.");
+  }
 }
 
 void DirectorUI::save_settings_safe(const char *success_message) {
@@ -2246,8 +2360,19 @@ void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
     }
     if (vk == 'S') {
       settings_.export_config.output_folder = export_folder_buf_;
+      settings_.export_config.title_text = title_overlay_buf_;
       settings_.storage_config.takes_folder = takes_folder_buf_;
       save_settings_safe("Saved settings to SkyrimCinema.ini.");
+      return;
+    }
+    if (vk == VK_OEM_PLUS || vk == VK_ADD) {
+      timeline_zoom_px_per_sec_ =
+          std::clamp(timeline_zoom_px_per_sec_ + 15.0F, 20.0F, 240.0F);
+      return;
+    }
+    if (vk == VK_OEM_MINUS || vk == VK_SUBTRACT) {
+      timeline_zoom_px_per_sec_ =
+          std::clamp(timeline_zoom_px_per_sec_ - 15.0F, 20.0F, 240.0F);
       return;
     }
   }
@@ -3604,6 +3729,12 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   ImGui::TableSetColumnIndex(1);
   if (ImGui::BeginChild("TimelineCanvasScroll", ImVec2(0.0F, timeline_height),
                         true, ImGuiWindowFlags_HorizontalScrollbar)) {
+    const ImGuiIO &tio = ImGui::GetIO();
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        tio.KeyCtrl && std::abs(tio.MouseWheel) > 0.01F) {
+      timeline_zoom_px_per_sec_ = std::clamp(
+          timeline_zoom_px_per_sec_ + tio.MouseWheel * 12.0F, 20.0F, 240.0F);
+    }
     const float px_per_sec = timeline_zoom_px_per_sec_;
     const float seq_sec =
         static_cast<float>(sequence_.duration().count()) / 1'000'000.0F;
@@ -4092,6 +4223,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       return false;
     }
     settings_.export_config.output_folder = export_folder_buf_;
+    settings_.export_config.title_text = title_overlay_buf_;
     const std::filesystem::path out_dir = resolved_export_dir();
     const std::string base_name = (std::strlen(export_filename_buf_) > 0)
                                       ? std::string{export_filename_buf_}
@@ -4173,12 +4305,14 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       int h;
     };
     constexpr ResolutionChoice kResolutions[]{
-        {"1280 x 720 (720p)", 1280, 720},
-        {"1920 x 1080 (1080p)", 1920, 1080},
+        {"1280 x 720 (720p - Fast / Legacy)", 1280, 720},
+        {"1920 x 1080 (1080p - Balanced)", 1920, 1080},
+        {"1920 x 1200 (16:10 Native)", 1920, 1200},
         {"2560 x 1440 (1440p)", 2560, 1440},
         {"3840 x 2160 (4K UHD)", 3840, 2160}};
+    constexpr int kResCount = 5;
     int res_idx = 1;
-    for (int idx = 0; idx < 4; ++idx) {
+    for (int idx = 0; idx < kResCount; ++idx) {
       if (settings_.export_config.width == kResolutions[idx].w &&
           settings_.export_config.height == kResolutions[idx].h) {
         res_idx = idx;
@@ -4186,7 +4320,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       }
     }
     if (ImGui::BeginCombo("Resolution", kResolutions[res_idx].label)) {
-      for (int idx = 0; idx < 4; ++idx) {
+      for (int idx = 0; idx < kResCount; ++idx) {
         const bool selected = (idx == res_idx);
         if (ImGui::Selectable(kResolutions[idx].label, selected)) {
           settings_.export_config.width = kResolutions[idx].w;
@@ -4213,6 +4347,33 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     ImGui::SameLine();
     ImGui::Checkbox("Overwrite existing file", &overwrite_existing_export_);
 
+    ImGui::Separator();
+    ImGui::TextUnformatted("Quick Finishing (Master Fades & Lower-Third Title)");
+    ImGui::SetNextItemWidth(160.0F);
+    ImGui::SliderFloat("Master Fade In", &settings_.export_config.master_fade_in_sec,
+                       0.0F, 3.0F, "%.2fs");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.0F);
+    ImGui::SliderFloat("Master Fade Out", &settings_.export_config.master_fade_out_sec,
+                       0.0F, 3.0F, "%.2fs");
+
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::InputTextWithHint("Title / Lower-Third",
+                                 "Optional scene title overlay...",
+                                 title_overlay_buf_, sizeof(title_overlay_buf_))) {
+      settings_.export_config.title_text = title_overlay_buf_;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(95.0F);
+    ImGui::SliderFloat("Dur", &settings_.export_config.title_duration_sec,
+                       0.5F, 15.0F, "%.1fs");
+    ImGui::SameLine();
+    const char *pos_labels[]{"Bottom-Left", "Bottom-Center", "Top-Center"};
+    ImGui::SetNextItemWidth(130.0F);
+    ImGui::Combo("Position", &settings_.export_config.title_position,
+                 pos_labels, 3);
+
+    ImGui::Separator();
     ImGui::InputText("Output Filename", export_filename_buf_,
                      sizeof(export_filename_buf_));
     ImGui::InputText("Output Folder", export_folder_buf_,
@@ -4222,6 +4383,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
 
     if (ImGui::Button("Save Export Settings")) {
       settings_.export_config.output_folder = export_folder_buf_;
+      settings_.export_config.title_text = title_overlay_buf_;
       save_settings_safe("Saved export configuration to SkyrimCinema.ini.");
     }
     ImGui::SameLine();
@@ -4250,6 +4412,11 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
             : "N/A");
 
     const ExportProgress prog = video_exporter_.progress();
+    if (last_export_was_running_ && !prog.running) {
+      scan_exports_directory();
+    }
+    last_export_was_running_ = prog.running;
+
     ImGui::BeginDisabled(sequence_.clips().empty() || prog.running);
     if (ImGui::Button("Render Final MP4 / PNG Video")) {
       (void)start_sequence_export();
@@ -4272,6 +4439,101 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                                         : ImVec4(0.98F, 0.40F, 0.40F, 1.0F);
       ImGui::TextColored(col, "%s (%s)", prog.message.c_str(),
                          path_to_utf8(prog.output_path).c_str());
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Rendered Exports (%zu):", exports_.size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Refresh##Exports")) {
+      scan_exports_directory();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open Exports Folder")) {
+      open_exports_folder();
+    }
+
+    if (!pending_delete_export_name_.empty()) {
+      int exp_del_idx = -1;
+      for (int ei = 0; ei < static_cast<int>(exports_.size()); ++ei) {
+        if (exports_[static_cast<std::size_t>(ei)].name ==
+            pending_delete_export_name_) {
+          exp_del_idx = ei;
+          break;
+        }
+      }
+      if (exp_del_idx < 0) {
+        pending_delete_export_name_.clear();
+      } else {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                              ImVec4(0.28F, 0.10F, 0.10F, 0.90F));
+        if (ImGui::BeginChild("ConfirmDeleteExportBox", ImVec2(0.0F, 48.0F),
+                              true)) {
+          ImGui::TextColored(ImVec4(1.0F, 0.72F, 0.72F, 1.0F),
+                             "Delete export '%s' from disk?",
+                             pending_delete_export_name_.c_str());
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Confirm Delete##Exp")) {
+            delete_export_entry(exp_del_idx);
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Cancel##Exp")) {
+            pending_delete_export_name_.clear();
+          }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+      }
+    }
+
+    if (ImGui::BeginTable("ExportsTable", 5,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_ScrollY,
+                          ImVec2(0.0F, 145.0F))) {
+      ImGui::TableSetupColumn("Filename");
+      ImGui::TableSetupColumn("Format / Res", ImGuiTableColumnFlags_WidthFixed,
+                              155.0F);
+      ImGui::TableSetupColumn("Dur", ImGuiTableColumnFlags_WidthFixed, 76.0F);
+      ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 84.0F);
+      ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                              96.0F);
+      ImGui::TableHeadersRow();
+      for (int ei = 0; ei < static_cast<int>(exports_.size()); ++ei) {
+        const auto &rec = exports_[static_cast<std::size_t>(ei)];
+        ImGui::PushID(ei + 4000);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextUnformatted(rec.name.c_str());
+        ImGui::TableSetColumnIndex(1);
+        if (rec.is_png_sequence) {
+          ImGui::TextUnformatted("PNG Sequence");
+        } else {
+          ImGui::Text("MP4 %dx%d%s", rec.width, rec.height,
+                      rec.has_audio ? "+AAC" : "");
+        }
+        ImGui::TableSetColumnIndex(2);
+        ImGui::TextUnformatted(
+            format_timecode(Timestamp{static_cast<std::int64_t>(
+                                std::llround(rec.duration_seconds * 1'000'000.0))})
+                .c_str());
+        ImGui::TableSetColumnIndex(3);
+        ImGui::TextUnformatted(format_bytes_human(rec.byte_size).c_str());
+        ImGui::TableSetColumnIndex(4);
+        if (ImGui::SmallButton("Play")) {
+          ShellExecuteW(nullptr, L"open", rec.path.c_str(), nullptr, nullptr,
+                        SW_SHOWNORMAL);
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.48F, 0.16F, 0.16F, 0.90F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.78F, 0.22F, 0.22F, 1.0F));
+        if (ImGui::SmallButton("Del")) {
+          pending_delete_export_name_ = rec.name;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::PopID();
+      }
+      ImGui::EndTable();
     }
   }
 

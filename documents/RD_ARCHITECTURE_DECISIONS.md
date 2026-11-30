@@ -82,3 +82,18 @@ This living Research & Development document records the resolved architectural d
   - Resolves setup rig poses into Skyrim `RE::FreeCameraState` on demand and equips the NLE View Monitor with clickable camera switcher buttons (`[1]–[4]`), `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, and `Link...`, rendering either dedicated per-angle `.mp4` files (`<take>__<cam>.mp4`) or 16:9 virtual FOV framing crops (`compute_virtual_camera_crop`) with continuous master audio.
 - **Distribution Scope (No Nexus Mods):**
   - Private GitHub repository supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`documents/TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.
+
+---
+
+## ADR-07 (`NOV-07`): Legacy Hardware Baseline & Short-Form Acquisition Envelope
+
+- **Verified Test Rig Baseline:**
+  - **OS:** Windows 10 Pro 64-bit
+  - **CPU:** Intel Core i5-4460 @ 3.20 GHz (Haswell, 4 cores / 4 threads)
+  - **RAM:** 32.0 GB Dual-Channel DDR3 @ 780 MHz
+  - **GPU / VRAM:** NVIDIA GeForce GTX 1050 Ti (4,095 MB VRAM) driving HP Z24x (`1920x1200 @ 59 Hz`, 16:10)
+  - **Storage & Audio:** SATA SSDs (Samsung 850/860/870 EVO, Voyager S3 USB SATA SSD) and Realtek High Definition Audio
+- **Design Decisions:**
+  1. **Short-Form Acquisition Focus:** Skyrim Cinema targets quick, short in-game takes and rapid assembly/finishing rather than multi-hour raw capture marathons. `720p` (`1280x720`) and `1080p` (`1920x1080`, `Balanced 16 Mbps @ 30fps`), plus native `1920x1200` (`16:10`), remain first-class presets to fit comfortably inside `4 GB` VRAM and 4 Haswell threads alongside Skyrim AE gameplay.
+  2. **Zero-Dependency Pixel-Font Titles & Single-Pass Fades:** `burn_title_overlay_rgba` renders clean pill banners using a compact embedded 5x7 glyph table instead of loading heavyweight font rasterizers inside the DX11/MF pipeline, keeping 4-core offline rendering brisk.
+  3. **Bounded Crop Decode:** When computing virtual camera FOV crops during offline export, decode size scales cleanly (`std::min(1920, width * 2)`) rather than forcing unneeded `1080p` decode headroom on `720p` quick exports.

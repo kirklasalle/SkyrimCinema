@@ -1280,6 +1280,134 @@ namespace
             require(f2.pixels[px + 1] > f2.pixels[px + 2] + 40, "Cropped right half must shift green onto left side.");
         }
     }
+
+    void track_d_creator_finishing_tests(const std::filesystem::path& directory)
+    {
+        // 1. ExportConfig INI roundtrip with finishing fields + 16:10 1920x1200 support.
+        const auto ini_path = directory / "track_d_settings.ini";
+        DirectorSettings s;
+        s.export_config.width = 1920;
+        s.export_config.height = 1200;
+        s.export_config.master_fade_in_sec = 0.75F;
+        s.export_config.master_fade_out_sec = 1.25F;
+        s.export_config.title_text = "WHITERUN GATE - SCENE 1";
+        s.export_config.title_duration_sec = 4.5F;
+        s.export_config.title_position = 1;
+        save_director_settings(s, ini_path);
+
+        const DirectorSettings loaded = load_director_settings(ini_path);
+        require(loaded.export_config.width == 1920 && loaded.export_config.height == 1200 &&
+                std::abs(loaded.export_config.master_fade_in_sec - 0.75F) < 0.02F &&
+                std::abs(loaded.export_config.master_fade_out_sec - 1.25F) < 0.02F &&
+                loaded.export_config.title_text == "WHITERUN GATE - SCENE 1" &&
+                std::abs(loaded.export_config.title_duration_sec - 4.5F) < 0.05F &&
+                loaded.export_config.title_position == 1,
+                "Track D ExportConfig finishing fields must roundtrip cleanly through INI.");
+
+        // 2. Bitmap title overlay pixel validation across all 3 positions.
+        for (int pos = 0; pos <= 2; ++pos) {
+            RgbaFrame slate;
+            render_slate_rgba_frame(640, 480, 0x203040U, 0.0, slate);
+            const RgbaFrame before = slate;
+            burn_title_overlay_rgba(slate, "SKYRIM TEST", pos, 1.0F);
+            int changed_px = 0;
+            for (std::size_t idx = 0; idx < slate.pixels.size(); idx += 4ULL) {
+                if (slate.pixels[idx] != before.pixels[idx] ||
+                    slate.pixels[idx + 1] != before.pixels[idx + 1] ||
+                    slate.pixels[idx + 2] != before.pixels[idx + 2]) {
+                    ++changed_px;
+                }
+            }
+            require(changed_px > 400, "Title overlay must render pill and glyphs into RGBA frame.");
+        }
+
+        // 3. Full VideoExporter finishing roundtrip: master fade-in/out + title overlay + audio fade.
+        const auto td_dir = directory / "track_d_finishing";
+        std::filesystem::create_directories(td_dir);
+        const auto src_mp4 = td_dir / "bright_src.mp4";
+        {
+            VideoRecorder rec;
+            VideoRecorderConfig cfg;
+            cfg.target_width = 320;
+            cfg.target_height = 240;
+            cfg.fps = 30;
+            cfg.bitrate_bps = 1'500'000U;
+            cfg.enable_audio = true;
+            require(rec.start(src_mp4, cfg), "Track D bright test MP4 must start.");
+            std::vector<std::uint8_t> bgra(320ULL * 240ULL * 4ULL, 255);
+            for (std::size_t p = 0; p < 320ULL * 240ULL; ++p) {
+                bgra[p * 4ULL + 0] = 20;  // B
+                bgra[p * 4ULL + 1] = 30;  // G
+                bgra[p * 4ULL + 2] = 210; // R (distinct bright red/orange)
+            }
+            std::vector<std::int16_t> pcm(1600ULL * 2ULL, 0);
+            for (std::size_t i = 0; i < 1600ULL; ++i) {
+                const auto v = static_cast<std::int16_t>(
+                    std::lround(16000.0 * std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 48000.0)));
+                pcm[i * 2ULL] = v;
+                pcm[i * 2ULL + 1ULL] = v;
+            }
+            for (int f = 0; f < 30; ++f) {
+                require(rec.push_cpu_frame(bgra.data(), 320, 240, 320 * 4, true, static_cast<std::int64_t>(f) * 33'333LL),
+                        "Bright frame push.");
+                (void)rec.push_audio_pcm(pcm.data(), 1600ULL, false);
+            }
+            std::uint64_t b = 0;
+            require(rec.stop(&b) && b > 0, "Bright source MP4 must finalize.");
+        }
+
+        EditSequence fseq;
+        fseq.append(EditClip{"fc1", "take-bright", 1s, 0s, 1s, "wide", "Scene", 1.0, 1.0F, 1.0F, false, {}, {}});
+        std::unordered_map<std::string, std::filesystem::path> tmap{{"take-bright", src_mp4}};
+        const auto out_fin = td_dir / "finished_1200p_ratio.mp4";
+        VideoExporter exporter;
+        ExportConfig ecfg;
+        ecfg.format = ExportFormat::mp4_h264_mf;
+        ecfg.width = 320;
+        ecfg.height = 200; // 16:10 aspect ratio matching 1920x1200
+        ecfg.fps = 30;
+        ecfg.include_game_audio = true;
+        ecfg.master_fade_in_sec = 0.25F;
+        ecfg.master_fade_out_sec = 0.25F;
+        ecfg.title_text = "TEST SCENE";
+        ecfg.title_duration_sec = 0.80F;
+        ecfg.title_position = 0;
+        require(exporter.start_export(fseq, tmap, ecfg, out_fin), "Track D export must start.");
+        for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+            std::this_thread::sleep_for(20ms);
+        }
+        require(exporter.progress().finished && exporter.progress().succeeded, "Track D finished export must succeed.");
+
+        RgbaFrame f_start, f_mid, f_end;
+        require(decode_mp4_frame_at(out_fin, 0ms, 320, 200, f_start) && f_start.valid(), "Decode t=0.");
+        require(decode_mp4_frame_at(out_fin, 500ms, 320, 200, f_mid) && f_mid.valid(), "Decode t=500ms.");
+        require(decode_mp4_frame_at(out_fin, 980ms, 320, 200, f_end) && f_end.valid(), "Decode t=980ms.");
+
+        auto avg_luma = [](const RgbaFrame& fr) -> double {
+            double sum = 0.0;
+            for (std::size_t i = 0; i < fr.pixels.size(); i += 4ULL) {
+                sum += (fr.pixels[i] + fr.pixels[i + 1] + fr.pixels[i + 2]) / 3.0;
+            }
+            return sum / static_cast<double>(fr.width * fr.height);
+        };
+        require(avg_luma(f_start) < 25.0 && avg_luma(f_mid) > 55.0 && avg_luma(f_end) < 35.0,
+                "Master Fade-In and Fade-Out must darken opening/closing video frames relative to midpoint.");
+
+        std::vector<std::int16_t> dec_pcm;
+        require(decode_mp4_audio_segment(out_fin, 0s, 950ms, dec_pcm) && dec_pcm.size() > 48000ULL,
+                "Finished MP4 must contain AAC audio track.");
+        auto rms_window = [&](std::size_t start_frame, std::size_t frames) -> double {
+            double acc = 0.0;
+            const std::size_t limit = std::min(dec_pcm.size() / 2ULL, start_frame + frames);
+            for (std::size_t i = start_frame; i < limit; ++i) {
+                const double s_val = static_cast<double>(dec_pcm[i * 2ULL]);
+                acc += s_val * s_val;
+            }
+            return (limit > start_frame) ? std::sqrt(acc / static_cast<double>(limit - start_frame)) : 0.0;
+        };
+        require(rms_window(0U, 2400U) < rms_window(18000U, 4800U) * 0.5,
+                "Master audio fade-in must attenuate opening RMS below mid-clip level.");
+    }
 }
 
 int main()
@@ -1310,6 +1438,8 @@ int main()
         std::cout << "PASS: Live WASAPI NLE audio mix curves, speed scaling, invalidation, and clean shutdown\n";
         track_c_screplay_v2_and_multicam_tests(directory);
         std::cout << "PASS: .screplay v2 binary persistence, CameraRigSolver, and multi-camera NLE export\n";
+        track_d_creator_finishing_tests(directory);
+        std::cout << "PASS: ExportConfig finishing INI, lower-third title burn-in, master fades, and 16:10 export\n";
         if (owns_directory) {
             std::filesystem::remove_all(directory);
         }

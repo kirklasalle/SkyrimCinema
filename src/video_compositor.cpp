@@ -306,6 +306,175 @@ namespace skyrim_cinema
         out = std::move(dst);
     }
 
+    namespace {
+        struct Glyph5x7 {
+            char ch;
+            std::array<std::uint8_t, 7> rows; // lower 5 bits: bit4=leftmost .. bit0=rightmost
+        };
+
+        [[nodiscard]] const std::array<std::uint8_t, 7>& glyph_rows(char raw_ch) noexcept
+        {
+            static constexpr std::array<std::uint8_t, 7> kBlank = {0, 0, 0, 0, 0, 0, 0};
+            static constexpr Glyph5x7 kTable[] = {
+                {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+                {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+                {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},
+                {'D', {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C}},
+                {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+                {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+                {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},
+                {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+                {'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+                {'J', {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C}},
+                {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+                {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+                {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+                {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+                {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+                {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+                {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+                {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+                {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+                {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+                {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+                {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+                {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
+                {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+                {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+                {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+                {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+                {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+                {'2', {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F}},
+                {'3', {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E}},
+                {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+                {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+                {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+                {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+                {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+                {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+                {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+                {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},
+                {':', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}},
+                {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+                {',', {0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x08}},
+                {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
+                {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
+                {'\'', {0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00}},
+                {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+                {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+            };
+            const char upper = (raw_ch >= 'a' && raw_ch <= 'z')
+                ? static_cast<char>(raw_ch - ('a' - 'A'))
+                : raw_ch;
+            for (const auto& entry : kTable) {
+                if (entry.ch == upper) {
+                    return entry.rows;
+                }
+            }
+            return kBlank;
+        }
+    } // namespace
+
+    void burn_title_overlay_rgba(
+        RgbaFrame& frame,
+        std::string_view text,
+        int position_mode,
+        float alpha)
+    {
+        if (!frame.valid() || text.empty()) {
+            return;
+        }
+        const float clamped_alpha = std::clamp(alpha, 0.0F, 1.0F);
+        if (clamped_alpha <= 0.005F) {
+            return;
+        }
+
+        const int scale = std::clamp(frame.height / 240, 1, 6);
+        const int glyph_h = 7 * scale;
+        const int char_adv = 6 * scale;
+        const int pad_x = 10 * scale;
+        const int pad_y = 6 * scale;
+        const int bar_w = std::max(3, 3 * scale);
+
+        const int max_chars = std::max(1, (frame.width - pad_x * 4) / std::max(1, char_adv));
+        const int char_count = static_cast<int>(
+            std::min<std::size_t>(text.size(), static_cast<std::size_t>(max_chars)));
+        const int text_w = char_count * char_adv - scale;
+        const int box_w = std::min(frame.width - 8, bar_w + pad_x * 2 + text_w);
+        const int box_h = std::min(frame.height - 8, glyph_h + pad_y * 2);
+
+        const int margin_x = std::max(8, frame.width / 24);
+        const int margin_y = std::max(8, frame.height / 14);
+
+        int box_x = margin_x;
+        int box_y = frame.height - margin_y - box_h;
+        if (position_mode == 1) {
+            box_x = std::max(4, (frame.width - box_w) / 2);
+        } else if (position_mode == 2) {
+            box_x = std::max(4, (frame.width - box_w) / 2);
+            box_y = margin_y;
+        }
+        box_x = std::clamp(box_x, 0, std::max(0, frame.width - box_w));
+        box_y = std::clamp(box_y, 0, std::max(0, frame.height - box_h));
+
+        auto blend_pixel = [&](int px, int py, std::uint8_t r, std::uint8_t g, std::uint8_t b, float a) {
+            if (px < 0 || py < 0 || px >= frame.width || py >= frame.height) {
+                return;
+            }
+            const std::size_t idx =
+                (static_cast<std::size_t>(py) * static_cast<std::size_t>(frame.width) +
+                 static_cast<std::size_t>(px)) * 4ULL;
+            const float inv = 1.0F - a;
+            frame.pixels[idx + 0] = static_cast<std::uint8_t>(std::clamp(
+                std::lround(static_cast<float>(frame.pixels[idx + 0]) * inv + static_cast<float>(r) * a), 0L, 255L));
+            frame.pixels[idx + 1] = static_cast<std::uint8_t>(std::clamp(
+                std::lround(static_cast<float>(frame.pixels[idx + 1]) * inv + static_cast<float>(g) * a), 0L, 255L));
+            frame.pixels[idx + 2] = static_cast<std::uint8_t>(std::clamp(
+                std::lround(static_cast<float>(frame.pixels[idx + 2]) * inv + static_cast<float>(b) * a), 0L, 255L));
+            frame.pixels[idx + 3] = 255U;
+        };
+
+        // Dark charcoal pill backdrop + gold left accent stripe
+        const float bg_alpha = 0.72F * clamped_alpha;
+        const float accent_alpha = 0.92F * clamped_alpha;
+        for (int y = box_y; y < box_y + box_h; ++y) {
+            for (int x = box_x; x < box_x + box_w; ++x) {
+                if (x < box_x + bar_w) {
+                    blend_pixel(x, y, 224U, 178U, 72U, accent_alpha);
+                } else {
+                    blend_pixel(x, y, 16U, 20U, 28U, bg_alpha);
+                }
+            }
+        }
+
+        // Crisp light ivory glyph foreground
+        const int text_x0 = box_x + bar_w + pad_x;
+        const int text_y0 = box_y + pad_y;
+        const float fg_alpha = 0.96F * clamped_alpha;
+        for (int ci = 0; ci < char_count; ++ci) {
+            const auto& rows = glyph_rows(text[static_cast<std::size_t>(ci)]);
+            const int gx = text_x0 + ci * char_adv;
+            for (int row = 0; row < 7; ++row) {
+                const std::uint8_t bits = rows[static_cast<std::size_t>(row)];
+                for (int col = 0; col < 5; ++col) {
+                    if ((bits & (1U << (4 - col))) == 0U) {
+                        continue;
+                    }
+                    for (int sy = 0; sy < scale; ++sy) {
+                        for (int sx = 0; sx < scale; ++sx) {
+                            const int px = gx + col * scale + sx;
+                            const int py = text_y0 + row * scale + sy;
+                            if (px >= box_x + box_w - 2 || py >= box_y + box_h - 1) {
+                                continue;
+                            }
+                            blend_pixel(px, py, 245U, 242U, 232U, fg_alpha);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     void composite_transition_frame(
         const RgbaFrame& primary,
         const RgbaFrame* partner,

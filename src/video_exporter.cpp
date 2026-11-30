@@ -400,8 +400,8 @@ namespace skyrim_cinema
             if (samp.has_value()) {
                 const ExportCameraSource prim_src = resolve_source(samp->take_id, samp->camera_id);
                 if (!prim_src.mp4_path.empty()) {
-                    const int dec_w = is_crop_active(prim_src) ? std::max(width, 1920) : width;
-                    const int dec_h = is_crop_active(prim_src) ? std::max(height, 1080) : height;
+                    const int dec_w = is_crop_active(prim_src) ? std::min(1920, std::max(width, width * 2)) : width;
+                    const int dec_h = is_crop_active(prim_src) ? std::min(1080, std::max(height, height * 2)) : height;
                     if (primary_cache.decode_at(prim_src.mp4_path, samp->source_time, dec_w, dec_h, primary_frame) &&
                         is_crop_active(prim_src)) {
                         crop_and_scale_rgba_frame(
@@ -425,8 +425,8 @@ namespace skyrim_cinema
                         samp->blend_partner_take_id,
                         samp->blend_partner_camera_id);
                     if (!part_src.mp4_path.empty()) {
-                        const int dec_w = is_crop_active(part_src) ? std::max(width, 1920) : width;
-                        const int dec_h = is_crop_active(part_src) ? std::max(height, 1080) : height;
+                        const int dec_w = is_crop_active(part_src) ? std::min(1920, std::max(width, width * 2)) : width;
+                        const int dec_h = is_crop_active(part_src) ? std::min(1080, std::max(height, height * 2)) : height;
                         have_partner = partner_cache.decode_at(
                             part_src.mp4_path, samp->blend_partner_source_time, dec_w, dec_h, partner_frame);
                         if (have_partner && is_crop_active(part_src)) {
@@ -465,6 +465,47 @@ namespace skyrim_cinema
                 final_frame = std::move(primary_frame);
             }
 
+            // Track D: Title / Lower-Third Burn-In & Master Fade-In/Out Video Envelope
+            const double seq_dur_sec = static_cast<double>(sequence.duration().count()) / 1'000'000.0;
+            const double frame_t_sec = static_cast<double>(pts_us) / 1'000'000.0;
+            if (!cfg.title_text.empty() && cfg.title_duration_sec > 0.1F &&
+                frame_t_sec <= static_cast<double>(cfg.title_duration_sec)) {
+                const float fade_ramp = 0.35F;
+                float t_alpha = 1.0F;
+                if (frame_t_sec < fade_ramp) {
+                    t_alpha = std::clamp(static_cast<float>(frame_t_sec) / fade_ramp, 0.0F, 1.0F);
+                } else if (static_cast<double>(cfg.title_duration_sec) - frame_t_sec < fade_ramp) {
+                    t_alpha = std::clamp(
+                        static_cast<float>(static_cast<double>(cfg.title_duration_sec) - frame_t_sec) / fade_ramp,
+                        0.0F, 1.0F);
+                }
+                burn_title_overlay_rgba(final_frame, cfg.title_text, cfg.title_position, t_alpha);
+            }
+
+            float master_vid_gain = 1.0F;
+            if (cfg.master_fade_in_sec > 0.01F && frame_t_sec < static_cast<double>(cfg.master_fade_in_sec)) {
+                master_vid_gain *= std::clamp(
+                    static_cast<float>(frame_t_sec / static_cast<double>(cfg.master_fade_in_sec)), 0.0F, 1.0F);
+            }
+            if (cfg.master_fade_out_sec > 0.01F &&
+                (seq_dur_sec - frame_t_sec) < static_cast<double>(cfg.master_fade_out_sec)) {
+                master_vid_gain *= std::clamp(
+                    static_cast<float>((seq_dur_sec - frame_t_sec) / static_cast<double>(cfg.master_fade_out_sec)),
+                    0.0F, 1.0F);
+            }
+            if (master_vid_gain < 0.999F && final_frame.valid()) {
+                const std::size_t px_n =
+                    static_cast<std::size_t>(final_frame.width) * static_cast<std::size_t>(final_frame.height);
+                for (std::size_t p = 0; p < px_n; ++p) {
+                    final_frame.pixels[p * 4ULL + 0] = static_cast<std::uint8_t>(
+                        std::lround(static_cast<float>(final_frame.pixels[p * 4ULL + 0]) * master_vid_gain));
+                    final_frame.pixels[p * 4ULL + 1] = static_cast<std::uint8_t>(
+                        std::lround(static_cast<float>(final_frame.pixels[p * 4ULL + 1]) * master_vid_gain));
+                    final_frame.pixels[p * 4ULL + 2] = static_cast<std::uint8_t>(
+                        std::lround(static_cast<float>(final_frame.pixels[p * 4ULL + 2]) * master_vid_gain));
+                }
+            }
+
             if (cfg.format == ExportFormat::mp4_h264_mf) {
                 if (!mp4_writer.push_cpu_frame(
                         final_frame.pixels.data(),
@@ -482,6 +523,29 @@ namespace skyrim_cinema
                     const std::uint64_t sample_end = ((f + 1ULL) * 48000ULL) / static_cast<std::uint64_t>(fps);
                     mix_audio_slice(audio_spans, audio_cursor_idx, sample_start, sample_end, audio_slice_pcm);
                     if (!audio_slice_pcm.empty()) {
+                        if (cfg.master_fade_in_sec > 0.01F || cfg.master_fade_out_sec > 0.01F) {
+                            const std::size_t aud_frames = audio_slice_pcm.size() / 2ULL;
+                            for (std::size_t af = 0; af < aud_frames; ++af) {
+                                const double aud_t = static_cast<double>(sample_start + af) / 48000.0;
+                                float aud_gain = 1.0F;
+                                if (cfg.master_fade_in_sec > 0.01F && aud_t < static_cast<double>(cfg.master_fade_in_sec)) {
+                                    aud_gain *= std::clamp(
+                                        static_cast<float>(aud_t / static_cast<double>(cfg.master_fade_in_sec)), 0.0F, 1.0F);
+                                }
+                                if (cfg.master_fade_out_sec > 0.01F &&
+                                    (seq_dur_sec - aud_t) < static_cast<double>(cfg.master_fade_out_sec)) {
+                                    aud_gain *= std::clamp(
+                                        static_cast<float>((seq_dur_sec - aud_t) / static_cast<double>(cfg.master_fade_out_sec)),
+                                        0.0F, 1.0F);
+                                }
+                                if (aud_gain < 0.999F) {
+                                    audio_slice_pcm[af * 2ULL + 0] = static_cast<std::int16_t>(
+                                        std::lround(static_cast<float>(audio_slice_pcm[af * 2ULL + 0]) * aud_gain));
+                                    audio_slice_pcm[af * 2ULL + 1] = static_cast<std::int16_t>(
+                                        std::lround(static_cast<float>(audio_slice_pcm[af * 2ULL + 1]) * aud_gain));
+                                }
+                            }
+                        }
                         (void)mp4_writer.push_audio_pcm(audio_slice_pcm.data(), audio_slice_pcm.size() / 2ULL, false);
                     }
                 }

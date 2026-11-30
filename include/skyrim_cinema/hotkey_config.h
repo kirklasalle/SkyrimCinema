@@ -38,6 +38,11 @@ namespace skyrim_cinema
         int fps{30};
         bool include_game_audio{true};
         std::string output_folder;
+        float master_fade_in_sec{0.0F};
+        float master_fade_out_sec{0.0F};
+        std::string title_text;
+        float title_duration_sec{3.5F};
+        int title_position{0}; // 0=Bottom-Left, 1=Bottom-Center, 2=Top-Center
     };
 
     struct StorageConfig

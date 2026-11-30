@@ -29,6 +29,7 @@ Welcome to **Skyrim Cinema** — an in-game DX11 Director Studio and Non-Linear 
   - **SKSE64** built for `1.7.104.0` (`skse64_loader.exe`, `skse64_1_7_104.dll`).
   - **Address Library for SKSE Plugins (V5)** (`versionlib-1-7-104-0.bin`).
 - **OS & Media Stack:** Windows 10 / Windows 11 (x64) with built-in **Windows Media Foundation** (H.264/AAC) and **WASAPI Process Loopback + Render Audio**.
+- **Verified Legacy Hardware Baseline:** Validated on **Windows 10 Pro x64, Intel Core i5-4460 (4C/4T), 32 GB DDR3, NVIDIA GTX 1050 Ti (4 GB VRAM), HP Z24x (`1920x1200 @ 59 Hz`), SATA SSDs, and Realtek HD Audio**. Skyrim Cinema is built for **quick, short-form acquisition (`15s–120s`) and streamlined editing**—`720p`, `1080p @ 30fps`, and native `1920x1200 (16:10)` run smoothly within a `4 GB` VRAM budget.
 
 ### Option A — Direct Steam Installation
 
@@ -156,7 +157,7 @@ While closed (`Shift+F8`), compact corner telemetry keeps you informed without b
 
 ---
 
-## 7. Exporting Finished Movies
+## 7. Exporting Finished Movies & Rendered Exports Manager
 
 <p align="center">
   <img src="screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png" alt="Active Media Foundation export progress bar and telemetry" width="48%" />
@@ -164,8 +165,10 @@ While closed (`Shift+F8`), compact corner telemetry keeps you informed without b
   <img src="screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png" alt="Completed H.264 MP4 export with unique filename generation" width="48%" />
 </p>
 
+- **Resolutions & Short-Take Speed:** Supports `1280x720 (720p - Fast / Legacy)`, `1920x1080 (1080p - Balanced)`, native **`1920x1200 (16:10 Native)`**, `1440p`, and `4K`. Timeline zoom supports `Ctrl+=` / `Ctrl+-` or `Ctrl + MouseWheel` over the timeline.
+- **Quick Finishing (Master Fades & Lower-Third Titles):** Add synchronized **Master Fade In** / **Master Fade Out** (`0.0s–3.0s`) across both H.264 video and AAC audio, plus an optional pill **Title / Lower-Third** overlay (`Bottom-Left`, `Bottom-Center`, or `Top-Center`, `0.5s–15.0s`).
+- **Rendered Exports Manager:** Browse finished `.mp4` and PNG sequence exports directly inside the **Export** tab, **`Play`** in your default media player, **`Open Exports Folder`**, or remove old renders safely via two-step **`Del` -> `Confirm Delete`**.
 - **Automatic Filename Collision Protection:** Exports auto-increment filenames cleanly (`SkyrimCinemaExport.mp4`, `SkyrimCinemaExport (1).mp4`, etc.) unless **Overwrite Existing** is explicitly enabled.
-- **Multi-Cam, Audio & Transitions:** Exports render timeline transitions (`Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), switch cleanly across recorded per-angle `.mp4` passes or virtual FOV framing, and mix continuous `48 kHz` AAC stereo audio tracks.
 
 ---
 

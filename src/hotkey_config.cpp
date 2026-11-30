@@ -450,6 +450,16 @@ namespace skyrim_cinema
                         settings.export_config.include_game_audio = (lower_val == "1" || lower_val == "true");
                     } else if (key == "outputfolder") {
                         settings.export_config.output_folder = sanitize_single_line(value);
+                    } else if (key == "masterfadeinsec") {
+                        settings.export_config.master_fade_in_sec = std::clamp(std::stof(value), 0.0F, 3.0F);
+                    } else if (key == "masterfadeoutsec") {
+                        settings.export_config.master_fade_out_sec = std::clamp(std::stof(value), 0.0F, 3.0F);
+                    } else if (key == "titletext") {
+                        settings.export_config.title_text = sanitize_single_line(value);
+                    } else if (key == "titledurationsec") {
+                        settings.export_config.title_duration_sec = std::clamp(std::stof(value), 0.5F, 15.0F);
+                    } else if (key == "titleposition") {
+                        settings.export_config.title_position = std::clamp(std::stoi(value), 0, 2);
                     }
                 }
             } catch (const std::exception&) {
@@ -518,7 +528,12 @@ namespace skyrim_cinema
             << "Height=" << height << "\r\n"
             << "FPS=" << fps << "\r\n"
             << "IncludeGameAudio=" << (settings.export_config.include_game_audio ? 1 : 0) << "\r\n"
-            << "OutputFolder=" << sanitize_single_line(settings.export_config.output_folder) << "\r\n";
+            << "OutputFolder=" << sanitize_single_line(settings.export_config.output_folder) << "\r\n"
+            << "MasterFadeInSec=" << std::clamp(settings.export_config.master_fade_in_sec, 0.0F, 3.0F) << "\r\n"
+            << "MasterFadeOutSec=" << std::clamp(settings.export_config.master_fade_out_sec, 0.0F, 3.0F) << "\r\n"
+            << "TitleText=" << sanitize_single_line(settings.export_config.title_text) << "\r\n"
+            << "TitleDurationSec=" << std::clamp(settings.export_config.title_duration_sec, 0.5F, 15.0F) << "\r\n"
+            << "TitlePosition=" << std::clamp(settings.export_config.title_position, 0, 2) << "\r\n";
         atomic_write_text(ini_path, out.str());
     }
 

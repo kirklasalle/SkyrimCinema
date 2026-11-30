@@ -60,9 +60,10 @@ Before Tracks B–E begin, the following foundation is built cleanly under MSVC 
 
 ---
 
-## Track D — NLE Creator Polish & Export Management
+## Track D — NLE Creator Polish & Export Management [COMPLETED]
 
-**Goal:** Complete creator-facing timeline productivity, audio finishing, and export file management inside Skyrim.
+**Goal:** Complete creator-facing timeline productivity, quick short-clip finishing, and export file management inside Skyrim (tailored to legacy 4-core / 4 GB VRAM hardware as well as modern PCs).  
+**Implemented:** `ExportConfig` INI persistence for `MasterFadeInSec` / `MasterFadeOutSec` / `TitleText` / `TitleDurationSec` / `TitlePosition`, allocation-free `burn_title_overlay_rgba` 5x7 pixel-font lower-third generator in `video_compositor`, synchronized audio+video master fade envelopes & 16:10 `1920x1200` export resolution support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` timeline zoom, **Rendered Exports Manager** table inside `DirectorUI`'s Export tab (`Refresh`, `Open Exports Folder`, `Play`, safe two-step `Del` cleanup), and `track_d_creator_finishing_tests` in `tests/director_tests.cpp`.
 
 ### Architecture
 1. **Exports Management Panel (`Export` Tab):**

@@ -811,9 +811,14 @@ the 28-command non-destructive `scc` console library (`scchelp`, including
 real-time timeline PCM mixing, live Monitor Audio toggle & `0%–150%` gain) and
 Track C (**Phase 1C `.screplay` v2 Actor Telemetry & Filmmaker Multi-Camera View
 Monitor**, `[1]–[4]` setup camera buttons, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`
-via `FreeCameraState`, virtual FOV framing preview, and per-angle export) are now
-implemented and verified offline. Forward Tracks D–E (Creator Polish and Direct-Install/Local MO2 Packaging without Nexus Mods)
-are specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
+via `FreeCameraState`, virtual FOV framing preview, and per-angle export) and Track D
+(**Creator Finishing & Rendered Exports Manager**, synchronized Master Fade-In/Out video
+and audio envelopes, zero-dependency RGBA lower-third title burn-ins, `1920x1200`
+16:10 support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` timeline zoom, tuned for short-form
+acquisition on the verified legacy test rig: Windows 10 Pro x64, Core i5-4460 4C/4T,
+32 GB DDR3, GTX 1050 Ti 4 GB VRAM, HP Z24x `1920x1200`) are now implemented and
+verified offline. Forward Track E (Direct-Install/Local MO2 Packaging without Nexus Mods)
+is specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
 
 Documentation:
 - [User Guide](documents/USER_GUIDE.md)

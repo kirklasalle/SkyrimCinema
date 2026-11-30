@@ -59,6 +59,11 @@ void crop_and_scale_rgba_frame(const RgbaFrame &src, float u0, float v0,
                                float u1, float v1, int dst_w, int dst_h,
                                RgbaFrame &out);
 
+/// Renders a crisp bitmap title / lower-third pill overlay directly onto `frame`
+/// (`position_mode`: 0=Bottom-Left, 1=Bottom-Center, 2=Top-Center, `alpha` in `[0,1]`).
+void burn_title_overlay_rgba(RgbaFrame &frame, std::string_view text,
+                             int position_mode, float alpha);
+
 /// Renders a clean procedural slate frame (`width x height` RGBA32) for
 /// manifest-only clips.
 void render_slate_rgba_frame(int width, int height, std::uint32_t accent_rgb,

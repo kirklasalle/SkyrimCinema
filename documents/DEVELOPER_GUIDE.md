@@ -177,6 +177,7 @@ dumpbin /exports /dependents build\skse-release\SkyrimCinema.dll
    - AAC `48 kHz` audio muxing, waveform peak extraction, mixed audio export, unique export filename incrementation
    - **`track_b_live_audio_playback_tests`**: `mix_timeline_pcm_window` ramp/dip/cross-dissolve gains, `2.0x` speed scaling, int16 saturation clamp, synchronous file invalidation, and clean worker thread shutdown.
    - **`track_c_screplay_v2_and_multicam_tests`**: `.screplay` v2 atomic binary write/probe/read & legacy `SCREPLAY1` detection, lock-free `ReplayCaptureSession` SPSC drain, `CameraRigSolver` pose & virtual FOV crop geometry, and multi-camera `VideoExporter` roundtrips (real B-cam angle `.mp4` + virtual crop + continuous master AAC audio).
+   - **`track_d_creator_finishing_tests`**: `ExportConfig` INI persistence for finishing fields, allocation-free `burn_title_overlay_rgba` across positions `0–2`, and synchronized video + AAC audio Master Fade-In/Out on `16:10` export.
 
 ### Preflight / In-Game Gate Verification
 Run non-destructive preflight checks before launching Skyrim:
@@ -187,11 +188,11 @@ Verified checks include SkyrimSE `1.7.104.0`, SKSE64 `2.3.1`, Address Library V5
 
 ---
 
-## 7. Deployment Packaging (Direct Steam & Local MO2)
+## 7. Deployment Packaging & Hardware Target Envelope
 
-Only deploy release binaries without `.pdb` files into game or mod staging directories:
+- **Verified Legacy Hardware Target (`ADR-07`):** Windows 10 Pro x64, Intel Core i5-4460 (`4C/4T`), `32 GB` DDR3, NVIDIA GTX 1050 Ti (`4 GB` VRAM), HP Z24x (`1920x1200`), SATA SSDs, Realtek HD Audio. Keep capture/export paths allocation-free and decode crop passes bounded (`std::min(1920, width * 2)`) for brisk short-clip turnaround on 4-core CPUs.
 - **Live Steam Game Directory:**
-  - `G:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\SKSE\Plugins\SkyrimCinema.dll`
+  - `G:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\SKSE\Plugins\SkyrimCinema.dll` (Release binary only, zero `.pdb`)
 - **Local Mod Organizer 2 (MO2) Archive:**
   - Maintain clean `SKSE\Plugins\SkyrimCinema.dll` + `SKSE\Plugins\skyrim_cinema_profiles\*.json` directory hierarchy for local MO2 installation.
 
@@ -202,5 +203,5 @@ Only deploy release binaries without `.pdb` files into game or mod staging direc
 Architectural decisions are tracked in [`./RD_ARCHITECTURE_DECISIONS.md`](./RD_ARCHITECTURE_DECISIONS.md), and the detailed implementation schedule is maintained in [`./TRACKS_B_TO_E_PLAN.md`](./TRACKS_B_TO_E_PLAN.md):
 - **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render.
 - **Track C (Complete):** Phase 1C `.screplay` v2 actor telemetry (`SkyrimSceneBridge` + `ReplayCaptureSession`), live `FreeCameraState` rig driver (`CameraRigSolver`), and View Monitor multi-camera cutting (`[1]–[4]`, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, per-angle/crop export).
-- **Track D:** Multi-Layer NLE (`V2 OVERLAY` picture-in-picture, `A2 BGM/VO` secondary audio track, markers) & Export Management.
+- **Track D (Complete):** Creator Finishing & Rendered Exports Manager (Master Fade-In/Out video+audio, lower-third title burn-in, `1920x1200` support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zoom, two-step Export delete).
 - **Track E:** Direct-Install & Local MO2 Release Packaging Script (`SHA256SUMS.txt`, zero Nexus Mods).
