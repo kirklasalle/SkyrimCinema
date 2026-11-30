@@ -77,6 +77,13 @@ namespace skyrim_cinema
         bool alt) noexcept;
     void apply_hotkey_preset(DirectorSettings& settings, HotkeyPreset preset) noexcept;
 
+    /// Translates a Win32 virtual key + Shift/CapsLock state into UTF-16 printable text
+    /// for overlays hooked over raw DirectInput windows that never dispatch `WM_CHAR`.
+    [[nodiscard]] std::u16string translate_vk_to_text_utf16(
+        std::uint32_t vk,
+        bool shift,
+        bool caps_lock) noexcept;
+
     [[nodiscard]] DirectorSettings load_director_settings(const std::filesystem::path& ini_path);
     void save_director_settings(const DirectorSettings& settings, const std::filesystem::path& ini_path);
 }

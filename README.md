@@ -45,16 +45,58 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/assets/panel-record-tab.jpg">
-        <img src="docs/assets/panel-record-tab.jpg" alt="Skyrim Cinema In-Game Record Tab" width="100%" />
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png" alt="Edit NLE 3-Pane Workspace" width="100%" />
       </a>
-      <p><strong>Record Studio Tab</strong> — One-click capture deck (<code>Shift+F6</code>), Native/1080p/720p resolution selector, <code>Game Audio (WASAPI)</code> toggle (<code>H.264+AAC @ 30fps</code>), camera profile &amp; rig table, live preflight gate, storage budget gauge, and recorded takes table with two-step <code>Del</code> protection.</p>
+      <p><strong>Edit (NLE) 3-Pane Workspace</strong> — Filterable Media Bin (<code>+</code>, <code>Ren</code>, <code>Del</code>, <code>Refresh</code>, <code>Folder</code>), live GPU Source/Program Video Monitor with 16:9 Safe Guides and J/K/L shuttle controls, and real extracted <code>A1 AUD</code> waveforms.</p>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/assets/panel-nle-tab.jpg">
-        <img src="docs/assets/panel-nle-tab.jpg" alt="Skyrim Cinema In-Game Edit NLE Tab" width="100%" />
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png" alt="Multi-Take Media Bin and Resizable NLE" width="100%" />
       </a>
-      <p><strong>Edit (NLE) 3-Pane Workspace</strong> — Filterable Media Bin on the left, live GPU Source/Program Video Monitor with Safe Guides and J/K/L transport on the right, and visual <code>V1 VID</code> / <code>A1 AUD</code> timeline below rendering real extracted waveform peaks alongside frame-accurate playhead scrubbing.</p>
+      <p><strong>Multi-Take Media Bin &amp; Timeline</strong> — Multiple <code>MP4 1080p+AAC</code> takes listed with duration and size (<code>148.8 MiB</code> / <code>87.6 MiB</code>) alongside a dynamically scaled <code>V1 VID</code> / <code>A1 AUD</code> timeline.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_pop-out_03.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_pop-out_03.png" alt="Detached Pop-Out Video Monitor" width="100%" />
+      </a>
+      <p><strong>Detached Pop-Out GPU Video Monitor</strong> — Undock the Source/Program viewport into an independent movable window while expanding the Media Bin and Timeline in the main Studio window.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_Settings_01.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_Settings_01.png" alt="Key Conflict Studio Settings Tab" width="100%" />
+      </a>
+      <p><strong>Settings — Live Key Conflict Studio</strong> — Audits all 4 global hotkeys against Skyrim's live <code>RE::ControlMap</code> (<code>CLEAN</code> verification), storage budget caps, panel opacity, and trace logging.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png" alt="Live Background MP4 Export Progress" width="100%" />
+      </a>
+      <p><strong>Background Render Progress</strong> — Live H.264+AAC MP4 encoding (<code>Balanced 16 Mbps</code>, <code>1080p @ 30fps</code>) with frame counter (<code>738 / 2392</code>) and instant Cancel support while previewing in the Pop-Out Monitor.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png">
+        <img src="docs/screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png" alt="Export Complete Status" width="100%" />
+      </a>
+      <p><strong>Export Complete &amp; Non-Clobbering Safety</strong> — Confirmed completion status to <code>SkyrimCinema\Exports\SkyrimCinemaExport.mp4</code> with optional overwrite guard and <code>.scproj.json</code> EDL export.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_In-Game_notifications_02.png">
+        <img src="docs/screenshots/SkyrimCinema_In-Game_notifications_02.png" alt="In-Game Paused Recording HUD Strip" width="100%" />
+      </a>
+      <p><strong>Gameplay HUD Badge (Pause/Resume)</strong> — Non-intrusive top-left HUD strip showing live <code>[PAUSED]</code> / <code>[REC]</code> timecode (<code>00:31.24 Timed</code>) and transport hotkeys without obscuring gameplay.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/SkyrimCinema_In-Game_notifications_03.png">
+        <img src="docs/screenshots/SkyrimCinema_In-Game_notifications_03.png" alt="In-Game Saved Take Notification Toast" width="100%" />
+      </a>
+      <p><strong>Finalization Toast Notification</strong> — On-screen confirmation when stopping a take cleanly (<code>Saved take take-0001 (02:23.01, 87.6 MiB, H.264+AAC MP4)</code>).</p>
     </td>
   </tr>
 </table>
@@ -63,7 +105,7 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
 
 ## Illustrative Video &amp; Audio Export Examples
 
-Both examples below were captured directly inside `SkyrimSE.exe 1.7.104.0` and exported from the embedded Media Foundation pipeline, then trimmed to compact 12-second `1280×720` previews for GitHub viewing (click either poster frame to open/download the `.mp4`):
+All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and exported from the embedded Media Foundation pipeline, then transcoded into compact 12-second `1280×720` previews for GitHub viewing (click any poster frame to open/download its `.mp4`):
 
 <table>
   <tr>
@@ -75,7 +117,7 @@ Both examples below were captured directly inside `SkyrimSE.exe 1.7.104.0` and e
       <ul>
         <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test1-video-capture.mp4"><code>demo-test1-video-capture.mp4</code></a> (12.0s, 720p @ 30fps, 3.51 MiB)</li>
         <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport.mp4</code> (<code>1920×1080</code>, 30 fps, <code>45.53s</code>, <code>89.5 MB</code>, H.264 video-only baseline)</li>
-        <li><strong>Milestone Proven:</strong> Clean DX11 staging-ring capture -> GPU monitor scrubbing -> background Media Foundation H.264 sequence export.</li>
+        <li><strong>Verified:</strong> Clean DX11 staging-ring capture -&gt; GPU monitor scrubbing -&gt; background Media Foundation H.264 sequence export.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -86,7 +128,31 @@ Both examples below were captured directly inside `SkyrimSE.exe 1.7.104.0` and e
       <ul>
         <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test2-audio-nle-export.mp4"><code>demo-test2-audio-nle-export.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.92 MiB)</li>
         <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport (1).mp4</code> (<code>1920×1080</code>, 30 fps, <code>43.11s</code>, <code>87.1 MB</code>, H.264 + AAC from <code>take-0004.mp4</code>)</li>
-        <li><strong>Recorded Telemetry:</strong> <code>1,090</code> video frames encoded, <strong><code>0</code> frames dropped</strong>, <code>2,056,800</code> WASAPI audio samples muxed, real <code>A1</code> waveforms rendered, clean exit teardown logged.</li>
+        <li><strong>Telemetry:</strong> <code>1,090</code> video frames encoded, <strong><code>0</code> dropped</strong>, <code>2,056,800</code> WASAPI audio frames muxed, real <code>A1</code> waveforms rendered.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/demo-test3-fresh-install-1.mp4">
+        <img src="docs/assets/demo-test3-poster.png" alt="Test 3 Fresh Install Exterior Showcase Poster" width="100%" />
+      </a>
+      <h4>Test 3 — Fresh Install Verification (Exterior 2-Minute Take)</h4>
+      <ul>
+        <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test3-fresh-install-1.mp4"><code>demo-test3-fresh-install-1.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.98 MiB)</li>
+        <li><strong>Full Live Master:</strong> <code>SkyrimExport_test1.mp4</code> (<code>1920×1080</code>, 30 fps, <code>02:03.58</code>, <code>243.3 MB</code>, H.264 + 48 kHz AAC)</li>
+        <li><strong>Verified:</strong> Fresh Steam install parity (<code>1.7.104.0</code>), long-form outdoor landscape capture + WASAPI audio muxing, and Media Bin playback/export.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/demo-test4-fresh-install-2.mp4">
+        <img src="docs/assets/demo-test4-poster.png" alt="Test 4 Fresh Install Interior + Pause/Delete Test Poster" width="100%" />
+      </a>
+      <h4>Test 4 — Multi-Feature Suite (Pause/Resume, Pop-Out, Safe Delete &amp; Export)</h4>
+      <ul>
+        <li><strong>Showcase Clip:</strong> <a href="docs/assets/demo-test4-fresh-install-2.mp4"><code>demo-test4-fresh-install-2.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.85 MiB)</li>
+        <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport_test2.mp4</code> (<code>1920×1080</code>, 30 fps, <code>01:19.74</code>, <code>156.7 MB</code>, H.264 + AAC from <code>take-0002.mp4</code>)</li>
+        <li><strong>Telemetry:</strong> <code>1,938</code> frames encoded, <strong><code>0</code> dropped</strong>, <code>3,815,520</code> WASAPI audio frames muxed; verified Pause/Resume, Pop-Out Monitor, and synchronous Media Bin delete (<code>231.5 MiB</code> take freed cleanly).</li>
       </ul>
     </td>
   </tr>

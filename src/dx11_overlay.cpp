@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <mutex>
@@ -48,6 +49,7 @@ std::atomic<bool> g_logged_first_wndproc{false};
 std::atomic<bool> g_logged_first_present{false};
 std::atomic<bool> g_logged_first_panel_render{false};
 std::atomic<bool> g_logged_first_mouse_click{false};
+std::atomic<bool> g_logged_first_text_char{false};
 std::atomic<std::int64_t> g_last_toggle_ms{0};
 
 HWND g_hwnd{nullptr};
@@ -63,10 +65,13 @@ ID3D11RenderTargetView *g_main_rtv{nullptr};
 UINT g_backbuffer_width{0};
 UINT g_backbuffer_height{0};
 bool g_imgui_initialized{false};
+bool g_imgui_focused{false};
 bool g_saved_ignore_km{false};
 
 std::array<bool, 256> g_prev_vk_down{};
 std::array<bool, 3> g_prev_mouse_down{};
+std::array<double, 256> g_key_hold_sec{};
+std::array<double, 256> g_key_repeat_accum{};
 
 std::chrono::steady_clock::time_point g_last_frame{};
 std::chrono::steady_clock::time_point g_imgui_start{};
@@ -78,7 +83,7 @@ struct VkToImGuiKey {
   ImGuiKey key;
 };
 
-constexpr std::array<VkToImGuiKey, 34> kNavKeys = {{
+constexpr VkToImGuiKey kNavKeys[] = {
     {VK_TAB, ImGuiKey_Tab},
     {VK_LEFT, ImGuiKey_LeftArrow},
     {VK_RIGHT, ImGuiKey_RightArrow},
@@ -99,6 +104,7 @@ constexpr std::array<VkToImGuiKey, 34> kNavKeys = {{
     {VK_LSHIFT, ImGuiKey_LeftShift},
     {VK_RSHIFT, ImGuiKey_RightShift},
     {VK_LMENU, ImGuiKey_LeftAlt},
+    {VK_RMENU, ImGuiKey_RightAlt},
     {VK_NUMPAD0, ImGuiKey_Keypad0},
     {VK_NUMPAD1, ImGuiKey_Keypad1},
     {VK_NUMPAD2, ImGuiKey_Keypad2},
@@ -112,8 +118,20 @@ constexpr std::array<VkToImGuiKey, 34> kNavKeys = {{
     {VK_MULTIPLY, ImGuiKey_KeypadMultiply},
     {VK_ADD, ImGuiKey_KeypadAdd},
     {VK_SUBTRACT, ImGuiKey_KeypadSubtract},
+    {VK_DECIMAL, ImGuiKey_KeypadDecimal},
     {VK_DIVIDE, ImGuiKey_KeypadDivide},
-}};
+    {VK_OEM_1, ImGuiKey_Semicolon},
+    {VK_OEM_PLUS, ImGuiKey_Equal},
+    {VK_OEM_COMMA, ImGuiKey_Comma},
+    {VK_OEM_MINUS, ImGuiKey_Minus},
+    {VK_OEM_PERIOD, ImGuiKey_Period},
+    {VK_OEM_2, ImGuiKey_Slash},
+    {VK_OEM_3, ImGuiKey_GraveAccent},
+    {VK_OEM_4, ImGuiKey_LeftBracket},
+    {VK_OEM_5, ImGuiKey_Backslash},
+    {VK_OEM_6, ImGuiKey_RightBracket},
+    {VK_OEM_7, ImGuiKey_Apostrophe},
+};
 
 std::vector<GameKeyBinding> collect_live_skyrim_control_map() {
   std::vector<GameKeyBinding> bindings;
@@ -161,9 +179,16 @@ void apply_charcoal_style() {
   style.WindowRounding = 5.0F;
   style.FrameRounding = 3.0F;
   style.GrabRounding = 3.0F;
+  style.FrameBorderSize = 1.0F;
   style.Colors[ImGuiCol_WindowBg] = ImVec4(0.09F, 0.10F, 0.12F, 0.94F);
   style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.14F, 0.16F, 0.20F, 1.00F);
   style.Colors[ImGuiCol_Text] = ImVec4(0.93F, 0.91F, 0.86F, 1.00F);
+  style.Colors[ImGuiCol_FrameBg] = ImVec4(0.15F, 0.19F, 0.26F, 0.92F);
+  style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.22F, 0.29F, 0.40F, 1.00F);
+  style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.27F, 0.37F, 0.52F, 1.00F);
+  style.Colors[ImGuiCol_Border] = ImVec4(0.32F, 0.40F, 0.52F, 0.55F);
+  style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.30F, 0.55F, 0.85F, 0.65F);
+  style.Colors[ImGuiCol_NavHighlight] = ImVec4(0.95F, 0.78F, 0.30F, 0.90F);
   style.Colors[ImGuiCol_Button] = ImVec4(0.22F, 0.25F, 0.30F, 1.00F);
   style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.31F, 0.36F, 0.44F, 1.00F);
   style.Colors[ImGuiCol_Header] = ImVec4(0.24F, 0.38F, 0.56F, 0.80F);
@@ -321,19 +346,27 @@ bool is_key_down_vk(int vk) noexcept {
 }
 
 void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
-                                    bool panel_open) noexcept {
+                                    bool panel_open, double dt) noexcept {
   if (!g_imgui_initialized || g_hwnd == nullptr) {
     return;
   }
   ImGuiIO &io = ImGui::GetIO();
 
-  if (!panel_open || GetForegroundWindow() != g_hwnd) {
+  const bool focused = (panel_open && GetForegroundWindow() == g_hwnd);
+  if (focused != g_imgui_focused) {
+    g_imgui_focused = focused;
+    io.AddFocusEvent(focused);
+  }
+
+  if (!focused) {
     for (int b = 0; b < 3; ++b) {
       if (g_prev_mouse_down[static_cast<std::size_t>(b)]) {
         g_prev_mouse_down[static_cast<std::size_t>(b)] = false;
         io.AddMouseButtonEvent(b, false);
       }
     }
+    g_key_hold_sec.fill(0.0);
+    g_key_repeat_accum.fill(0.0);
     io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
     return;
   }
@@ -379,8 +412,10 @@ void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
         static_cast<float>(wy) / static_cast<float>(WHEEL_DELTA));
   }
 
+  bool had_wm_chars = false;
   {
     std::lock_guard<std::mutex> char_lock(g_char_mutex);
+    had_wm_chars = !g_pending_chars.empty();
     for (const ImWchar ch : g_pending_chars) {
       io.AddInputCharacterUTF16(static_cast<ImWchar16>(ch));
     }
@@ -390,6 +425,7 @@ void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
   const bool shift = cur_vk_down[VK_SHIFT];
   const bool ctrl = cur_vk_down[VK_CONTROL];
   const bool alt = cur_vk_down[VK_MENU];
+  const bool caps_lock = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
   io.AddKeyEvent(ImGuiMod_Shift, shift);
   io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
   io.AddKeyEvent(ImGuiMod_Alt, alt);
@@ -413,6 +449,66 @@ void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
       io.AddKeyEvent(static_cast<ImGuiKey>(ImGuiKey_A + (letter - 'A')),
                      cur_vk_down[idx]);
     }
+  }
+
+  // Synthesize printable UTF-16 text characters when Skyrim's DirectInput loop
+  // skips TranslateMessage() and never dispatches WM_CHAR.
+  auto process_printable_vk = [&](std::uint32_t vk) noexcept {
+    if (vk >= cur_vk_down.size()) {
+      return;
+    }
+    const bool down = cur_vk_down[vk];
+    const bool was_down = g_prev_vk_down[vk];
+    if (!down) {
+      g_key_hold_sec[vk] = 0.0;
+      g_key_repeat_accum[vk] = 0.0;
+      return;
+    }
+
+    bool should_emit = (!was_down);
+    if (was_down) {
+      g_key_hold_sec[vk] += dt;
+      if (g_key_hold_sec[vk] >= 0.45) {
+        g_key_repeat_accum[vk] += dt;
+        if (g_key_repeat_accum[vk] >= 0.035) {
+          g_key_repeat_accum[vk] = std::fmod(g_key_repeat_accum[vk], 0.035);
+          should_emit = true;
+        }
+      }
+    } else {
+      g_key_hold_sec[vk] = 0.0;
+      g_key_repeat_accum[vk] = 0.0;
+    }
+
+    if (should_emit && !had_wm_chars && !ctrl && !alt) {
+      const std::u16string text = translate_vk_to_text_utf16(vk, shift, caps_lock);
+      for (const char16_t ch : text) {
+        io.AddInputCharacterUTF16(static_cast<ImWchar16>(ch));
+        if (!g_logged_first_text_char.exchange(true)) {
+          SKSE::log::trace(
+              "Injected first Win32 text character into ImGui (char=0x{:04X}, WantTextInput={}).",
+              static_cast<unsigned int>(ch), io.WantTextInput);
+        }
+      }
+    }
+  };
+
+  for (std::uint32_t vk = '0'; vk <= '9'; ++vk) {
+    process_printable_vk(vk);
+  }
+  for (std::uint32_t vk = 'A'; vk <= 'Z'; ++vk) {
+    process_printable_vk(vk);
+  }
+  static constexpr std::array<std::uint8_t, 29> kExtraPrintableVks = {{
+      VK_SPACE,     VK_MULTIPLY,   VK_ADD,        VK_SUBTRACT,   VK_DECIMAL,
+      VK_DIVIDE,    VK_NUMPAD0,    VK_NUMPAD1,    VK_NUMPAD2,    VK_NUMPAD3,
+      VK_NUMPAD4,   VK_NUMPAD5,    VK_NUMPAD6,    VK_NUMPAD7,    VK_NUMPAD8,
+      VK_NUMPAD9,   VK_OEM_1,      VK_OEM_PLUS,   VK_OEM_COMMA,  VK_OEM_MINUS,
+      VK_OEM_PERIOD,VK_OEM_2,      VK_OEM_3,      VK_OEM_4,      VK_OEM_5,
+      VK_OEM_6,     VK_OEM_7,      VK_OEM_8,      VK_OEM_102,
+  }};
+  for (const std::uint8_t vk : kExtraPrintableVks) {
+    process_printable_vk(vk);
   }
 }
 
@@ -477,7 +573,7 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
     }
   }
 
-  if (panel_open && rising_edge(VK_ESCAPE)) {
+  if (panel_open && !want_text_input && rising_edge(VK_ESCAPE)) {
     set_panel_open(false, "PresentPollEsc");
   }
 
@@ -569,7 +665,18 @@ LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
       if (msg == WM_CHAR) {
         std::lock_guard<std::mutex> char_lock(g_char_mutex);
         if (g_pending_chars.size() < 64) {
-          g_pending_chars.push_back(static_cast<ImWchar>(wparam));
+          if (g_hwnd_is_unicode) {
+            if (wparam > 0 && wparam < 0x10000) {
+              g_pending_chars.push_back(static_cast<ImWchar>(wparam));
+            }
+          } else {
+            const char ch = static_cast<char>(wparam & 0xFF);
+            wchar_t wch = 0;
+            if (MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, &ch, 1, &wch, 1) > 0 &&
+                wch > 0) {
+              g_pending_chars.push_back(static_cast<ImWchar>(wch));
+            }
+          }
         }
         return 0;
       }
@@ -698,7 +805,7 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
             static_cast<float>(std::max<UINT>(g_backbuffer_width, 1280U)),
             static_cast<float>(std::max<UINT>(g_backbuffer_height, 720U)));
       }
-      inject_imgui_inputs_from_win32(cur_vk_down, panel_open);
+      inject_imgui_inputs_from_win32(cur_vk_down, panel_open, dt);
       io.MouseDrawCursor = panel_open;
       ImGui::NewFrame();
 

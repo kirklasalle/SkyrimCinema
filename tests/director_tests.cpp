@@ -474,6 +474,26 @@ namespace
                 !reloaded.export_config.include_game_audio &&
                 reloaded.export_config.output_folder == "D:\\Exports\\Whiterun",
                 "INI export settings did not persist.");
+
+        require(translate_vk_to_text_utf16('A', false, false) == u"a",
+                "Lowercase 'a' translation must match.");
+        require(translate_vk_to_text_utf16('A', true, false) == u"A",
+                "Shift uppercase 'A' translation must match.");
+        require(translate_vk_to_text_utf16('A', false, true) == u"A",
+                "CapsLock uppercase 'A' translation must match.");
+        require(translate_vk_to_text_utf16(VK_SPACE, false, false) == u" ",
+                "Spacebar translation must yield ASCII space.");
+        require(translate_vk_to_text_utf16('5', false, false) == u"5",
+                "Digit '5' translation must match.");
+        require(translate_vk_to_text_utf16(VK_OEM_PERIOD, false, false) == u".",
+                "OEM period translation must yield '.'.");
+        require(translate_vk_to_text_utf16(VK_OEM_MINUS, false, false) == u"-" &&
+                    translate_vk_to_text_utf16(VK_OEM_MINUS, true, false) == u"_",
+                "OEM minus/underscore translation must match.");
+        require(translate_vk_to_text_utf16(VK_OEM_5, false, false) == u"\\",
+                "OEM backslash translation must yield '\\'.");
+        require(translate_vk_to_text_utf16(VK_OEM_1, true, false) == u":",
+                "Shift + OEM semicolon translation must yield ':'.");
     }
 
     class MockSccTarget final : public ISccCommandTarget

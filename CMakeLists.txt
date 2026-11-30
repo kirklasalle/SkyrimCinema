@@ -47,7 +47,7 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
     target_include_directories(skyrim_cinema_director PUBLIC "${PROJECT_SOURCE_DIR}/include")
     target_compile_features(skyrim_cinema_director PUBLIC cxx_std_20)
     set_target_properties(skyrim_cinema_director PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(skyrim_cinema_director PRIVATE nlohmann_json::nlohmann_json bcrypt)
+    target_link_libraries(skyrim_cinema_director PRIVATE nlohmann_json::nlohmann_json bcrypt user32)
     if(MSVC)
         target_compile_options(skyrim_cinema_director PRIVATE
             /W4 /WX /permissive- /utf-8 "$<$<CONFIG:Release>:/guard:cf>")

@@ -521,4 +521,37 @@ namespace skyrim_cinema
             << "OutputFolder=" << sanitize_single_line(settings.export_config.output_folder) << "\r\n";
         atomic_write_text(ini_path, out.str());
     }
+
+    std::u16string translate_vk_to_text_utf16(
+        std::uint32_t vk,
+        bool shift,
+        bool caps_lock) noexcept
+    {
+        if (vk == 0U || vk >= 256U || vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_TAB || vk == VK_BACK) {
+            return {};
+        }
+
+        BYTE kbd_state[256]{};
+        if (shift) {
+            kbd_state[VK_SHIFT] = 0x80U;
+            kbd_state[VK_LSHIFT] = 0x80U;
+        }
+        if (caps_lock) {
+            kbd_state[VK_CAPITAL] = 0x01U;
+        }
+
+        const UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        wchar_t buf[8]{};
+        const int rc = ToUnicode(vk, scan, kbd_state, buf, 8, 0x4U);
+        std::u16string out;
+        if (rc > 0) {
+            for (int i = 0; i < rc && i < 8; ++i) {
+                const auto ch = static_cast<unsigned int>(buf[i]);
+                if (ch >= 0x20U && ch != 0x7FU) {
+                    out.push_back(static_cast<char16_t>(ch));
+                }
+            }
+        }
+        return out;
+    }
 }
