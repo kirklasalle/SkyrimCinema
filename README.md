@@ -54,7 +54,7 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
       <a href="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png">
         <img src="docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png" alt="Multi-Take Media Bin and Resizable NLE" width="100%" />
       </a>
-      <p><strong>Multi-Take Media Bin &amp; Timeline</strong> — Multiple <code>MP4 1080p+AAC</code> takes listed with duration and size (<code>148.8 MiB</code> / <code>87.6 MiB</code>) alongside a dynamically scaled <code>V1 VID</code> / <code>A1 AUD</code> timeline.</p>
+      <p><strong>Resizable Windows, Multi-Take Media Bin &amp; Timeline</strong> — Fully resizable studio windows with multiple <code>MP4 1080p+AAC</code> takes listed with duration and size (<code>148.8 MiB</code> / <code>87.6 MiB</code>) alongside a dynamically scaled <code>V1 VID</code> / <code>A1 AUD</code> timeline.</p>
     </td>
   </tr>
   <tr>
