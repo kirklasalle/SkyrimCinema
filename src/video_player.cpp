@@ -214,6 +214,14 @@ namespace skyrim_cinema
         {
             return a.primary_mp4 == b.primary_mp4 &&
                    a.partner_mp4 == b.partner_mp4 &&
+                   std::abs(a.primary_u0 - b.primary_u0) < 0.002F &&
+                   std::abs(a.primary_v0 - b.primary_v0) < 0.002F &&
+                   std::abs(a.primary_u1 - b.primary_u1) < 0.002F &&
+                   std::abs(a.primary_v1 - b.primary_v1) < 0.002F &&
+                   std::abs(a.partner_u0 - b.partner_u0) < 0.002F &&
+                   std::abs(a.partner_v0 - b.partner_v0) < 0.002F &&
+                   std::abs(a.partner_u1 - b.partner_u1) < 0.002F &&
+                   std::abs(a.partner_v1 - b.partner_v1) < 0.002F &&
                    a.transition == b.transition &&
                    a.transition_is_outgoing == b.transition_is_outgoing &&
                    std::abs(a.transition_progress - b.transition_progress) < 0.01F &&
@@ -431,11 +439,27 @@ namespace skyrim_cinema
 
             RgbaFrame partner_frame;
             const RgbaFrame* partner_ptr = nullptr;
+            if (req.primary_u0 > 0.001F || req.primary_v0 > 0.001F ||
+                req.primary_u1 < 0.999F || req.primary_v1 < 0.999F) {
+                crop_and_scale_rgba_frame(
+                    primary_frame,
+                    req.primary_u0, req.primary_v0, req.primary_u1, req.primary_v1,
+                    primary_frame.width, primary_frame.height,
+                    primary_frame);
+            }
             if (!req.partner_mp4.empty() &&
                 (req.transition == TransitionType::cross_dissolve ||
                  req.transition == TransitionType::wipe_left ||
                  req.transition == TransitionType::wipe_right)) {
                 if (partner_slot.decode_at(req.partner_mp4, req.partner_time, 960, 540, partner_frame)) {
+                    if (req.partner_u0 > 0.001F || req.partner_v0 > 0.001F ||
+                        req.partner_u1 < 0.999F || req.partner_v1 < 0.999F) {
+                        crop_and_scale_rgba_frame(
+                            partner_frame,
+                            req.partner_u0, req.partner_v0, req.partner_u1, req.partner_v1,
+                            partner_frame.width, partner_frame.height,
+                            partner_frame);
+                    }
                     partner_ptr = &partner_frame;
                 }
             }

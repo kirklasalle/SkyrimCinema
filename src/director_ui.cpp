@@ -244,6 +244,7 @@ void DirectorUI::shutdown() noexcept {
     }
     audio_capture_.stop();
     audio_playback_.shutdown();
+    replay_session_.shutdown();
     video_exporter_.shutdown();
     video_player_.shutdown();
     std::uint64_t dummy_bytes = 0;
@@ -368,18 +369,36 @@ void DirectorUI::upload_preview_texture(ID3D11Device *device,
         selected_source_take_ < static_cast<int>(takes_.size())) {
       const auto &t = takes_[static_cast<std::size_t>(selected_source_take_)];
       if (t.has_video && !t.mp4_path.empty()) {
-        req.primary_mp4 = t.mp4_path;
+        const std::string cam_id = active_monitor_camera_id();
+        const ExportCameraSource cam_src = resolve_camera_source(t.id, cam_id);
+        req.primary_mp4 = cam_src.mp4_path;
         req.primary_time = source_transport_.playhead();
+        req.primary_u0 = cam_src.u0;
+        req.primary_v0 = cam_src.v0;
+        req.primary_u1 = cam_src.u1;
+        req.primary_v1 = cam_src.v1;
       }
     }
   } else {
     const auto samp = sequence_.sample(sequence_transport_.playhead());
     if (samp.has_value()) {
-      req.primary_mp4 = find_mp4_for_take(samp->take_id);
+      const ExportCameraSource prim_src =
+          resolve_camera_source(samp->take_id, samp->camera_id);
+      req.primary_mp4 = prim_src.mp4_path;
       req.primary_time = samp->source_time;
+      req.primary_u0 = prim_src.u0;
+      req.primary_v0 = prim_src.v0;
+      req.primary_u1 = prim_src.u1;
+      req.primary_v1 = prim_src.v1;
       if (!samp->blend_partner_take_id.empty()) {
-        req.partner_mp4 = find_mp4_for_take(samp->blend_partner_take_id);
+        const ExportCameraSource part_src = resolve_camera_source(
+            samp->blend_partner_take_id, samp->blend_partner_camera_id);
+        req.partner_mp4 = part_src.mp4_path;
         req.partner_time = samp->blend_partner_source_time;
+        req.partner_u0 = part_src.u0;
+        req.partner_v0 = part_src.v0;
+        req.partner_u1 = part_src.u1;
+        req.partner_v1 = part_src.v1;
       }
       req.transition = samp->active_transition;
       req.transition_progress = samp->transition_progress;
@@ -436,6 +455,8 @@ void DirectorUI::scan_takes_directory() {
       rec.id = doc.value("id", fname.substr(0, fname.size() - kSuffix.size()));
       rec.label = doc.value("label", "");
       rec.profile_name = doc.value("profile", "Dialogue coverage");
+      rec.profile_id = doc.value("profile_id", "");
+      rec.primary_camera_id = doc.value("primary_camera_id", "wide");
       rec.mode = doc.value("mode", "timed");
       rec.status = doc.value("status", "COMPLETE");
       rec.created_utc = doc.value("created_utc", "");
@@ -443,6 +464,35 @@ void DirectorUI::scan_takes_directory() {
       rec.byte_size = doc.value(
           "byte_size", static_cast<std::uint64_t>(entry.file_size(ec)));
       rec.manifest_path = entry.path();
+
+      if (doc.contains("angle_mp4s") && doc["angle_mp4s"].is_object()) {
+        for (const auto &[cam_id, rel_name] : doc["angle_mp4s"].items()) {
+          if (rel_name.is_string()) {
+            const auto ang_path = takes_dir / rel_name.get<std::string>();
+            if (std::filesystem::exists(ang_path, ec) && !ec) {
+              rec.angle_mp4s.emplace(cam_id, ang_path);
+            }
+          }
+        }
+      }
+
+      const std::filesystem::path candidate_replay =
+          takes_dir / (rec.id + ".screplay");
+      if (std::filesystem::exists(candidate_replay, ec) && !ec) {
+        rec.replay_path = candidate_replay;
+        ReplayFileHeader rhdr;
+        if (probe_screplay_header(candidate_replay, rhdr) ==
+            ReplayReadStatus::ok) {
+          rec.has_screplay_v2 = true;
+          rec.replay_frame_count = rhdr.frame_count;
+          if (rec.profile_id.empty()) {
+            rec.profile_id = rhdr.profile_id;
+          }
+          if (!rhdr.primary_camera_id.empty()) {
+            rec.primary_camera_id = rhdr.primary_camera_id;
+          }
+        }
+      }
 
       const std::string mp4_name = doc.value("mp4_file", rec.id + ".mp4");
       const std::filesystem::path candidate_mp4 = takes_dir / mp4_name;
@@ -461,6 +511,29 @@ void DirectorUI::scan_takes_directory() {
           if (rec.has_audio) {
             rec.waveform_peaks =
                 extract_mp4_waveform_peaks(candidate_mp4, 96ULL);
+          }
+          if (!rec.primary_camera_id.empty()) {
+            rec.angle_mp4s.try_emplace(rec.primary_camera_id, candidate_mp4);
+          }
+        }
+      }
+
+      // Auto-discover sibling angle files `<take-id>__<cam-id>.mp4`
+      const std::string angle_prefix = rec.id + "__";
+      for (const auto &ang_entry :
+           std::filesystem::directory_iterator(takes_dir, ec)) {
+        if (ec || !ang_entry.is_regular_file(ec)) {
+          continue;
+        }
+        if (to_lower_copy(ang_entry.path().extension().string()) != ".mp4") {
+          continue;
+        }
+        const std::string stem = ang_entry.path().stem().string();
+        if (stem.rfind(angle_prefix, 0) == 0 &&
+            stem.size() > angle_prefix.size()) {
+          const std::string cam_id = stem.substr(angle_prefix.size());
+          if (is_valid_identifier(cam_id)) {
+            rec.angle_mp4s.try_emplace(cam_id, ang_entry.path());
           }
         }
       }
@@ -489,6 +562,9 @@ void DirectorUI::scan_takes_directory() {
       continue;
     }
     const std::string stem = entry.path().stem().string();
+    if (stem.find("__") != std::string::npos) {
+      continue;
+    }
     if (!is_valid_identifier(stem) || has_seen(stem)) {
       continue;
     }
@@ -631,6 +707,8 @@ bool DirectorUI::start_recording(std::string_view label,
   }
 
   recording_paused_ = false;
+  reshoot_angle_active_ = false;
+  reshoot_replay_actors_ = false;
   active_take_id_ = format_take_id(next_take_number_++);
   active_take_label_ =
       label.empty() ? std::string{take_label_buf_} : std::string{label};
@@ -638,6 +716,8 @@ bool DirectorUI::start_recording(std::string_view label,
   active_take_bytes_ = 2048ULL;
   active_take_partial_sec_ = 0.0;
   preflight_conditions_.operation_in_progress = true;
+
+  const std::string primary_cam_id = active_monitor_camera_id();
 
   VideoRecorderConfig rcfg;
   if (capture_res_preset_ == 2) {
@@ -680,6 +760,8 @@ bool DirectorUI::start_recording(std::string_view label,
     }
     return false;
   }
+
+  replay_session_.start(active_take_id_, current_profile.id, primary_cam_id);
 
   bool audio_started = false;
   if (rcfg.enable_audio && video_recorder_.stats().audio_enabled) {
@@ -788,6 +870,11 @@ bool DirectorUI::stop_recording(bool interrupted_full,
       profiles_.empty()
           ? std::string{"Unknown"}
           : profiles_[static_cast<std::size_t>(selected_profile_)].name;
+  const std::string profile_id =
+      profiles_.empty()
+          ? std::string{}
+          : profiles_[static_cast<std::size_t>(selected_profile_)].id;
+  const std::string primary_cam_id = active_monitor_camera_id();
   const std::string mode_str =
       (recording_mode_ == RecordingMode::rolling) ? "rolling" : "timed";
 
@@ -812,6 +899,55 @@ bool DirectorUI::stop_recording(bool interrupted_full,
                  active_take_id_, rec_stop_err);
   }
 
+  // Dedicated Track C multi-camera 3D angle pass branch: attach `<master>__<cam>.mp4`
+  // directly to the master take instead of registering a separate take row.
+  if (reshoot_angle_active_) {
+    replay_session_.shutdown();
+    capture_clock_.acknowledge_finalized();
+    recording_paused_ = false;
+    active_take_bytes_ = 0;
+    active_take_partial_sec_ = 0.0;
+    preflight_conditions_.operation_in_progress = false;
+    live_camera_preview_ = false;
+
+    const std::string master_id = reshoot_master_take_id_;
+    const std::string cam_id = reshoot_target_camera_id_;
+    const std::filesystem::path pass_mp4 = active_take_mp4_;
+    reshoot_angle_active_ = false;
+    reshoot_replay_actors_ = false;
+    reshoot_master_take_id_.clear();
+    reshoot_target_camera_id_.clear();
+    reshoot_target_duration_sec_ = 0.0;
+
+    int master_idx = -1;
+    for (int i = 0; i < static_cast<int>(takes_.size()); ++i) {
+      if (takes_[static_cast<std::size_t>(i)].id == master_id) {
+        master_idx = i;
+        break;
+      }
+    }
+    if (master_idx >= 0 && mp4_bytes > 0 &&
+        std::filesystem::exists(pass_mp4, ec)) {
+      takes_[static_cast<std::size_t>(master_idx)]
+          .angle_mp4s[cam_id] = pass_mp4;
+      (void)persist_take_manifest(master_idx);
+    }
+
+    refresh_storage_status();
+    std::string msg = "Saved 3D camera pass '" + cam_id + "' for " +
+                      master_id + " (" + format_bytes_human(mp4_bytes) + ").";
+    active_take_id_.clear();
+    active_take_label_.clear();
+    active_take_mp4_.clear();
+    status_banner_ = msg;
+    show_hud_toast(msg, 4.0);
+    spdlog::info("{}", msg);
+    if (out_message) {
+      *out_message = std::move(msg);
+    }
+    return true;
+  }
+
   const std::filesystem::path manifest_path =
       takes_dir / (active_take_id_ + ".sctake.json");
   const std::filesystem::path replay_path =
@@ -829,23 +965,16 @@ bool DirectorUI::stop_recording(bool interrupted_full,
   const double final_dur = std::max(elapsed_seconds, mp4_meta.duration_seconds);
 
   std::uint64_t total_written_bytes = 0;
+  std::uint64_t replay_frame_count = 0;
   bool write_ok = true;
 
   try {
-    {
-      std::ofstream replay_out(replay_path, std::ios::binary | std::ios::trunc);
-      if (!replay_out) {
-        write_ok = false;
-      } else {
-        const std::string header = "SCREPLAY1|" + active_take_id_ + "|" +
-                                   profile_name + "|" + mode_str + "\n";
-        replay_out.write(header.data(),
-                         static_cast<std::streamsize>(header.size()));
-        replay_out.flush();
-        if (!replay_out) {
-          write_ok = false;
-        }
-      }
+    std::string replay_err;
+    if (!replay_session_.stop_and_write(replay_path, &replay_frame_count,
+                                         &replay_err)) {
+      spdlog::warn("Replay v2 write failed for {}: {}", active_take_id_,
+                   replay_err);
+      write_ok = false;
     }
 
     if (write_ok) {
@@ -855,10 +984,17 @@ bool DirectorUI::stop_recording(bool interrupted_full,
             std::filesystem::file_size(replay_path, ec));
       }
 
+      nlohmann::json angle_obj = nlohmann::json::object();
+      if (!active_take_mp4_.empty() && !primary_cam_id.empty()) {
+        angle_obj[primary_cam_id] = active_take_mp4_.filename().string();
+      }
+
       nlohmann::json doc = {
           {"id", active_take_id_},
           {"label", active_take_label_},
           {"profile", profile_name},
+          {"profile_id", profile_id},
+          {"primary_camera_id", primary_cam_id},
           {"mode", mode_str},
           {"status", status_str},
           {"created_utc", current_utc_iso8601()},
@@ -868,6 +1004,8 @@ bool DirectorUI::stop_recording(bool interrupted_full,
           {"video_height", mp4_meta.height},
           {"video_fps", mp4_meta.fps},
           {"has_audio", mp4_meta.has_audio},
+          {"replay_frame_count", replay_frame_count},
+          {"angle_mp4s", angle_obj},
           {"byte_size", replay_size + mp4_bytes},
       };
       const std::string serialized = doc.dump(2) + "\n";
@@ -897,6 +1035,8 @@ bool DirectorUI::stop_recording(bool interrupted_full,
     rec.id = active_take_id_;
     rec.label = active_take_label_;
     rec.profile_name = profile_name;
+    rec.profile_id = profile_id;
+    rec.primary_camera_id = primary_cam_id;
     rec.mode = mode_str;
     rec.status = status_str;
     rec.created_utc = current_utc_iso8601();
@@ -904,11 +1044,17 @@ bool DirectorUI::stop_recording(bool interrupted_full,
     rec.byte_size = total_written_bytes;
     rec.manifest_path = manifest_path;
     rec.mp4_path = active_take_mp4_;
+    rec.replay_path = replay_path;
+    rec.has_screplay_v2 = true;
+    rec.replay_frame_count = replay_frame_count;
     rec.video_width = mp4_meta.width;
     rec.video_height = mp4_meta.height;
     rec.video_fps = mp4_meta.fps;
     rec.has_video = mp4_meta.valid;
     rec.has_audio = mp4_meta.has_audio;
+    if (!active_take_mp4_.empty() && !primary_cam_id.empty()) {
+      rec.angle_mp4s[primary_cam_id] = active_take_mp4_;
+    }
     if (rec.has_audio) {
       rec.waveform_peaks = extract_mp4_waveform_peaks(active_take_mp4_, 96ULL);
     }
@@ -918,6 +1064,8 @@ bool DirectorUI::stop_recording(bool interrupted_full,
     capture_clock_.fail_finalization();
     capture_clock_.reset_after_failure();
   }
+
+  live_camera_preview_ = false;
 
   recording_paused_ = false;
   active_take_bytes_ = 0;
@@ -970,21 +1118,11 @@ std::size_t DirectorUI::count_sequence_clips_for_take(
   return count;
 }
 
-bool DirectorUI::rename_take_label(int take_index, std::string_view new_label) {
+bool DirectorUI::persist_take_manifest(int take_index) {
   if (take_index < 0 || take_index >= static_cast<int>(takes_.size())) {
     return false;
   }
-  std::string clean_label;
-  clean_label.reserve(new_label.size());
-  for (const char ch : new_label) {
-    if (static_cast<unsigned char>(ch) >= 0x20U && ch != '\x7F') {
-      clean_label.push_back(ch);
-    }
-  }
-
   TakeRecord &target = takes_[static_cast<std::size_t>(take_index)];
-  target.label = clean_label;
-
   const auto takes_dir = resolved_takes_dir();
   const std::filesystem::path manifest_path =
       target.manifest_path.empty() ? (takes_dir / (target.id + ".sctake.json"))
@@ -1004,47 +1142,207 @@ bool DirectorUI::rename_take_label(int take_index, std::string_view new_label) {
     if (!doc.is_object()) {
       doc = nlohmann::json::object();
     }
-    if (!doc.contains("id")) {
-      doc["id"] = target.id;
-      doc["profile"] = target.profile_name;
-      doc["mode"] = target.mode;
-      doc["status"] = target.status;
-      doc["created_utc"] = target.created_utc.empty() ? current_utc_iso8601()
-                                                      : target.created_utc;
-      doc["duration_seconds"] = target.duration_seconds;
-      doc["byte_size"] = target.byte_size;
-      if (!target.mp4_path.empty()) {
-        doc["mp4_file"] = target.mp4_path.filename().string();
-      }
-      doc["video_width"] = target.video_width;
-      doc["video_height"] = target.video_height;
-      doc["video_fps"] = target.video_fps;
-      doc["has_audio"] = target.has_audio;
+    doc["id"] = target.id;
+    doc["label"] = target.label;
+    doc["profile"] = target.profile_name;
+    doc["profile_id"] = target.profile_id;
+    doc["primary_camera_id"] = target.primary_camera_id;
+    doc["mode"] = target.mode;
+    doc["status"] = target.status;
+    doc["created_utc"] = target.created_utc.empty() ? current_utc_iso8601()
+                                                    : target.created_utc;
+    doc["duration_seconds"] = target.duration_seconds;
+    doc["byte_size"] = target.byte_size;
+    if (!target.mp4_path.empty()) {
+      doc["mp4_file"] = target.mp4_path.filename().string();
     }
-    doc["label"] = clean_label;
+    doc["video_width"] = target.video_width;
+    doc["video_height"] = target.video_height;
+    doc["video_fps"] = target.video_fps;
+    doc["has_audio"] = target.has_audio;
+    doc["replay_frame_count"] = target.replay_frame_count;
+    nlohmann::json angle_obj = nlohmann::json::object();
+    for (const auto &[cid, apath] : target.angle_mp4s) {
+      if (!cid.empty() && !apath.empty()) {
+        angle_obj[cid] = apath.filename().string();
+      }
+    }
+    doc["angle_mp4s"] = angle_obj;
 
     std::filesystem::create_directories(manifest_path.parent_path(), ec);
     std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
     if (!out) {
-      status_banner_ = "Renamed in memory, but could not write manifest for '" +
-                       target.id + "'.";
       return false;
     }
     const std::string serialized = doc.dump(2) + "\n";
     out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
     out.flush();
+    if (!out) {
+      return false;
+    }
     target.manifest_path = manifest_path;
-    spdlog::info("Renamed take '{}' label to '{}'.", target.id, clean_label);
-    status_banner_ = clean_label.empty()
-                         ? ("Cleared label for '" + target.id + "'.")
-                         : ("Renamed '" + target.id + "' to '" + clean_label +
-                            "'.");
     return true;
-  } catch (const std::exception &error) {
-    status_banner_ = std::string{"Failed renaming take: "} + error.what();
-    spdlog::warn("{}", status_banner_);
+  } catch (const std::exception &) {
     return false;
   }
+}
+
+void DirectorUI::load_replay_for_take(int take_index) {
+  if (take_index < 0 || take_index >= static_cast<int>(takes_.size())) {
+    loaded_replay_take_id_.clear();
+    loaded_replay_buffer_.reset();
+    return;
+  }
+  const auto &t = takes_[static_cast<std::size_t>(take_index)];
+  if (loaded_replay_take_id_ == t.id) {
+    return;
+  }
+  loaded_replay_take_id_ = t.id;
+  loaded_replay_buffer_.reset();
+  loaded_replay_header_ = ReplayFileHeader{};
+  if (!t.replay_path.empty() && t.has_screplay_v2) {
+    (void)read_screplay_v2(t.replay_path, loaded_replay_header_,
+                           loaded_replay_buffer_, nullptr);
+  }
+}
+
+void DirectorUI::link_take_to_camera_angle(
+    int master_take_index, std::string_view camera_id,
+    const std::filesystem::path &mp4_path) {
+  if (master_take_index < 0 ||
+      master_take_index >= static_cast<int>(takes_.size()) ||
+      camera_id.empty() || mp4_path.empty()) {
+    return;
+  }
+  auto &master = takes_[static_cast<std::size_t>(master_take_index)];
+  master.angle_mp4s[std::string{camera_id}] = mp4_path;
+  (void)persist_take_manifest(master_take_index);
+  status_banner_ = "Linked camera '" + std::string{camera_id} + "' to '" +
+                   mp4_path.filename().string() + "'.";
+}
+
+bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
+                                            std::string_view camera_id,
+                                            bool replay_actors) {
+  refresh_storage_status();
+  if (capture_clock_.state() == CaptureState::recording) {
+    status_banner_ = "Finish or stop the current recording first.";
+    return false;
+  }
+  if (storage_status_.health == StorageHealth::full || profiles_.empty()) {
+    status_banner_ = "Cannot start 3D camera pass: storage full or no profile.";
+    return false;
+  }
+  int master_idx = -1;
+  for (int i = 0; i < static_cast<int>(takes_.size()); ++i) {
+    if (takes_[static_cast<std::size_t>(i)].id == master_take_id) {
+      master_idx = i;
+      break;
+    }
+  }
+  if (master_idx < 0) {
+    status_banner_ = "Select a recorded take in Media Bin to shoot a 3D angle pass.";
+    return false;
+  }
+  load_replay_for_take(master_idx);
+
+  const auto &current_profile =
+      profiles_[static_cast<std::size_t>(selected_profile_)];
+  for (int r = 0; r < static_cast<int>(current_profile.rigs.size()); ++r) {
+    if (current_profile.rigs[static_cast<std::size_t>(r)].id == camera_id) {
+      selected_rig_ = r;
+      break;
+    }
+  }
+
+  const auto takes_dir = resolved_takes_dir();
+  std::error_code ec;
+  std::filesystem::create_directories(takes_dir, ec);
+  preflight_conditions_.storage_writable = !ec;
+  preflight_conditions_.operation_in_progress = false;
+  const auto report = run_preflight(current_profile, preflight_conditions_);
+  if (!report.ready()) {
+    status_banner_ = "[BLOCKED] Preflight failed for 3D camera pass.";
+    return false;
+  }
+
+  try {
+    capture_clock_.start(report, RecordingMode::timed);
+  } catch (const std::exception &error) {
+    status_banner_ = std::string{"Cannot start 3D angle pass: "} + error.what();
+    return false;
+  }
+
+  recording_paused_ = false;
+  reshoot_angle_active_ = true;
+  reshoot_replay_actors_ = replay_actors;
+  reshoot_master_take_id_ = std::string{master_take_id};
+  reshoot_target_camera_id_ = std::string{camera_id};
+  reshoot_target_duration_sec_ =
+      takes_[static_cast<std::size_t>(master_idx)].has_screplay_v2
+          ? takes_[static_cast<std::size_t>(master_idx)].duration_seconds
+          : 0.0;
+
+  active_take_id_ =
+      std::string{master_take_id} + "__" + std::string{camera_id};
+  active_take_label_ = "Angle " + std::string{camera_id};
+  active_take_mp4_ = takes_dir / (active_take_id_ + ".mp4");
+  active_take_bytes_ = 2048ULL;
+  active_take_partial_sec_ = 0.0;
+  preflight_conditions_.operation_in_progress = true;
+
+  VideoRecorderConfig rcfg;
+  rcfg.target_width = std::min<int>(static_cast<int>(last_backbuffer_w_), 1920);
+  rcfg.target_height = std::min<int>(static_cast<int>(last_backbuffer_h_), 1080);
+  rcfg.fps = (settings_.export_config.fps == 60) ? 60 : 30;
+  rcfg.bitrate_bps = 16'000'000U;
+  rcfg.enable_audio = false; // Audio mixes continuously from master take
+
+  std::string rec_err;
+  if (!video_recorder_.start(active_take_mp4_, rcfg, &rec_err)) {
+    capture_clock_.stop();
+    capture_clock_.acknowledge_finalized();
+    preflight_conditions_.operation_in_progress = false;
+    reshoot_angle_active_ = false;
+    active_take_id_.clear();
+    active_take_mp4_.clear();
+    status_banner_ = "3D angle recorder failed: " + rec_err;
+    return false;
+  }
+
+  live_camera_preview_ = true;
+  status_banner_ = "Shooting 3D camera pass '" + reshoot_target_camera_id_ +
+                   "' for " + reshoot_master_take_id_ + " (" +
+                   format_hotkey(settings_.rec_stop_hotkey) + " to stop).";
+  show_hud_toast(status_banner_, 3.5);
+  return true;
+}
+
+bool DirectorUI::rename_take_label(int take_index, std::string_view new_label) {
+  if (take_index < 0 || take_index >= static_cast<int>(takes_.size())) {
+    return false;
+  }
+  std::string clean_label;
+  clean_label.reserve(new_label.size());
+  for (const char ch : new_label) {
+    if (static_cast<unsigned char>(ch) >= 0x20U && ch != '\x7F') {
+      clean_label.push_back(ch);
+    }
+  }
+
+  TakeRecord &target = takes_[static_cast<std::size_t>(take_index)];
+  target.label = clean_label;
+  if (!persist_take_manifest(take_index)) {
+    status_banner_ = "Renamed in memory, but could not write manifest for '" +
+                     target.id + "'.";
+    return false;
+  }
+  spdlog::info("Renamed take '{}' label to '{}'.", target.id, clean_label);
+  status_banner_ = clean_label.empty()
+                       ? ("Cleared label for '" + target.id + "'.")
+                       : ("Renamed '" + target.id + "' to '" + clean_label +
+                          "'.");
+  return true;
 }
 
 void DirectorUI::open_takes_folder() {
@@ -1076,6 +1374,13 @@ void DirectorUI::delete_take_files(int take_index) {
     video_player_.invalidate_file(target.mp4_path);
     audio_playback_.invalidate_file(target.mp4_path);
   }
+  for (const auto &[cam_id, ang_path] : target.angle_mp4s) {
+    (void)cam_id;
+    if (!ang_path.empty() && ang_path != target.mp4_path) {
+      video_player_.invalidate_file(ang_path);
+      audio_playback_.invalidate_file(ang_path);
+    }
+  }
 
   std::vector<std::string> remove_errors;
   auto try_remove_file = [&](const std::filesystem::path &path) {
@@ -1092,6 +1397,12 @@ void DirectorUI::delete_take_files(int take_index) {
     }
   };
 
+  for (const auto &[cam_id, ang_path] : target.angle_mp4s) {
+    (void)cam_id;
+    if (!ang_path.empty() && ang_path != target.mp4_path) {
+      try_remove_file(ang_path);
+    }
+  }
   try_remove_file(target.mp4_path);
   try_remove_file(target.manifest_path);
   if (!target.manifest_path.empty()) {
@@ -1172,7 +1483,11 @@ void DirectorUI::tick_recording(double delta_seconds) {
                       static_cast<double>(kEstimatedActiveBytesPerSec));
     active_take_bytes_ = std::max(rstats.bytes_on_disk, min_est);
 
-    if (capture_clock_.state() == CaptureState::pending_finalization) {
+    if (capture_clock_.state() == CaptureState::pending_finalization ||
+        (reshoot_angle_active_ && reshoot_replay_actors_ &&
+         reshoot_target_duration_sec_ > 0.2 &&
+         (static_cast<double>(capture_clock_.elapsed().count()) / 1'000'000.0) >=
+             reshoot_target_duration_sec_)) {
       (void)stop_recording(false);
       return;
     }
@@ -1188,6 +1503,51 @@ void DirectorUI::tick_recording(double delta_seconds) {
       (void)stop_recording(true);
     }
   }
+}
+
+void DirectorUI::tick_scene_bridge(SkyrimSceneBridge &bridge) {
+  const bool capturing =
+      (capture_clock_.state() == CaptureState::recording) &&
+      !recording_paused_ && !reshoot_angle_active_;
+
+  const CameraRig *live_rig_ptr = nullptr;
+  const bool want_live_cam =
+      live_camera_preview_ ||
+      (capture_clock_.state() == CaptureState::recording &&
+       reshoot_angle_active_);
+  if (want_live_cam) {
+    live_rig_ptr = find_rig_by_id(active_monitor_camera_id());
+  }
+
+  const SceneFrame *replay_frame_ptr = nullptr;
+  SceneFrame sampled_frame{};
+  bool apply_replay_actors = false;
+  Vector3 scene_origin{};
+
+  if (reshoot_angle_active_ && reshoot_replay_actors_ &&
+      loaded_replay_buffer_.frame_count() > 0) {
+    const auto samp = loaded_replay_buffer_.sample(capture_clock_.elapsed());
+    if (samp.frame.has_value()) {
+      sampled_frame = *samp.frame;
+      replay_frame_ptr = &sampled_frame;
+      apply_replay_actors = true;
+      scene_origin = loaded_replay_header_.scene_origin;
+    }
+  } else if (capturing && replay_session_.is_active()) {
+    if (const auto lf = replay_session_.latest_frame(); lf.has_value() &&
+        lf->actor_count > 0) {
+      scene_origin = lf->actors[0].position;
+    }
+  }
+
+  const double elapsed_sec =
+      static_cast<double>(capture_clock_.elapsed().count()) / 1'000'000.0;
+  bridge.schedule_game_thread_tick(
+      capturing, capture_clock_.elapsed(),
+      capturing ? &replay_session_ : nullptr, live_rig_ptr,
+      !want_live_cam, replay_frame_ptr, apply_replay_actors, scene_origin,
+      elapsed_sec);
+  live_telemetry_ = bridge.latest_snapshot();
 }
 
 void DirectorUI::render_hud_strip() {
@@ -1542,6 +1902,235 @@ void DirectorUI::append_marked_cut() {
   }
 }
 
+std::string DirectorUI::active_monitor_camera_id() const {
+  if (profiles_.empty()) {
+    return "wide";
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.empty()) {
+    return "wide";
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+  return rigs[static_cast<std::size_t>(r_idx)].id;
+}
+
+const CameraRig *DirectorUI::find_rig_by_id(std::string_view camera_id) const {
+  if (profiles_.empty() || camera_id.empty()) {
+    return nullptr;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  for (const auto &rig : profiles_[static_cast<std::size_t>(p_idx)].rigs) {
+    if (rig.id == camera_id) {
+      return &rig;
+    }
+  }
+  for (const auto &prof : profiles_) {
+    for (const auto &rig : prof.rigs) {
+      if (rig.id == camera_id) {
+        return &rig;
+      }
+    }
+  }
+  return nullptr;
+}
+
+ExportCameraSource
+DirectorUI::resolve_camera_source(std::string_view take_id,
+                                  std::string_view camera_id,
+                                  bool *out_is_real_angle) const {
+  ExportCameraSource result;
+  if (out_is_real_angle) {
+    *out_is_real_angle = false;
+  }
+  const TakeRecord *take_rec = nullptr;
+  for (const auto &t : takes_) {
+    if (t.id == take_id) {
+      take_rec = &t;
+      break;
+    }
+  }
+  if (take_rec == nullptr) {
+    return result;
+  }
+
+  result.mp4_path = take_rec->mp4_path;
+  const std::string cam{camera_id.empty() ? take_rec->primary_camera_id
+                                          : camera_id};
+
+  if (!cam.empty()) {
+    const auto it = take_rec->angle_mp4s.find(cam);
+    if (it != take_rec->angle_mp4s.end() && !it->second.empty()) {
+      std::error_code ec;
+      if (std::filesystem::exists(it->second, ec) && !ec) {
+        result.mp4_path = it->second;
+        if (out_is_real_angle) {
+          *out_is_real_angle = true;
+        }
+        return result;
+      }
+    }
+  }
+
+  if (cam == take_rec->primary_camera_id && !take_rec->mp4_path.empty()) {
+    if (out_is_real_angle) {
+      *out_is_real_angle = true;
+    }
+    return result;
+  }
+
+  // Fallback to deterministic virtual camera crop framing from setup rig specs.
+  const CameraRig *active_rig = find_rig_by_id(cam);
+  const CameraRig *primary_rig =
+      find_rig_by_id(take_rec->primary_camera_id.empty()
+                         ? std::string_view{"wide"}
+                         : std::string_view{take_rec->primary_camera_id});
+  if (active_rig != nullptr && primary_rig != nullptr &&
+      active_rig->id != primary_rig->id) {
+    const NormalizedCropRect crop =
+        compute_virtual_camera_crop(*active_rig, *primary_rig);
+    result.u0 = crop.u0;
+    result.v0 = crop.v0;
+    result.u1 = crop.u1;
+    result.v1 = crop.v1;
+  }
+  return result;
+}
+
+void DirectorUI::select_monitor_camera(int rig_index) {
+  if (profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rig_index < 0 || rig_index >= static_cast<int>(rigs.size())) {
+    return;
+  }
+  selected_rig_ = rig_index;
+  const std::string &cam_id = rigs[static_cast<std::size_t>(rig_index)].id;
+
+  if (!preview_sequence_mode_) {
+    status_banner_ = "Source Monitor switched to camera '" + cam_id + "'.";
+    return;
+  }
+
+  // Program mode: live-cut split at playhead OR update selected clip camera
+  const Timestamp ph = sequence_transport_.playhead();
+  const auto samp = sequence_.sample(ph);
+  if (live_cut_on_cam_switch_ && samp.has_value() &&
+      samp->camera_id != cam_id) {
+    constexpr Timestamp::rep kMinSplitMarginUs = 120'000LL;
+    if (samp->clip_local_time.count() > kMinSplitMarginUs &&
+        (samp->clip_duration - samp->clip_local_time).count() >
+            kMinSplitMarginUs) {
+      try {
+        push_undo_state();
+        const std::string right_id =
+            "cut-" + std::to_string(next_clip_number_++);
+        sequence_.split(samp->clip_id, ph, right_id);
+        const std::size_t right_idx = samp->clip_index + 1U;
+        if (right_idx < sequence_.clips().size()) {
+          const EditClip &rc = sequence_.clips()[right_idx];
+          sequence_.update_clip_properties(
+              rc.id, rc.speed, rc.opacity, rc.volume, rc.muted,
+              rc.transition_in, rc.transition_out, cam_id);
+          selected_clip_ = static_cast<int>(right_idx);
+        }
+        sync_sequence_transport();
+        status_banner_ = "Live Cut at " + format_timecode(ph) +
+                         " -> Camera '" + cam_id + "'.";
+        return;
+      } catch (const std::exception &) {
+        if (!undo_stack_.empty()) {
+          undo_stack_.pop_back();
+        }
+      }
+    }
+  }
+
+  if (selected_clip_ >= 0 &&
+      selected_clip_ < static_cast<int>(sequence_.clips().size())) {
+    const EditClip clip =
+        sequence_.clips()[static_cast<std::size_t>(selected_clip_)];
+    if (clip.camera_id != cam_id) {
+      push_undo_state();
+      sequence_.update_clip_properties(
+          clip.id, clip.speed, clip.opacity, clip.volume, clip.muted,
+          clip.transition_in, clip.transition_out, cam_id);
+      sync_sequence_transport();
+      status_banner_ = "Assigned camera '" + cam_id + "' to '" + clip.id + "'.";
+    }
+  }
+}
+
+void DirectorUI::append_cut_and_continue() {
+  const Timestamp in = source_transport_.mark_in_time();
+  const Timestamp ph = source_transport_.playhead();
+  const Timestamp mark_out = source_transport_.mark_out_time();
+  const Timestamp dur = source_transport_.duration();
+  constexpr Timestamp::rep kMinCutUs = 100'000LL;
+
+  Timestamp out = mark_out;
+  if (ph.count() > in.count() + kMinCutUs) {
+    out = ph;
+  }
+  out = std::clamp(out, Timestamp::zero(), dur);
+  if (out.count() <= in.count() + kMinCutUs) {
+    // Fallback: advance 3s forward from playhead/in if at exact in point
+    out = std::min(dur, Timestamp{in.count() + 3'000'000LL});
+  }
+  if (out <= in) {
+    status_banner_ = "Move playhead forward from Mark In before cutting.";
+    return;
+  }
+
+  const std::string camera_id = active_monitor_camera_id();
+  std::string take_id = "demo-take-01";
+  std::string label = "Synthetic Scene";
+  if (selected_source_take_ >= 0 &&
+      selected_source_take_ < static_cast<int>(takes_.size())) {
+    const auto &t = takes_[static_cast<std::size_t>(selected_source_take_)];
+    take_id = t.id;
+    label = t.label.empty() ? t.id : t.label;
+  }
+
+  try {
+    push_undo_state();
+    EditClip clip;
+    clip.id = "cut-" + std::to_string(next_clip_number_++);
+    clip.take_id = std::move(take_id);
+    clip.label = std::move(label);
+    clip.take_duration = dur;
+    clip.source_in = in;
+    clip.source_out = out;
+    clip.camera_id = camera_id;
+    sequence_.append(std::move(clip));
+    selected_clip_ = static_cast<int>(sequence_.clips().size()) - 1;
+    sync_sequence_transport();
+
+    // Advance Source In to `out` so filmmaker can immediately switch cameras & continue cutting!
+    source_transport_.seek(out);
+    source_transport_.mark_in();
+    source_transport_.seek(dur);
+    source_transport_.mark_out();
+    source_transport_.seek(out);
+
+    status_banner_ = "Cut [" + format_timecode(in) + " -> " +
+                     format_timecode(out) + "] on '" + camera_id +
+                     "' | Next In @ " + format_timecode(out) +
+                     " (pick next camera to continue)";
+  } catch (const std::exception &error) {
+    if (!undo_stack_.empty()) {
+      undo_stack_.pop_back();
+    }
+    status_banner_ = std::string{"Cannot add cut: "} + error.what();
+  }
+}
+
 void DirectorUI::split_selected_at_playhead() {
   if (sequence_.clips().empty()) {
     status_banner_ = "Timeline has no clips to split.";
@@ -1709,7 +2298,7 @@ void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
                      format_timecode(source_transport_.mark_out_time()) + ".";
     break;
   case 'A':
-    append_marked_cut();
+    append_cut_and_continue();
     break;
   case 'C':
     preview_sequence_mode_ = true;
@@ -1719,14 +2308,7 @@ void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
   case '2':
   case '3':
   case '4': {
-    if (!profiles_.empty()) {
-      const int rig_count = static_cast<int>(
-          profiles_[static_cast<std::size_t>(selected_profile_)].rigs.size());
-      const int wanted = static_cast<int>(vk - '1');
-      if (wanted < rig_count) {
-        selected_rig_ = wanted;
-      }
-    }
+    select_monitor_camera(static_cast<int>(vk - '1'));
     break;
   }
   case VK_DELETE:
@@ -1990,6 +2572,11 @@ void DirectorUI::render_record_tab() {
         (mode == 0) ? RecordingMode::timed : RecordingMode::rolling;
     ImGui::Checkbox("Acknowledge capture scope",
                     &preflight_conditions_.limitations_acknowledged);
+    ImGui::SameLine();
+    ImGui::Checkbox("Live 3D Cam Preview", &live_camera_preview_);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Position Skyrim's FreeCamera on the selected Camera Rig to frame shots in 3D");
+    }
 
     ImGui::Text("Camera Rigs (%zu):", current.rigs.size());
     if (ImGui::BeginTable("RigsTable", 5,
@@ -2035,6 +2622,16 @@ void DirectorUI::render_record_tab() {
     ImGui::Separator();
     ImGui::Text("Preflight: %s  |  %s", report.ready() ? "READY" : "BLOCKED",
                 report.recording_scope.c_str());
+    if (live_telemetry_.valid) {
+      ImGui::TextColored(
+          ImVec4(0.45F, 0.90F, 0.60F, 1.0F),
+          "Live Telemetry: %zu actor(s) tracked (Cell 0x%llX) | .screplay v2 Ready",
+          live_telemetry_.actor_count,
+          static_cast<unsigned long long>(live_telemetry_.location_id));
+    } else {
+      ImGui::TextDisabled(
+          "Live Telemetry: Waiting for active Skyrim scene (.screplay v2)");
+    }
     for (const auto &err : report.errors) {
       ImGui::TextColored(ImVec4(0.95F, 0.35F, 0.35F, 1.0F), "[BLOCKED] %s",
                          err.c_str());
@@ -2386,30 +2983,32 @@ void DirectorUI::render_video_monitor_canvas(float max_w, float max_h) {
 
   if (!preview_sequence_mode_) {
     std::string title = "demo-take-01 (Synthetic)";
+    std::string take_id_for_resolve;
     bool has_mp4 = false;
     if (selected_source_take_ >= 0 &&
         selected_source_take_ < static_cast<int>(takes_.size())) {
       const auto &t = takes_[static_cast<std::size_t>(selected_source_take_)];
       title = t.id + (t.label.empty() ? "" : " - " + t.label);
+      take_id_for_resolve = t.id;
       has_mp4 = t.has_video;
     }
-    std::string cam = "wide";
-    if (!profiles_.empty()) {
-      const auto &rigs =
-          profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
-      if (selected_rig_ >= 0 && selected_rig_ < static_cast<int>(rigs.size())) {
-        cam = rigs[static_cast<std::size_t>(selected_rig_)].id;
-      }
+    const std::string cam = active_monitor_camera_id();
+    bool is_real_angle = false;
+    if (!take_id_for_resolve.empty()) {
+      (void)resolve_camera_source(take_id_for_resolve, cam, &is_real_angle);
     }
     if (has_mp4 && video_player_.has_valid_frame()) {
       dl->AddImage(
           reinterpret_cast<ImTextureID>(video_player_.srv_texture_id()), p0,
           p1);
       dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 24.0F),
-                        IM_COL32(10, 12, 16, 150));
+                        IM_COL32(10, 12, 16, 165));
       dl->AddText(
-          ImVec2(p0.x + 10.0F, p0.y + 5.0F), IM_COL32(235, 245, 255, 240),
-          ("SRC " + title + " [" + video_player_.status_text() + "]").c_str());
+          ImVec2(p0.x + 10.0F, p0.y + 5.0F), IM_COL32(235, 245, 255, 245),
+          ("SRC " + title + "  |  CAM: " + cam +
+           (is_real_angle ? " [3D MP4]" : " [V-CAM]") + "  [" +
+           video_player_.status_text() + "]")
+              .c_str());
       dl->AddText(ImVec2(p1.x - 95.0F, p1.y - 24.0F),
                   IM_COL32(255, 220, 110, 240),
                   format_timecode(source_transport_.playhead()).c_str());
@@ -2434,16 +3033,21 @@ void DirectorUI::render_video_monitor_canvas(float max_w, float max_h) {
                ? (std::string{"  |  FX: "} +
                   transition_type_label(samp->active_transition))
                : std::string{});
-      const bool has_mp4 = !find_mp4_for_take(samp->take_id).empty();
+      bool is_real_angle = false;
+      const ExportCameraSource pgm_src = resolve_camera_source(
+          samp->take_id, samp->camera_id, &is_real_angle);
+      const bool has_mp4 = !pgm_src.mp4_path.empty();
       if (has_mp4 && video_player_.has_valid_frame()) {
         dl->AddImage(
             reinterpret_cast<ImTextureID>(video_player_.srv_texture_id()), p0,
             p1);
         dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 24.0F),
-                          IM_COL32(10, 12, 16, 150));
+                          IM_COL32(10, 12, 16, 165));
         dl->AddText(
-            ImVec2(p0.x + 10.0F, p0.y + 5.0F), IM_COL32(235, 245, 255, 240),
-            (samp->take_id + "  [" + samp->camera_id + "]  " + sub).c_str());
+            ImVec2(p0.x + 10.0F, p0.y + 5.0F), IM_COL32(235, 245, 255, 245),
+            (samp->take_id + "  [CAM: " + samp->camera_id +
+             (is_real_angle ? " 3D" : " V-CAM") + "]  " + sub)
+                .c_str());
         dl->AddText(ImVec2(p1.x - 95.0F, p1.y - 24.0F),
                     IM_COL32(255, 220, 110, 240), format_timecode(ph).c_str());
       } else {
@@ -2586,6 +3190,138 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
     monitor_volume_ = std::clamp(mon_vol_pct / 100.0F, 0.0F, 1.5F);
   }
 
+  // Filmmaker Multi-Camera View Switcher Bar
+  {
+    std::string highlighted_cam = active_monitor_camera_id();
+    std::string cur_take_id;
+    bool cur_has_replay_v2 = false;
+    int cur_take_idx = selected_source_take_;
+    if (preview_sequence_mode_) {
+      if (const auto seq_samp =
+              sequence_.sample(sequence_transport_.playhead());
+          seq_samp.has_value()) {
+        highlighted_cam = seq_samp->camera_id;
+        cur_take_id = seq_samp->take_id;
+        cur_take_idx = -1;
+        for (int ti = 0; ti < static_cast<int>(takes_.size()); ++ti) {
+          if (takes_[static_cast<std::size_t>(ti)].id == cur_take_id) {
+            cur_take_idx = ti;
+            cur_has_replay_v2 =
+                takes_[static_cast<std::size_t>(ti)].has_screplay_v2;
+            break;
+          }
+        }
+      }
+    } else if (selected_source_take_ >= 0 &&
+               selected_source_take_ < static_cast<int>(takes_.size())) {
+      const auto &src_take =
+          takes_[static_cast<std::size_t>(selected_source_take_)];
+      cur_take_id = src_take.id;
+      cur_has_replay_v2 = src_take.has_screplay_v2;
+    }
+
+    ImGui::TextDisabled("Cameras:");
+    if (!profiles_.empty()) {
+      const int p_idx = std::clamp(
+          selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+      const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+      for (int r = 0; r < static_cast<int>(rigs.size()); ++r) {
+        const auto &rig = rigs[static_cast<std::size_t>(r)];
+        bool is_real_angle = false;
+        if (!cur_take_id.empty()) {
+          (void)resolve_camera_source(cur_take_id, rig.id, &is_real_angle);
+        }
+        const bool is_active_cam = (rig.id == highlighted_cam);
+        ImVec4 btn_col = is_active_cam
+                             ? ImVec4(0.78F, 0.56F, 0.16F, 1.0F)
+                             : (is_real_angle
+                                    ? ImVec4(0.18F, 0.42F, 0.34F, 1.0F)
+                                    : ImVec4(0.22F, 0.26F, 0.34F, 1.0F));
+        ImVec4 btn_hov = is_active_cam
+                             ? ImVec4(0.90F, 0.68F, 0.24F, 1.0F)
+                             : ImVec4(btn_col.x + 0.12F, btn_col.y + 0.12F,
+                                      btn_col.z + 0.12F, 1.0F);
+        ImGui::SameLine();
+        ImGui::PushID(r);
+        ImGui::PushStyleColor(ImGuiCol_Button, btn_col);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, btn_hov);
+        const std::string btn_lbl = "[" + std::to_string(r + 1) + "] " +
+                                    rig.id + (is_real_angle ? " *" : "");
+        if (ImGui::SmallButton(btn_lbl.c_str())) {
+          select_monitor_camera(r);
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip(
+              "%s | FOV %.0f deg | Anchor: %s\n%s", rig.role.c_str(),
+              static_cast<double>(rig.fov_degrees), rig.anchor.c_str(),
+              is_real_angle
+                  ? "Real 3D MP4 recorded for this angle"
+                  : "Virtual FOV crop preview (click Shoot 3D or Link to attach real angle MP4)");
+        }
+        ImGui::PopID();
+      }
+    }
+
+    if (preview_sequence_mode_) {
+      ImGui::SameLine();
+      ImGui::Checkbox("Live Cut", &live_cut_on_cam_switch_);
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "When enabled, clicking a camera splits the timeline at the playhead and cuts directly to that camera");
+      }
+    }
+
+    ImGui::SameLine();
+    ImGui::Checkbox("Live Cam", &live_camera_preview_);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Move Skyrim's 3D camera live to the selected rig");
+    }
+
+    ImGui::SameLine();
+    const bool can_shoot_3d =
+        !cur_take_id.empty() &&
+        (capture_clock_.state() != CaptureState::recording);
+    ImGui::BeginDisabled(!can_shoot_3d);
+    if (ImGui::SmallButton("Shoot 3D")) {
+      (void)start_angle_pass_recording(cur_take_id, active_monitor_camera_id(),
+                                       cur_has_replay_v2);
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Record a real 3D Skyrim camera pass for the active camera on '%s'%s",
+          cur_take_id.empty() ? "take" : cur_take_id.c_str(),
+          cur_has_replay_v2 ? " (with .screplay v2 actor replay)" : "");
+    }
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(cur_take_idx < 0);
+    if (ImGui::SmallButton("Link...")) {
+      ImGui::OpenPopup("LinkCamAnglePopup");
+    }
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("LinkCamAnglePopup")) {
+      const std::string target_cam = active_monitor_camera_id();
+      ImGui::Text("Link MP4 to '%s' (%s):", target_cam.c_str(),
+                  cur_take_id.c_str());
+      ImGui::Separator();
+      for (int ti = 0; ti < static_cast<int>(takes_.size()); ++ti) {
+        const auto &cand = takes_[static_cast<std::size_t>(ti)];
+        if (!cand.has_video || cand.mp4_path.empty()) {
+          continue;
+        }
+        const std::string item_lbl =
+            cand.id + (cand.label.empty() ? "" : (" - " + cand.label));
+        if (ImGui::Selectable(item_lbl.c_str())) {
+          link_take_to_camera_angle(cur_take_idx, target_cam, cand.mp4_path);
+          ImGui::CloseCurrentPopup();
+        }
+      }
+      ImGui::EndPopup();
+    }
+  }
+
   const float transport_reserve = 82.0F;
   const float canvas_h =
       std::max(100.0F, ImGui::GetContentRegionAvail().y - transport_reserve);
@@ -2650,8 +3386,16 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
       source_transport_.mark_out();
     }
     ImGui::SameLine();
-    if (ImGui::Button("A: Cut")) {
-      append_marked_cut();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68F, 0.48F, 0.14F, 1.0F));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                          ImVec4(0.84F, 0.62F, 0.22F, 1.0F));
+    if (ImGui::Button("A: Cut & Continue")) {
+      append_cut_and_continue();
+    }
+    ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip(
+          "Append [In .. Playhead] on the selected Camera to Timeline V1 and advance In to Playhead so you can switch cameras and keep cutting");
     }
   }
   ImGui::SameLine();
@@ -2730,23 +3474,43 @@ void DirectorUI::render_clip_inspector() {
 
   bool trim_changed = false;
   bool props_changed = false;
+  std::string selected_cam = clip.camera_id;
 
-  ImGui::SetNextItemWidth(170.0F);
+  ImGui::SetNextItemWidth(160.0F);
   if (ImGui::DragFloat2("In/Out", trim_range, 0.1F, 0.0F, max_s, "%.2fs")) {
     trim_changed = true;
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(85.0F);
+  ImGui::SetNextItemWidth(110.0F);
+  if (ImGui::BeginCombo("Cam", selected_cam.c_str())) {
+    if (!profiles_.empty()) {
+      const int p_idx = std::clamp(
+          selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+      for (const auto &rig : profiles_[static_cast<std::size_t>(p_idx)].rigs) {
+        const bool is_cur = (rig.id == selected_cam);
+        if (ImGui::Selectable(rig.id.c_str(), is_cur)) {
+          selected_cam = rig.id;
+          props_changed = true;
+        }
+        if (is_cur) {
+          ImGui::SetItemDefaultFocus();
+        }
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(80.0F);
   if (ImGui::SliderFloat("Spd", &speed, 0.25F, 4.0F, "%.2fx")) {
     props_changed = true;
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(80.0F);
+  ImGui::SetNextItemWidth(76.0F);
   if (ImGui::SliderFloat("Opac", &opacity, 0.0F, 1.0F, "%.2f")) {
     props_changed = true;
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(80.0F);
+  ImGui::SetNextItemWidth(76.0F);
   if (ImGui::SliderFloat("Vol", &volume, 0.0F, 2.0F, "%.2f")) {
     props_changed = true;
   }
@@ -2809,7 +3573,8 @@ void DirectorUI::render_clip_inspector() {
         Timestamp{static_cast<std::int64_t>(
             std::llround(static_cast<double>(out_fx_s) * 1'000'000.0))}};
     sequence_.update_clip_properties(clip.id, static_cast<double>(speed),
-                                     opacity, volume, muted, t_in, t_out);
+                                     opacity, volume, muted, t_in, t_out,
+                                     selected_cam);
     sync_sequence_transport();
   }
 }
@@ -3338,7 +4103,17 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     const std::filesystem::path out_path =
         resolve_unique_export_path(raw_out_path, overwrite_existing_export_);
 
+    std::unordered_map<std::string, ExportCameraSource> cam_map;
+    for (const auto &clip : sequence_.clips()) {
+      const std::string key = clip.take_id + "|" + clip.camera_id;
+      if (cam_map.find(key) == cam_map.end()) {
+        cam_map.emplace(key,
+                        resolve_camera_source(clip.take_id, clip.camera_id));
+      }
+    }
+
     if (!video_exporter_.start_export(sequence_, build_take_mp4_map(),
+                                      std::move(cam_map),
                                       settings_.export_config, out_path)) {
       std::string msg = video_exporter_.progress().message;
       if (msg.empty()) {

@@ -1,5 +1,6 @@
 #include "dx11_overlay.h"
 #include "director_ui.h"
+#include "skyrim_scene_bridge.h"
 #include "skyrim_cinema/key_conflicts.h"
 
 #include <RE/Skyrim.h>
@@ -77,6 +78,7 @@ std::chrono::steady_clock::time_point g_last_frame{};
 std::chrono::steady_clock::time_point g_imgui_start{};
 
 DirectorUI g_director_ui;
+SkyrimSceneBridge g_scene_bridge;
 
 struct VkToImGuiKey {
   std::uint8_t vk;
@@ -207,6 +209,7 @@ void shutdown_overlay_resources(bool unsubclass_hwnd) noexcept {
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
     if (first_shutdown) {
+      g_scene_bridge.release_camera_now();
       g_director_ui.shutdown();
       if (g_imgui_initialized) {
         ImGui_ImplDX11_Shutdown();
@@ -786,6 +789,7 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
       g_director_ui.capture_backbuffer_if_recording(
           g_device, g_context, swap_chain, g_backbuffer_width, g_backbuffer_height);
       g_director_ui.tick_recording(dt);
+      g_director_ui.tick_scene_bridge(g_scene_bridge);
 
       const bool panel_open = g_panel_open.load();
       const bool show_startup_toast =

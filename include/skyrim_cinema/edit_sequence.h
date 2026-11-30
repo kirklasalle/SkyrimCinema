@@ -66,6 +66,7 @@ namespace skyrim_cinema
         float transition_progress{0.0F};
         bool transition_is_outgoing{false};
         std::string blend_partner_take_id{};
+        std::string blend_partner_camera_id{};
         Timestamp blend_partner_source_time{};
     };
 

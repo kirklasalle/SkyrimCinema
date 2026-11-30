@@ -53,6 +53,12 @@ void composite_transition_frame(const RgbaFrame &primary,
                                 float progress, bool is_outgoing, float opacity,
                                 RgbaFrame &out);
 
+/// Bilinearly crops normalized region `[u0..u1] x [v0..v1]` from `src` into
+/// `dst_w x dst_h` `RGBA32`. Handles `&out == &src` safely.
+void crop_and_scale_rgba_frame(const RgbaFrame &src, float u0, float v0,
+                               float u1, float v1, int dst_w, int dst_h,
+                               RgbaFrame &out);
+
 /// Renders a clean procedural slate frame (`width x height` RGBA32) for
 /// manifest-only clips.
 void render_slate_rgba_frame(int width, int height, std::uint32_t accent_rgb,

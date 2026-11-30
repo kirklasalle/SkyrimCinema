@@ -3,17 +3,20 @@
 #include "skyrim_cinema/audio_capture.h"
 #include "skyrim_cinema/audio_playback.h"
 #include "skyrim_cinema/camera_profiles.h"
+#include "skyrim_cinema/camera_rig_solver.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 #include "skyrim_cinema/jkl_transport.h"
 #include "skyrim_cinema/key_conflicts.h"
 #include "skyrim_cinema/preflight.h"
+#include "skyrim_cinema/replay_file.h"
 #include "skyrim_cinema/scc_console.h"
 #include "skyrim_cinema/storage_budget.h"
 #include "skyrim_cinema/video_compositor.h"
 #include "skyrim_cinema/video_exporter.h"
 #include "skyrim_cinema/video_player.h"
 #include "skyrim_cinema/video_recorder.h"
+#include "skyrim_scene_bridge.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -34,6 +37,8 @@ namespace skyrim_cinema
         std::string id;
         std::string label;
         std::string profile_name;
+        std::string profile_id;
+        std::string primary_camera_id{"wide"};
         std::string mode;
         std::string status;
         std::string created_utc;
@@ -41,12 +46,16 @@ namespace skyrim_cinema
         std::uint64_t byte_size{0};
         std::filesystem::path manifest_path;
         std::filesystem::path mp4_path;
+        std::filesystem::path replay_path;
+        bool has_screplay_v2{false};
+        std::uint64_t replay_frame_count{0};
         int video_width{0};
         int video_height{0};
         double video_fps{0.0};
         bool has_video{false};
         bool has_audio{false};
         std::vector<float> waveform_peaks{};
+        std::unordered_map<std::string, std::filesystem::path> angle_mp4s{};
     };
 
     enum class RebindTarget
@@ -91,6 +100,9 @@ namespace skyrim_cinema
 
         /// Advances active recording clock and storage watchdog every frame (even when panel is closed).
         void tick_recording(double delta_seconds);
+
+        /// Dispatches non-blocking SKSE game-thread task for Phase 1C actor capture & live camera rig.
+        void tick_scene_bridge(SkyrimSceneBridge& bridge);
 
         /// Renders non-intrusive top-left HUD badge while recording, paused, low/full storage, or on toast.
         void render_hud_strip();
@@ -211,6 +223,22 @@ namespace skyrim_cinema
         void select_source_take(int take_index);
         void insert_take_at(int take_index, std::size_t insert_pos, bool full_take = false);
         void append_marked_cut();
+        void append_cut_and_continue();
+        void select_monitor_camera(int rig_index);
+        [[nodiscard]] std::string active_monitor_camera_id() const;
+        [[nodiscard]] const CameraRig* find_rig_by_id(std::string_view camera_id) const;
+        [[nodiscard]] ExportCameraSource resolve_camera_source(
+            std::string_view take_id,
+            std::string_view camera_id,
+            bool* out_is_real_angle = nullptr) const;
+        bool start_angle_pass_recording(std::string_view master_take_id,
+                                        std::string_view camera_id,
+                                        bool replay_actors);
+        void link_take_to_camera_angle(int master_take_index,
+                                       std::string_view camera_id,
+                                       const std::filesystem::path& mp4_path);
+        void load_replay_for_take(int take_index);
+        [[nodiscard]] bool persist_take_manifest(int take_index);
         void split_selected_at_playhead();
         void duplicate_selected_clip();
         void delete_selected_clip();
@@ -284,6 +312,18 @@ namespace skyrim_cinema
         VideoRecorder video_recorder_{};
         VideoPlayer video_player_{};
         VideoExporter video_exporter_{};
+        ReplayCaptureSession replay_session_{};
+        ReplayBuffer loaded_replay_buffer_{};
+        ReplayFileHeader loaded_replay_header_{};
+        std::string loaded_replay_take_id_;
+        bool live_camera_preview_{false};
+        bool live_cut_on_cam_switch_{true};
+        bool reshoot_angle_active_{false};
+        bool reshoot_replay_actors_{false};
+        std::string reshoot_master_take_id_;
+        std::string reshoot_target_camera_id_;
+        double reshoot_target_duration_sec_{0.0};
+        LiveTelemetrySnapshot live_telemetry_{};
         bool overwrite_existing_export_{false};
         float monitor_volume_{1.0F};
         bool monitor_muted_{false};

@@ -39,9 +39,10 @@ Before Tracks B–E begin, the following foundation is built cleanly under MSVC 
 
 ---
 
-## Track C — Phase 1C Live Multi-Camera Actor & Scene Replay (`RE::Actor` Capture)
+## Track C — Phase 1C Live Multi-Camera Actor & Scene Replay (`RE::Actor` Capture) [COMPLETED]
 
-**Goal:** Capture true 3D actor trajectories alongside video/audio so post-take editing can switch between `wide`, `speaker-a`, `speaker-b`, and `shoulder` camera angles without re-shooting scenes.
+**Goal:** Capture true 3D actor trajectories alongside video/audio so post-take editing can switch between `wide`, `speaker-a`, `speaker-b`, and `shoulder` camera angles cleanly in the View Monitor.  
+**Implemented:** Binary `.screplay` v2 serialization & `ReplayCaptureSession` (`include/skyrim_cinema/replay_file.h`, `src/replay_file.cpp`), `CameraRigSolver` (`include/skyrim_cinema/camera_rig_solver.h`, `src/camera_rig_solver.cpp`), `SkyrimSceneBridge` SKSE game-thread task producer & `FreeCameraState` override (`src/skyrim_scene_bridge.h/.cpp`), View Monitor camera buttons (`[1]–[4]`), `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, `VideoPlayer`/`VideoExporter` per-angle MP4 & FOV crop rendering, and `track_c_screplay_v2_and_multicam_tests` in `tests/director_tests.cpp`.
 
 ### Architecture (Strictly Conforming to `ADR-02` & `ADR-05`)
 1. **Game Update Thread Producer:**

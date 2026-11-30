@@ -808,10 +808,12 @@ auto-numbering, and clean `WM_CLOSE`/`WM_DESTROY` thread shutdown), alongside
 live `RE::ControlMap` key-conflict resolution, `StorageBudget` monitoring, and
 the 28-command non-destructive `scc` console library (`scchelp`, including
 `scckeys`). Track B (**Live WASAPI Render NLE Audio Monitoring**, `AudioPlaybackEngine`,
-real-time timeline PCM mixing, live Monitor Audio toggle & `0%–150%` gain) is now
-implemented and verified offline. Forward Tracks C–E (Phase 1C Live Actor Skeleton
-Replay, Creator Polish, and Direct-Install/Local MO2 Packaging without Nexus Mods)
-are specified in [TRACKS_B_TO_E_PLAN.md](docs/TRACKS_B_TO_E_PLAN.md).
+real-time timeline PCM mixing, live Monitor Audio toggle & `0%–150%` gain) and
+Track C (**Phase 1C `.screplay` v2 Actor Telemetry & Filmmaker Multi-Camera View
+Monitor**, `[1]–[4]` setup camera buttons, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`
+via `FreeCameraState`, virtual FOV framing preview, and per-angle export) are now
+implemented and verified offline. Forward Tracks D–E (Creator Polish and Direct-Install/Local MO2 Packaging without Nexus Mods)
+are specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
 
 Documentation:
 - [User Guide](documents/USER_GUIDE.md)
@@ -819,7 +821,7 @@ Documentation:
 
 Original brainstorming transcript (archived and superseded — do not treat as
 current specification):
-[Skyrim Filmmaker Mod Development Plan.pdf](docs/archive/Skyrim%20Filmmaker%20Mod%20Development%20Plan.pdf)
-and [archive notice](docs/archive/README.md).
+[Skyrim Filmmaker Mod Development Plan.pdf](documents/archive/Skyrim%20Filmmaker%20Mod%20Development%20Plan.pdf)
+and [archive notice](documents/archive/README.md).
 Living R&D architecture decisions:
-[RD_ARCHITECTURE_DECISIONS.md](docs/RD_ARCHITECTURE_DECISIONS.md).
+[RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md).

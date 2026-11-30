@@ -24,6 +24,15 @@ namespace skyrim_cinema
         std::filesystem::path output_path{};
     };
 
+    struct ExportCameraSource
+    {
+        std::filesystem::path mp4_path{};
+        float u0{0.0F};
+        float v0{0.0F};
+        float u1{1.0F};
+        float v1{1.0F};
+    };
+
     /// Background non-destructive sequence renderer producing `.mp4` (H.264) or lossless `.png` sequences.
     class VideoExporter
     {
@@ -40,6 +49,13 @@ namespace skyrim_cinema
             const ExportConfig& cfg,
             const std::filesystem::path& output_path);
 
+        [[nodiscard]] bool start_export(
+            const EditSequence& sequence,
+            std::unordered_map<std::string, std::filesystem::path> take_mp4_map,
+            std::unordered_map<std::string, ExportCameraSource> camera_source_map,
+            const ExportConfig& cfg,
+            const std::filesystem::path& output_path);
+
         void cancel();
         void shutdown() noexcept;
         [[nodiscard]] ExportProgress progress() const;
@@ -48,6 +64,7 @@ namespace skyrim_cinema
         void worker_main(
             EditSequence sequence,
             std::unordered_map<std::string, std::filesystem::path> take_mp4_map,
+            std::unordered_map<std::string, ExportCameraSource> camera_source_map,
             ExportConfig cfg,
             std::filesystem::path output_path);
 

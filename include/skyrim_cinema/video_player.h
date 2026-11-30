@@ -22,8 +22,16 @@ namespace skyrim_cinema
     {
         std::filesystem::path primary_mp4;
         Timestamp primary_time{};
+        float primary_u0{0.0F};
+        float primary_v0{0.0F};
+        float primary_u1{1.0F};
+        float primary_v1{1.0F};
         std::filesystem::path partner_mp4;
         Timestamp partner_time{};
+        float partner_u0{0.0F};
+        float partner_v0{0.0F};
+        float partner_u1{1.0F};
+        float partner_v1{1.0F};
         TransitionType transition{TransitionType::none};
         float transition_progress{0.0F};
         bool transition_is_outgoing{false};

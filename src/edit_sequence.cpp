@@ -365,6 +365,7 @@ namespace skyrim_cinema
                 const auto back = Timestamp{static_cast<Timestamp::rep>(
                     std::llround(static_cast<double>((in_dur - local_time).count()) * prev.speed))};
                 result.blend_partner_take_id = prev.take_id;
+                result.blend_partner_camera_id = prev.camera_id;
                 result.blend_partner_source_time =
                     std::clamp(prev.source_out - back, prev.source_in, prev.source_out);
             }
@@ -387,6 +388,7 @@ namespace skyrim_cinema
                 const auto fwd = Timestamp{static_cast<Timestamp::rep>(
                     std::llround(static_cast<double>(into_out.count()) * next.speed))};
                 result.blend_partner_take_id = next.take_id;
+                result.blend_partner_camera_id = next.camera_id;
                 result.blend_partner_source_time =
                     std::clamp(next.source_in + fwd, next.source_in, next.source_out);
             }

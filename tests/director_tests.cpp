@@ -1,9 +1,11 @@
 #include "skyrim_cinema/preflight.h"
 #include "skyrim_cinema/audio_playback.h"
+#include "skyrim_cinema/camera_rig_solver.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 #include "skyrim_cinema/jkl_transport.h"
 #include "skyrim_cinema/key_conflicts.h"
+#include "skyrim_cinema/replay_file.h"
 #include "skyrim_cinema/scc_console.h"
 #include "skyrim_cinema/storage_budget.h"
 #include "skyrim_cinema/video_compositor.h"
@@ -1059,6 +1061,225 @@ namespace
         engine.shutdown();
         require(!engine.is_playing(), "AudioPlaybackEngine must not report playing after stop/shutdown.");
     }
+
+    void track_c_screplay_v2_and_multicam_tests(const std::filesystem::path& directory)
+    {
+        // 1. Binary .screplay v2 write/probe/read & legacy detection.
+        const auto replay_v2_path = directory / "take-0007.screplay";
+        const auto legacy_path = directory / "legacy-take.screplay";
+        {
+            std::ofstream lf(legacy_path, std::ios::binary);
+            lf << "SCREPLAY1|take-0001|Dialogue|timed\n";
+        }
+        ReplayFileHeader legacy_hdr;
+        ReplayBuffer legacy_buf;
+        require(probe_screplay_header(legacy_path, legacy_hdr) == ReplayReadStatus::legacy_header_only,
+                "Legacy SCREPLAY1 file must be detected cleanly.");
+        require(read_screplay_v2(legacy_path, legacy_hdr, legacy_buf) == ReplayReadStatus::legacy_header_only,
+                "read_screplay_v2 must return legacy_header_only for SCREPLAY1 files.");
+
+        ReplayFileHeader hdr;
+        hdr.take_id = "take-0007";
+        hdr.profile_id = "dialogue";
+        hdr.primary_camera_id = "wide";
+        hdr.scene_origin = Vector3{100.0F, 200.0F, 30.0F};
+        hdr.actors = {{1ULL, "Prisoner"}, {0x14ULL, "Lydia"}};
+
+        std::vector<SceneFrame> frames(3);
+        for (int i = 0; i < 3; ++i) {
+            frames[static_cast<std::size_t>(i)].timestamp = Timestamp{i * 40'000LL};
+            frames[static_cast<std::size_t>(i)].actor_count = 2U;
+            frames[static_cast<std::size_t>(i)].actors[0] = ActorState{
+                1ULL, 0x3CULL, Vector3{100.0F + i * 20.0F, 200.0F, 30.0F},
+                euler_xyz_to_quaternion(0.0F, 0.0F, static_cast<float>(i) * 0.4F), false};
+            frames[static_cast<std::size_t>(i)].actors[1] = ActorState{
+                0x14ULL, 0x3CULL, Vector3{150.0F, 320.0F, 30.0F},
+                euler_xyz_to_quaternion(0.0F, 0.0F, 3.14159F), (i == 2)};
+        }
+
+        std::string err;
+        require(write_screplay_v2(replay_v2_path, hdr, frames, &err),
+                "write_screplay_v2 must succeed atomically.");
+        ReplayFileHeader read_hdr;
+        ReplayBuffer loaded_buf;
+        require(read_screplay_v2(replay_v2_path, read_hdr, loaded_buf, &err) == ReplayReadStatus::ok,
+                "read_screplay_v2 must load written v2 replay cleanly.");
+        require(read_hdr.take_id == "take-0007" && read_hdr.profile_id == "dialogue" &&
+                read_hdr.primary_camera_id == "wide" && read_hdr.actors.size() == 2U &&
+                read_hdr.actors[1].name == "Lydia" && loaded_buf.frame_count() == 3U,
+                "Loaded .screplay v2 metadata and frame count must roundtrip exactly.");
+
+        const auto mid_samp = loaded_buf.sample(Timestamp{20'000LL});
+        require(mid_samp.status == SampleStatus::available && mid_samp.frame.has_value() &&
+                std::abs(mid_samp.frame->actors[0].position.x - 110.0F) < 0.2F,
+                "ReplayBuffer sample at midpoint must interpolate actor positions.");
+
+        // 2. ReplayCaptureSession lock-free SPSC capture -> worker drain -> file.
+        const auto session_path = directory / "session-v2.screplay";
+        ReplayCaptureSession session;
+        session.start("take-0008", "dialogue", "wide");
+        for (int i = 0; i < 3; ++i) {
+            require(session.push_frame_from_game_thread(frames[static_cast<std::size_t>(i)], hdr.actors),
+                    "ReplayCaptureSession SPSC queue push must succeed.");
+        }
+        std::this_thread::sleep_for(40ms);
+        std::uint64_t written_frames = 0;
+        require(session.stop_and_write(session_path, &written_frames, &err) && written_frames == 3ULL,
+                "ReplayCaptureSession must flush and write 3 frames cleanly.");
+
+        // 3. CameraRigSolver & virtual crop geometry checks.
+        CameraRig wide_rig{"wide", "Wide two-shot", "midpoint", Vector3{0.0F, -260.0F, 120.0F}, {}, 75.0F, "fixed"};
+        CameraRig speaker_b_rig{"speaker-b", "Reply closeup", "actor_b", Vector3{0.0F, 120.0F, 108.0F}, {}, 45.0F, "orbit"};
+        const SolvedCameraPose pose_b = solve_camera_rig_pose(
+            speaker_b_rig, &frames[0], hdr.scene_origin, 1.5);
+        require(pose_b.anchor_resolved && pose_b.fov_degrees == 45.0F &&
+                pose_b.look_target.z > 130.0F,
+                "solve_camera_rig_pose must resolve actor_b anchor and eye-level aim target.");
+
+        const NormalizedCropRect same_crop = compute_virtual_camera_crop(wide_rig, wide_rig);
+        require(same_crop.is_identity(), "Same rig must produce identity crop.");
+        const NormalizedCropRect b_crop = compute_virtual_camera_crop(speaker_b_rig, wide_rig);
+        require(!b_crop.is_identity() && b_crop.u0 >= 0.0F && b_crop.u1 <= 1.0F &&
+                b_crop.u0 > 0.1F && (b_crop.u1 - b_crop.u0) < 0.90F,
+                "actor_b closeup crop must pan right and tighten normalized bounds inside [0,1].");
+
+        // 4. Multi-camera VideoExporter roundtrip (real B-cam MP4 + virtual crop + continuous audio).
+        const auto mc_dir = directory / "multicam_rt";
+        std::filesystem::create_directories(mc_dir);
+        const auto master_mp4 = mc_dir / "take-mc.mp4";
+        const auto bcam_mp4 = mc_dir / "take-mc__speaker-b.mp4";
+
+        // Build split blue/green master video with 440Hz audio (500ms @ 30fps)
+        {
+            VideoRecorder rec;
+            VideoRecorderConfig cfg;
+            cfg.target_width = 320;
+            cfg.target_height = 180;
+            cfg.fps = 30;
+            cfg.bitrate_bps = 1'500'000U;
+            cfg.enable_audio = true;
+            require(rec.start(master_mp4, cfg), "Master multicam test MP4 must start.");
+            std::vector<std::uint8_t> bgra(320ULL * 180ULL * 4ULL, 255);
+            for (int y = 0; y < 180; ++y) {
+                for (int x = 0; x < 320; ++x) {
+                    const std::size_t idx = (static_cast<std::size_t>(y) * 320ULL + static_cast<std::size_t>(x)) * 4ULL;
+                    if (x < 160) {
+                        bgra[idx + 0] = 200; // B
+                        bgra[idx + 1] = 25;  // G
+                        bgra[idx + 2] = 15;  // R
+                    } else {
+                        bgra[idx + 0] = 30;  // B
+                        bgra[idx + 1] = 215; // G
+                        bgra[idx + 2] = 25;  // R
+                    }
+                }
+            }
+            std::vector<std::int16_t> pcm(1600ULL * 2ULL, 0);
+            for (std::size_t i = 0; i < 1600ULL; ++i) {
+                const auto v = static_cast<std::int16_t>(
+                    std::lround(12000.0 * std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(i) / 48000.0)));
+                pcm[i * 2ULL] = v;
+                pcm[i * 2ULL + 1ULL] = v;
+            }
+            for (int f = 0; f < 15; ++f) {
+                const std::int64_t pts = static_cast<std::int64_t>(f) * 33'333LL;
+                require(rec.push_cpu_frame(bgra.data(), 320, 180, 320 * 4, true, pts), "Master frame push.");
+                (void)rec.push_audio_pcm(pcm.data(), 1600ULL, false);
+            }
+            std::uint64_t b = 0;
+            require(rec.stop(&b) && b > 0, "Master MP4 must finalize cleanly.");
+        }
+
+        // Build pure RED silent B-cam MP4 (500ms @ 30fps, video-only)
+        {
+            VideoRecorder rec;
+            VideoRecorderConfig cfg;
+            cfg.target_width = 320;
+            cfg.target_height = 180;
+            cfg.fps = 30;
+            cfg.bitrate_bps = 1'500'000U;
+            cfg.enable_audio = false;
+            require(rec.start(bcam_mp4, cfg), "B-cam test MP4 must start.");
+            std::vector<std::uint8_t> bgra(320ULL * 180ULL * 4ULL, 255);
+            for (std::size_t p = 0; p < 320ULL * 180ULL; ++p) {
+                bgra[p * 4ULL + 0] = 20;  // B
+                bgra[p * 4ULL + 1] = 20;  // G
+                bgra[p * 4ULL + 2] = 230; // R
+            }
+            for (int f = 0; f < 15; ++f) {
+                require(rec.push_cpu_frame(bgra.data(), 320, 180, 320 * 4, true, static_cast<std::int64_t>(f) * 33'333LL),
+                        "B-cam frame push.");
+            }
+            std::uint64_t b = 0;
+            require(rec.stop(&b) && b > 0, "B-cam MP4 must finalize cleanly.");
+        }
+
+        // Case A: Real B-cam switch + master audio continuity
+        {
+            EditSequence mc_seq;
+            mc_seq.append(EditClip{"mc1", "take-mc", 500ms, 0s, 300ms, "wide", "Wide", 1.0, 1.0F, 1.0F, false, {}, {}});
+            mc_seq.append(EditClip{"mc2", "take-mc", 500ms, 0s, 300ms, "speaker-b", "B-Cam", 1.0, 1.0F, 1.0F, false, {}, {}});
+            std::unordered_map<std::string, std::filesystem::path> tmap{{"take-mc", master_mp4}};
+            std::unordered_map<std::string, ExportCameraSource> cmap{
+                {"take-mc|wide", ExportCameraSource{master_mp4, 0.0F, 0.0F, 1.0F, 1.0F}},
+                {"take-mc|speaker-b", ExportCameraSource{bcam_mp4, 0.0F, 0.0F, 1.0F, 1.0F}},
+            };
+            const auto out_real = mc_dir / "exported_real_multicam.mp4";
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::mp4_h264_mf;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 30;
+            ecfg.include_game_audio = true;
+            require(exporter.start_export(mc_seq, tmap, cmap, ecfg, out_real), "Real multicam export must start.");
+            for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            require(exporter.progress().finished && exporter.progress().succeeded, "Real multicam export must succeed.");
+            require(probe_mp4_metadata(out_real).has_audio, "Real multicam export must keep master audio across silent B-cam.");
+
+            RgbaFrame f_wide, f_bcam;
+            require(decode_mp4_frame_at(out_real, 100ms, 320, 180, f_wide) && f_wide.valid(), "Decode wide cut.");
+            require(decode_mp4_frame_at(out_real, 450ms, 320, 180, f_bcam) && f_bcam.valid(), "Decode b-cam cut.");
+            // Sample center pixel (x=80, y=90) in wide (Blue > Red) vs B-cam (Red > Blue).
+            const std::size_t px = (90ULL * 320ULL + 80ULL) * 4ULL;
+            require(f_wide.pixels[px + 2] > f_wide.pixels[px + 0] + 40, "Clip 1 wide left half must remain blue.");
+            require(f_bcam.pixels[px + 0] > f_bcam.pixels[px + 2] + 60, "Clip 2 B-cam must switch to red video.");
+        }
+
+        // Case B: Virtual crop camera cut (left half blue vs cropped right-half green)
+        {
+            EditSequence v_seq;
+            v_seq.append(EditClip{"vc1", "take-mc", 500ms, 0s, 300ms, "wide", "Wide", 1.0, 1.0F, 1.0F, false, {}, {}});
+            v_seq.append(EditClip{"vc2", "take-mc", 500ms, 0s, 300ms, "speaker-b", "VCamB", 1.0, 1.0F, 1.0F, false, {}, {}});
+            std::unordered_map<std::string, std::filesystem::path> tmap{{"take-mc", master_mp4}};
+            std::unordered_map<std::string, ExportCameraSource> vcmap{
+                {"take-mc|wide", ExportCameraSource{master_mp4, 0.0F, 0.0F, 1.0F, 1.0F}},
+                {"take-mc|speaker-b", ExportCameraSource{master_mp4, 0.58F, 0.15F, 0.96F, 0.85F}},
+            };
+            const auto out_vcam = mc_dir / "exported_vcam_crop.mp4";
+            VideoExporter exporter;
+            ExportConfig ecfg;
+            ecfg.format = ExportFormat::mp4_h264_mf;
+            ecfg.width = 320;
+            ecfg.height = 180;
+            ecfg.fps = 30;
+            ecfg.include_game_audio = false;
+            require(exporter.start_export(v_seq, tmap, vcmap, ecfg, out_vcam), "Virtual crop export must start.");
+            for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            require(exporter.progress().finished && exporter.progress().succeeded, "Virtual crop export must succeed.");
+
+            RgbaFrame f1, f2;
+            require(decode_mp4_frame_at(out_vcam, 100ms, 320, 180, f1) && f1.valid(), "Decode wide vcam.");
+            require(decode_mp4_frame_at(out_vcam, 450ms, 320, 180, f2) && f2.valid(), "Decode cropped vcam.");
+            const std::size_t px = (90ULL * 320ULL + 80ULL) * 4ULL;
+            require(f1.pixels[px + 2] > f1.pixels[px + 1] + 40, "Un-cropped left must be blue.");
+            require(f2.pixels[px + 1] > f2.pixels[px + 2] + 40, "Cropped right half must shift green onto left side.");
+        }
+    }
 }
 
 int main()
@@ -1087,6 +1308,8 @@ int main()
         std::cout << "PASS: AAC 48kHz audio muxing, waveform extraction, mixed audio export, and unique filenames\n";
         track_b_live_audio_playback_tests(directory);
         std::cout << "PASS: Live WASAPI NLE audio mix curves, speed scaling, invalidation, and clean shutdown\n";
+        track_c_screplay_v2_and_multicam_tests(directory);
+        std::cout << "PASS: .screplay v2 binary persistence, CameraRigSolver, and multi-camera NLE export\n";
         if (owns_directory) {
             std::filesystem::remove_all(directory);
         }

@@ -187,6 +187,16 @@ namespace skyrim_cinema
         const ExportConfig& cfg,
         const std::filesystem::path& output_path)
     {
+        return start_export(sequence, std::move(take_mp4_map), {}, cfg, output_path);
+    }
+
+    bool VideoExporter::start_export(
+        const EditSequence& sequence,
+        std::unordered_map<std::string, std::filesystem::path> take_mp4_map,
+        std::unordered_map<std::string, ExportCameraSource> camera_source_map,
+        const ExportConfig& cfg,
+        const std::filesystem::path& output_path)
+    {
         if (sequence.clips().empty() || sequence.duration() <= Timestamp::zero()) {
             std::lock_guard<std::mutex> lock(mutex_);
             progress_ = ExportProgress{
@@ -224,6 +234,7 @@ namespace skyrim_cinema
             this,
             sequence,
             std::move(take_mp4_map),
+            std::move(camera_source_map),
             cfg,
             output_path);
         return true;
@@ -246,6 +257,7 @@ namespace skyrim_cinema
     void VideoExporter::worker_main(
         EditSequence sequence,
         std::unordered_map<std::string, std::filesystem::path> take_mp4_map,
+        std::unordered_map<std::string, ExportCameraSource> camera_source_map,
         ExportConfig cfg,
         std::filesystem::path output_path)
     {
@@ -253,6 +265,34 @@ namespace skyrim_cinema
         const int height = std::clamp(cfg.height, 64, 2160) & ~1;
         const int fps = (cfg.fps == 24 || cfg.fps == 60) ? cfg.fps : 30;
         const std::uint64_t total_frames = progress().total_frames;
+
+        auto resolve_source = [&](const std::string& take_id,
+                                  const std::string& camera_id) -> ExportCameraSource {
+            if (!camera_id.empty()) {
+                const std::string key = take_id + "|" + camera_id;
+                const auto cit = camera_source_map.find(key);
+                if (cit != camera_source_map.end()) {
+                    ExportCameraSource res = cit->second;
+                    if (res.mp4_path.empty()) {
+                        const auto tit = take_mp4_map.find(take_id);
+                        if (tit != take_mp4_map.end()) {
+                            res.mp4_path = tit->second;
+                        }
+                    }
+                    return res;
+                }
+            }
+            ExportCameraSource fallback;
+            const auto tit = take_mp4_map.find(take_id);
+            if (tit != take_mp4_map.end()) {
+                fallback.mp4_path = tit->second;
+            }
+            return fallback;
+        };
+
+        auto is_crop_active = [](const ExportCameraSource& src) noexcept -> bool {
+            return src.u0 > 0.001F || src.v0 > 0.001F || src.u1 < 0.999F || src.v1 < 0.999F;
+        };
 
         VideoRecorder mp4_writer;
         std::string err;
@@ -270,13 +310,27 @@ namespace skyrim_cinema
                 span.clip = clip;
                 tl_cursor_us = span.tl_end_us;
 
-                auto it = take_mp4_map.find(clip.take_id);
-                if (it != take_mp4_map.end() && !it->second.empty()) {
-                    const Mp4Metadata meta = probe_mp4_metadata(it->second);
+                const ExportCameraSource resolved = resolve_source(clip.take_id, clip.camera_id);
+                bool decoded = false;
+                if (!resolved.mp4_path.empty()) {
+                    const Mp4Metadata meta = probe_mp4_metadata(resolved.mp4_path);
                     if (meta.has_audio) {
-                        if (decode_mp4_audio_segment(it->second, clip.source_in, clip.source_out, span.pcm_48k_stereo) &&
+                        if (decode_mp4_audio_segment(resolved.mp4_path, clip.source_in, clip.source_out, span.pcm_48k_stereo) &&
                             !span.pcm_48k_stereo.empty()) {
+                            decoded = true;
                             export_audio_enabled = true;
+                        }
+                    }
+                }
+                if (!decoded) {
+                    auto it = take_mp4_map.find(clip.take_id);
+                    if (it != take_mp4_map.end() && !it->second.empty() && it->second != resolved.mp4_path) {
+                        const Mp4Metadata meta = probe_mp4_metadata(it->second);
+                        if (meta.has_audio) {
+                            if (decode_mp4_audio_segment(it->second, clip.source_in, clip.source_out, span.pcm_48k_stereo) &&
+                                !span.pcm_48k_stereo.empty()) {
+                                export_audio_enabled = true;
+                            }
                         }
                     }
                 }
@@ -344,9 +398,18 @@ namespace skyrim_cinema
             bool have_partner = false;
 
             if (samp.has_value()) {
-                auto it = take_mp4_map.find(samp->take_id);
-                if (it != take_mp4_map.end() && !it->second.empty()) {
-                    (void)primary_cache.decode_at(it->second, samp->source_time, width, height, primary_frame);
+                const ExportCameraSource prim_src = resolve_source(samp->take_id, samp->camera_id);
+                if (!prim_src.mp4_path.empty()) {
+                    const int dec_w = is_crop_active(prim_src) ? std::max(width, 1920) : width;
+                    const int dec_h = is_crop_active(prim_src) ? std::max(height, 1080) : height;
+                    if (primary_cache.decode_at(prim_src.mp4_path, samp->source_time, dec_w, dec_h, primary_frame) &&
+                        is_crop_active(prim_src)) {
+                        crop_and_scale_rgba_frame(
+                            primary_frame,
+                            prim_src.u0, prim_src.v0, prim_src.u1, prim_src.v1,
+                            width, height,
+                            primary_frame);
+                    }
                 }
                 if (!primary_frame.valid()) {
                     render_slate_rgba_frame(
@@ -358,16 +421,27 @@ namespace skyrim_cinema
                 }
 
                 if (!samp->blend_partner_take_id.empty()) {
-                    auto pit = take_mp4_map.find(samp->blend_partner_take_id);
-                    if (pit != take_mp4_map.end() && !pit->second.empty()) {
+                    const ExportCameraSource part_src = resolve_source(
+                        samp->blend_partner_take_id,
+                        samp->blend_partner_camera_id);
+                    if (!part_src.mp4_path.empty()) {
+                        const int dec_w = is_crop_active(part_src) ? std::max(width, 1920) : width;
+                        const int dec_h = is_crop_active(part_src) ? std::max(height, 1080) : height;
                         have_partner = partner_cache.decode_at(
-                            pit->second, samp->blend_partner_source_time, width, height, partner_frame);
+                            part_src.mp4_path, samp->blend_partner_source_time, dec_w, dec_h, partner_frame);
+                        if (have_partner && is_crop_active(part_src)) {
+                            crop_and_scale_rgba_frame(
+                                partner_frame,
+                                part_src.u0, part_src.v0, part_src.u1, part_src.v1,
+                                width, height,
+                                partner_frame);
+                        }
                     }
                     if (!have_partner) {
                         render_slate_rgba_frame(
                             width,
                             height,
-                            accent_for_take(samp->blend_partner_take_id),
+                            accent_for_take(samp->blend_partner_take_id + samp->blend_partner_camera_id),
                             static_cast<double>(samp->blend_partner_source_time.count()) / 1'000'000.0,
                             partner_frame);
                         have_partner = true;

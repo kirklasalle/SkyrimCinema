@@ -37,17 +37,21 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
     find_package(nlohmann_json CONFIG REQUIRED)
     add_library(skyrim_cinema_director
         "src/camera_profiles.cpp"
+        "src/camera_rig_solver.cpp"
         "src/edit_sequence.cpp"
         "src/hotkey_config.cpp"
         "src/jkl_transport.cpp"
         "src/key_conflicts.cpp"
         "src/preflight.cpp"
+        "src/replay_file.cpp"
         "src/scc_console.cpp"
         "src/storage_budget.cpp")
     target_include_directories(skyrim_cinema_director PUBLIC "${PROJECT_SOURCE_DIR}/include")
     target_compile_features(skyrim_cinema_director PUBLIC cxx_std_20)
     set_target_properties(skyrim_cinema_director PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(skyrim_cinema_director PRIVATE nlohmann_json::nlohmann_json bcrypt user32)
+    target_link_libraries(skyrim_cinema_director
+        PUBLIC skyrim_cinema_replay
+        PRIVATE nlohmann_json::nlohmann_json bcrypt user32)
     if(MSVC)
         target_compile_options(skyrim_cinema_director PRIVATE
             /W4 /WX /permissive- /utf-8 "$<$<CONFIG:Release>:/guard:cf>")
@@ -148,7 +152,8 @@ if(BUILD_SKSE_PLUGIN)
         "src/console_hook.cpp"
         "src/director_ui.cpp"
         "src/dx11_overlay.cpp"
-        "src/skse_plugin.cpp")
+        "src/skse_plugin.cpp"
+        "src/skyrim_scene_bridge.cpp")
     target_include_directories(skyrim_cinema_plugin PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_compile_features(skyrim_cinema_plugin PRIVATE cxx_std_23)
     target_link_libraries(skyrim_cinema_plugin PRIVATE

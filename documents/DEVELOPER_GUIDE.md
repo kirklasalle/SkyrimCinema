@@ -1,7 +1,7 @@
 # Skyrim Cinema — Developer Guide
 
 <p align="center">
-  <img src="../docs/assets/architecture-diagram.jpg" alt="Skyrim Cinema 4-Layer C++20 System Architecture Diagram" width="100%" />
+  <img src="assets/architecture-diagram.jpg" alt="Skyrim Cinema 4-Layer C++20 System Architecture Diagram" width="100%" />
 </p>
 
 Technical architecture, build system, threading contracts, Windows Media Foundation / WASAPI internals, and test verification guide for **Skyrim Cinema** (`SkyrimCinema.dll`, C++20 / Skyrim SE `1.7.104.0` / SKSE64 `2.3.1`).
@@ -75,11 +75,11 @@ Defined in [`../CMakeLists.txt`](../CMakeLists.txt):
 
 | Target | Visibility / Role | Key Sources |
 | --- | --- | --- |
-| **`skyrim_cinema_core`** | Telemetry types, ring buffer, camera rig math | `src/keyframe_ring_buffer.cpp`, camera rig solver headers |
-| **`skyrim_cinema_director`** | Pure NLE & studio domain logic (OS/DX11-agnostic core + JSON/INI I/O) | `src/edit_sequence.cpp`, `src/camera_profile.cpp`, `src/hotkey_config.cpp`, `src/jkl_transport.cpp`, `src/key_conflicts.cpp`, `src/preflight.cpp`, `src/capture_clock.cpp`, `src/storage_budget.cpp`, `src/scc_console.cpp` |
+| **`skyrim_cinema_replay`** | `SceneFrame`, `ReplayBuffer` (36,002-frame ring, SLERP), `SpscQueue<T, N>` | `src/replay_buffer.cpp` |
+| **`skyrim_cinema_director`** | Pure NLE & studio domain logic (JSON/INI I/O, rig solver, `.screplay` v2) | `src/camera_profiles.cpp`, `src/camera_rig_solver.cpp`, `src/edit_sequence.cpp`, `src/hotkey_config.cpp`, `src/jkl_transport.cpp`, `src/key_conflicts.cpp`, `src/preflight.cpp`, `src/replay_file.cpp`, `src/scc_console.cpp`, `src/storage_budget.cpp` |
 | **`skyrim_cinema_media`** | Windows Media Foundation (`mfplat`, `mfreadwrite`, `mfuuid`), WIC, DX11, WASAPI (`ole32`, `mmdevapi`) | `src/audio_capture.cpp`, `src/audio_playback.cpp`, `src/video_compositor.cpp`, `src/video_recorder.cpp`, `src/video_player.cpp`, `src/video_exporter.cpp` |
-| **`SkyrimCinema`** (`SHARED`) | SKSE64 plugin DLL (`SKSEPlugin_Version` / `SKSEPlugin_Load`) + Dear ImGui UI (built only when `SKYRIM_CINEMA_BUILD_SKSE_PLUGIN=ON`) | `src/skse_plugin.cpp`, `src/dx11_overlay.cpp`, `src/director_ui.cpp` |
-| **`skyrim_cinema_tests`** & **`skyrim_cinema_director_tests`** | Offline CTest verification suites covering core, NLE, MF H.264/AAC roundtrips, and audio mixing | `tests/core_tests.cpp`, `tests/director_tests.cpp` |
+| **`SkyrimCinema`** (`SHARED`) | SKSE64 plugin DLL + CommonLibSSE-NG hooks + Dear ImGui UI (`BUILD_SKSE_PLUGIN=ON`) | `src/skse_plugin.cpp`, `src/dx11_overlay.cpp`, `src/skyrim_scene_bridge.cpp`, `src/director_ui.cpp`, `src/console_hook.cpp` |
+| **`replay_buffer_tests`** & **`director_tests`** | Offline CTest suites covering core, NLE, MF H.264/AAC roundtrips, `.screplay` v2, and multi-cam export | `tests/replay_buffer_tests.cpp`, `tests/director_tests.cpp` |
 
 ### Compiler Discipline
 - **Standard:** C++20 (`CXX_STANDARD 20`, `CXX_EXTENSIONS OFF`)
@@ -176,6 +176,7 @@ dumpbin /exports /dependents build\skse-release\SkyrimCinema.dll
    - Media Foundation H.264 MP4 encode, scrubbed frame decode, MP4/PNG sequence export
    - AAC `48 kHz` audio muxing, waveform peak extraction, mixed audio export, unique export filename incrementation
    - **`track_b_live_audio_playback_tests`**: `mix_timeline_pcm_window` ramp/dip/cross-dissolve gains, `2.0x` speed scaling, int16 saturation clamp, synchronous file invalidation, and clean worker thread shutdown.
+   - **`track_c_screplay_v2_and_multicam_tests`**: `.screplay` v2 atomic binary write/probe/read & legacy `SCREPLAY1` detection, lock-free `ReplayCaptureSession` SPSC drain, `CameraRigSolver` pose & virtual FOV crop geometry, and multi-camera `VideoExporter` roundtrips (real B-cam angle `.mp4` + virtual crop + continuous master AAC audio).
 
 ### Preflight / In-Game Gate Verification
 Run non-destructive preflight checks before launching Skyrim:
@@ -196,10 +197,10 @@ Only deploy release binaries without `.pdb` files into game or mod staging direc
 
 ---
 
-## 8. Upcoming Development (Tracks C–E)
+## 8. Roadmap Status (Tracks B–E)
 
-Architectural decisions are tracked in [`../docs/RD_ARCHITECTURE_DECISIONS.md`](../docs/RD_ARCHITECTURE_DECISIONS.md), and the detailed implementation schedule is maintained in [`../docs/TRACKS_B_TO_E_PLAN.md`](../docs/TRACKS_B_TO_E_PLAN.md):
+Architectural decisions are tracked in [`./RD_ARCHITECTURE_DECISIONS.md`](./RD_ARCHITECTURE_DECISIONS.md), and the detailed implementation schedule is maintained in [`./TRACKS_B_TO_E_PLAN.md`](./TRACKS_B_TO_E_PLAN.md):
 - **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render.
-- **Track C:** In-Game Camera Rig Execution (`scc` automation, automated multi-rig coverage switches).
-- **Track D:** Multi-Layer NLE (`V2 OVERLAY` picture-in-picture, `A2 BGM/VO` secondary audio track, markers).
-- **Track E:** Audio Peak Metering & Dynamics/EQ Controls.
+- **Track C (Complete):** Phase 1C `.screplay` v2 actor telemetry (`SkyrimSceneBridge` + `ReplayCaptureSession`), live `FreeCameraState` rig driver (`CameraRigSolver`), and View Monitor multi-camera cutting (`[1]–[4]`, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, per-angle/crop export).
+- **Track D:** Multi-Layer NLE (`V2 OVERLAY` picture-in-picture, `A2 BGM/VO` secondary audio track, markers) & Export Management.
+- **Track E:** Direct-Install & Local MO2 Release Packaging Script (`SHA256SUMS.txt`, zero Nexus Mods).

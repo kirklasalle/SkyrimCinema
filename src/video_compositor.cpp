@@ -228,6 +228,84 @@ namespace skyrim_cinema
         }
     }
 
+    void crop_and_scale_rgba_frame(
+        const RgbaFrame& src,
+        float u0,
+        float v0,
+        float u1,
+        float v1,
+        int dst_w,
+        int dst_h,
+        RgbaFrame& out)
+    {
+        if (!src.valid() || dst_w <= 0 || dst_h <= 0) {
+            out = RgbaFrame{};
+            return;
+        }
+        const float cu0 = std::clamp(u0, 0.0F, 0.99F);
+        const float cv0 = std::clamp(v0, 0.0F, 0.99F);
+        const float cu1 = std::clamp(u1, cu0 + 0.01F, 1.0F);
+        const float cv1 = std::clamp(v1, cv0 + 0.01F, 1.0F);
+
+        if (cu0 <= 0.001F && cv0 <= 0.001F && cu1 >= 0.999F && cv1 >= 0.999F &&
+            src.width == dst_w && src.height == dst_h) {
+            if (&out != &src) {
+                out = src;
+            }
+            return;
+        }
+
+        RgbaFrame dst;
+        dst.width = dst_w;
+        dst.height = dst_h;
+        dst.pixels.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h) * 4ULL);
+
+        const float span_u = cu1 - cu0;
+        const float span_v = cv1 - cv0;
+        const float src_max_x = static_cast<float>(src.width - 1);
+        const float src_max_y = static_cast<float>(src.height - 1);
+
+        for (int y = 0; y < dst_h; ++y) {
+            const float ny = (dst_h > 1) ? (static_cast<float>(y) / static_cast<float>(dst_h - 1)) : 0.0F;
+            const float sy_f = std::clamp((cv0 + ny * span_v) * src_max_y, 0.0F, src_max_y);
+            const int y0 = static_cast<int>(sy_f);
+            const int y1 = std::min(y0 + 1, src.height - 1);
+            const float fy = sy_f - static_cast<float>(y0);
+
+            std::uint8_t* drow = dst.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_w) * 4ULL;
+            const std::uint8_t* srow0 = src.pixels.data() + static_cast<std::size_t>(y0) * static_cast<std::size_t>(src.width) * 4ULL;
+            const std::uint8_t* srow1 = src.pixels.data() + static_cast<std::size_t>(y1) * static_cast<std::size_t>(src.width) * 4ULL;
+
+            for (int x = 0; x < dst_w; ++x) {
+                const float nx = (dst_w > 1) ? (static_cast<float>(x) / static_cast<float>(dst_w - 1)) : 0.0F;
+                const float sx_f = std::clamp((cu0 + nx * span_u) * src_max_x, 0.0F, src_max_x);
+                const int x0 = static_cast<int>(sx_f);
+                const int x1 = std::min(x0 + 1, src.width - 1);
+                const float fx = sx_f - static_cast<float>(x0);
+
+                const std::uint8_t* p00 = srow0 + static_cast<std::size_t>(x0) * 4ULL;
+                const std::uint8_t* p10 = srow0 + static_cast<std::size_t>(x1) * 4ULL;
+                const std::uint8_t* p01 = srow1 + static_cast<std::size_t>(x0) * 4ULL;
+                const std::uint8_t* p11 = srow1 + static_cast<std::size_t>(x1) * 4ULL;
+
+                const float w00 = (1.0F - fx) * (1.0F - fy);
+                const float w10 = fx * (1.0F - fy);
+                const float w01 = (1.0F - fx) * fy;
+                const float w11 = fx * fy;
+
+                std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                for (int c = 0; c < 4; ++c) {
+                    const float val = w00 * static_cast<float>(p00[c]) +
+                                      w10 * static_cast<float>(p10[c]) +
+                                      w01 * static_cast<float>(p01[c]) +
+                                      w11 * static_cast<float>(p11[c]);
+                    dp[c] = static_cast<std::uint8_t>(std::clamp(std::lround(val), 0L, 255L));
+                }
+            }
+        }
+        out = std::move(dst);
+    }
+
     void composite_transition_frame(
         const RgbaFrame& primary,
         const RgbaFrame* partner,

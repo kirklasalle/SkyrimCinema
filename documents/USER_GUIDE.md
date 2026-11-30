@@ -1,7 +1,7 @@
 # Skyrim Cinema — User Guide
 
 <p align="center">
-  <img src="../docs/assets/workflow-guide-banner.jpg" alt="Skyrim Cinema 4-Step Studio Workflow: Configure, Record, Edit (NLE), Export" width="100%" />
+  <img src="assets/workflow-guide-banner.jpg" alt="Skyrim Cinema 4-Step Studio Workflow: Configure, Record, Edit (NLE), Export" width="100%" />
 </p>
 
 Welcome to **Skyrim Cinema** — an in-game DX11 Director Studio and Non-Linear Editor (NLE) running inside **The Elder Scrolls V: Skyrim Special Edition (`1.7.104.0`)** via **SKSE64 (`2.3.1`)**. Record synchronized `1080p` H.264 video and `48 kHz` stereo WASAPI game audio, cut and sequence takes on a resizable non-destructive timeline with live audio monitoring, and export finished MP4 movies directly inside the game.
@@ -83,20 +83,25 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 3. Press **`Shift+F7`** to pause/resume if you want to skip dead air, and **`Shift+F10`** to save the finished take.
 
 <p align="center">
-  <img src="../docs/screenshots/SkyrimCinema_In-Game_notifications_02.png" alt="In-game compact REC status pill" width="48%" />
+  <img src="screenshots/SkyrimCinema_In-Game_notifications_02.png" alt="In-game compact REC status pill" width="48%" />
   &nbsp;
-  <img src="../docs/screenshots/SkyrimCinema_In-Game_notifications_03.png" alt="In-game REC SAVED toast notification" width="48%" />
+  <img src="screenshots/SkyrimCinema_In-Game_notifications_03.png" alt="In-game REC SAVED toast notification" width="48%" />
 </p>
 
-### Step 3 — Edit & Monitor Live (`Edit (NLE)` Tab)
+### Step 3 — Edit & Cut Multi-Camera Views (`Edit (NLE)` Tab)
 1. Switch to **Edit (NLE)** and browse takes in the **Media Bin**.
-2. Click **`+`** next to a take to append it to **V1 VID / A1 AUD**, or load it into the **Source Monitor**, scrub/mark **`I`** / **`O`**, and insert trimmed segments.
-3. Scrub or press **`Space` / `L`** to preview **Program (Timeline)** with **`Safe Guides`**, transitions (`Cut`, `Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), per-clip speed (`0.25x–4.0x`), opacity, and **live 48 kHz WASAPI audio monitoring** (**`Monitor Audio`** toggle + **`Vol 0%–150%`** slider).
-4. Split clips (`C`), duplicate (`Dup`), reorder, inspect real decoded **`A1 AUD`** waveform bars, and save/load `.json` projects anytime.
+2. Click **`+`** next to a take to append it to **V1 VID / A1 AUD**, or load it into the **Source Monitor**.
+3. **Use the Video Monitor Camera Views bar (`[1] wide`, `[2] speaker-a`, `[3] speaker-b`, `[4] shoulder` or keys `1`–`4`):**
+   - Play a few seconds, then click **`A: Cut & Continue`** (`A`): it appends `[In .. Playhead]` on that camera to Timeline `V1` and automatically advances `In` to where your cut ended.
+   - Click the next camera (`[2] speaker-a`), continue playing/cutting, and repeat until your scene is assembled cleanly across angles!
+   - In **Program (Timeline)** mode, enable **`Live Cut`** to split and switch cameras dynamically at the playhead by clicking any camera button.
+   - Need real 3D geometry for an alternate angle (not just virtual FOV crop framing)? Click **`Shoot 3D`** on that camera to record a `<take>__<cam>.mp4` angle pass using Skyrim's `FreeCameraState` + `.screplay` v2 actor replay, or click **`Link...`** to bind any recorded MP4 in your Media Bin!
+4. Scrub or press **`Space` / `L`** to preview **Program (Timeline)** with **`Safe Guides`**, transitions (`Cut`, `Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), per-clip speed (`0.25x–4.0x`), opacity, and **live 48 kHz WASAPI audio monitoring** (**`Monitor Audio`** toggle + **`Vol 0%–150%`** slider).
+5. Split clips (`C`), duplicate (`Dup`), reorder, inspect real decoded **`A1 AUD`** waveform bars, and save/load `.json` projects anytime.
 
 ### Step 4 — Export (`Export` Tab)
 1. Switch to **Export**, verify filename/folder, output resolution (`720p` / `1080p` / `1440p`), framerate, encoder (`MP4 (H.264 + AAC)` or `PNG Sequence`), and **`Include Game Audio`** checkbox.
-2. Click **Export** and watch real-time frame/progress telemetry until **`Done`** appears.
+2. Click **Export** — `VideoExporter` automatically uses recorded 3D angle `.mp4`s (or renders virtual FOV framing crops) while keeping master `48 kHz` AAC audio continuous across every cut until **`Done`** appears.
 
 ---
 
@@ -104,19 +109,19 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 
 ### Edit (NLE) Workspace
 
-![Edit (NLE) Workspace](../docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png)
+![Edit (NLE) Workspace](screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png)
 
 - **Left Pane — Media Bin:** Lists every captured MP4 take with duration, file size, format tag (`MP4 1080p`), filter box (`Filter takes...`), **`+`** append button, inline **`Ren`** (rename) / **`Del`** (safe cache invalidation + disk delete with confirmation) / **`Folder`** actions, plus the built-in `demo-take-01` synthetic clip.
-- **Top-Right Pane — Dual Video Monitor:** Switch instantly between **Source** and **Program (Timeline)** preview, toggle broadcast **Safe Guides** (`4:3` / title-safe / action-safe frames), **Pop-Out** into a floating window, toggle **Monitor Audio**, adjust **Vol (`0%–150%`)**, and operate transport controls (`|<`, `J`, `K`, `L`, `-1f`, `+1f`, `Space`, `>|`).
+- **Top-Right Pane — Dual Video Monitor & Camera Views Bar:** Switch instantly between **Source** and **Program (Timeline)** preview, toggle broadcast **Safe Guides** (`4:3` / title-safe / action-safe frames), **Pop-Out**, toggle **Monitor Audio**, adjust **Vol (`0%–150%`)**, click **Camera View buttons (`[1]–[4]`)** directly above the video frame (with **`Live Cut`**, **`Live Cam`**, **`Shoot 3D`**, and **`Link...`** controls), operate transport (`|<`, `J`, `K`, `L`, `-1f`, `+1f`, `Space`, `>|`), and cut continuously with **`A: Cut & Continue`**.
 - **Bottom Pane — Dual Track Timeline (`V1 VID` / `A1 AUD`):**
   - Top toolbar: `C: Split`, `Dup`, `Del`, `Undo`, `Redo`, zoom scale (`px/s`), `Snap`, `Save Proj`, `Load Proj`.
-  - Clip inspector row: exact clip `In` / `Out`, speed (`Spd`), video opacity (`Opac`), clip audio volume (`Vol`), `Mute` toggle, `Start FX` and `End FX` transition selectors & durations.
-  - Visual tracks: **`V1 VID`** displays proportional clip blocks with transition indicators; **`A1 AUD`** renders the decoded `48 kHz` audio amplitude waveform directly beneath each video block.
+  - Clip inspector row: exact clip `In` / `Out`, **`Cam`** selector, speed (`Spd`), video opacity (`Opac`), clip audio volume (`Vol`), `Mute` toggle, `Start FX` and `End FX` transition selectors & durations.
+  - Visual tracks: **`V1 VID`** displays proportional clip blocks with camera badges and transition indicators; **`A1 AUD`** renders the decoded `48 kHz` audio amplitude waveform directly beneath each video block.
 
 ### Settings & Hotkey Conflict Inspector
 
 <p align="center">
-  <img src="../docs/screenshots/SkyrimCinema_Director-NLE_Settings_01.png" alt="Settings tab showing live hotkey editor, ControlMap conflict scanner, storage cap, and camera profiles" width="90%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_Settings_01.png" alt="Settings tab showing live hotkey editor, ControlMap conflict scanner, storage cap, and camera profiles" width="90%" />
 </p>
 
 - **Hotkey Binding & Re-scan:** Rebind Toggle, Start, Pause, and Stop hotkeys using live conflict checks against Skyrim's active `ControlMap` bindings (`Scanned 56 Skyrim ControlMap keyboard bindings`).
@@ -130,15 +135,15 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 Every panel in **Skyrim Cinema** supports free resizing (`Edge/Corner` drag handles) so you can adapt the workspace to ultrawide or `1080p` monitors, or detach the **Video Monitor** completely onto its own floating window:
 
 <p align="center">
-  <img src="../docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png" alt="Expanded resizable NLE workspace showing wider timeline and multi-clip waveforms" width="48%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_EditNLE_Resizable_02.png" alt="Expanded resizable NLE workspace showing wider timeline and multi-clip waveforms" width="48%" />
   &nbsp;
-  <img src="../docs/screenshots/SkyrimCinema_Director-NLE_EditNLE_pop-out_03.png" alt="Floating Pop-Out Video Monitor alongside the docked timeline" width="48%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_EditNLE_pop-out_03.png" alt="Floating Pop-Out Video Monitor alongside the docked timeline" width="48%" />
 </p>
 
 While closed (`Shift+F8`), compact corner telemetry keeps you informed without breaking immersion:
 
 <p align="center">
-  <img src="../docs/screenshots/SkyrimCinema_In-Game_notifications_01.png" alt="Paused recording telemetry strip while overlay is closed" width="60%" />
+  <img src="screenshots/SkyrimCinema_In-Game_notifications_01.png" alt="Paused recording telemetry strip while overlay is closed" width="60%" />
 </p>
 
 ---
@@ -146,7 +151,7 @@ While closed (`Shift+F8`), compact corner telemetry keeps you informed without b
 ## 6. Media Bin File Management
 
 - **Rename (`Ren`):** Renames the `.mp4` and companion `.json` manifest cleanly on disk and updates active clip references.
-- **Delete (`Del`):** Prompts for confirmation; if approved, **synchronously invalidates and closes all cached Media Foundation video/audio handles (`VideoPlayer::invalidate_file` + `AudioPlaybackEngine::invalidate_file`)** before removing files from disk so Windows never hits sharing-violation locks, and warns clearly if a take is currently referenced on the active timeline.
+- **Delete (`Del`):** Prompts for confirmation; if approved, **synchronously invalidates and closes all cached Media Foundation video/audio handles (`VideoPlayer::invalidate_file` + `AudioPlaybackEngine::invalidate_file`)** before removing files (including any attached `<take>__<cam>.mp4` angle passes and `.screplay` files) so Windows never hits sharing-violation locks, and warns clearly if a take is currently referenced on the active timeline.
 - **Open Folder (`Folder`):** Opens the active `Takes\` directory directly in Windows Explorer.
 
 ---
@@ -154,13 +159,13 @@ While closed (`Shift+F8`), compact corner telemetry keeps you informed without b
 ## 7. Exporting Finished Movies
 
 <p align="center">
-  <img src="../docs/screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png" alt="Active Media Foundation export progress bar and telemetry" width="48%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png" alt="Active Media Foundation export progress bar and telemetry" width="48%" />
   &nbsp;
-  <img src="../docs/screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png" alt="Completed H.264 MP4 export with unique filename generation" width="48%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png" alt="Completed H.264 MP4 export with unique filename generation" width="48%" />
 </p>
 
 - **Automatic Filename Collision Protection:** Exports auto-increment filenames cleanly (`SkyrimCinemaExport.mp4`, `SkyrimCinemaExport (1).mp4`, etc.) unless **Overwrite Existing** is explicitly enabled.
-- **Audio + Transitions:** Exports render timeline transitions (`Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`) in both H.264 video frames and mixed `48 kHz` AAC stereo audio tracks.
+- **Multi-Cam, Audio & Transitions:** Exports render timeline transitions (`Cross Dissolve`, `Fade Black`, `Fade White`, `Dip Black`, `Wipe Left/Right`), switch cleanly across recorded per-angle `.mp4` passes or virtual FOV framing, and mix continuous `48 kHz` AAC stereo audio tracks.
 
 ---
 
@@ -170,10 +175,10 @@ All four verification videos below were recorded and exported directly inside Sk
 
 | Test | Milestone | Captured Output |
 | --- | --- | --- |
-| **Test 1** | First End-to-End H.264 Capture & NLE Export | [![Test 1 Video](../docs/assets/demo-test1-poster.png)](../docs/assets/demo-test1-video-capture.mp4) |
-| **Test 2** | Full WASAPI Process Loopback Audio + AAC Export | [![Test 2 Video](../docs/assets/demo-test2-poster.png)](../docs/assets/demo-test2-audio-nle-export.mp4) |
-| **Test 3** | Fresh Skyrim SE `1.7.104.0` Verification I | [![Test 3 Video](../docs/assets/demo-test3-poster.png)](../docs/assets/demo-test3-fresh-install-1.mp4) |
-| **Test 4** | Fresh Skyrim SE `1.7.104.0` Verification II | [![Test 4 Video](../docs/assets/demo-test4-poster.png)](../docs/assets/demo-test4-fresh-install-2.mp4) |
+| **Test 1** | First End-to-End H.264 Capture & NLE Export | [![Test 1 Video](assets/demo-test1-poster.png)](assets/demo-test1-video-capture.mp4) |
+| **Test 2** | Full WASAPI Process Loopback Audio + AAC Export | [![Test 2 Video](assets/demo-test2-poster.png)](assets/demo-test2-audio-nle-export.mp4) |
+| **Test 3** | Fresh Skyrim SE `1.7.104.0` Verification I | [![Test 3 Video](assets/demo-test3-poster.png)](assets/demo-test3-fresh-install-1.mp4) |
+| **Test 4** | Fresh Skyrim SE `1.7.104.0` Verification II | [![Test 4 Video](assets/demo-test4-poster.png)](assets/demo-test4-fresh-install-2.mp4) |
 
 ---
 
