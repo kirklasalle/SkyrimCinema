@@ -243,6 +243,7 @@ void DirectorUI::shutdown() noexcept {
       (void)stop_recording(false, &stop_msg);
     }
     audio_capture_.stop();
+    audio_playback_.shutdown();
     video_exporter_.shutdown();
     video_player_.shutdown();
     std::uint64_t dummy_bytes = 0;
@@ -1073,6 +1074,7 @@ void DirectorUI::delete_take_files(int take_index) {
 
   if (!target.mp4_path.empty()) {
     video_player_.invalidate_file(target.mp4_path);
+    audio_playback_.invalidate_file(target.mp4_path);
   }
 
   std::vector<std::string> remove_errors;
@@ -1743,6 +1745,36 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
 
   source_transport_.advance(delta_seconds);
   sequence_transport_.advance(delta_seconds);
+
+  {
+    const auto &active_tr =
+        preview_sequence_mode_ ? sequence_transport_ : source_transport_;
+    const bool steady_1x_forward =
+        panel_open &&
+        (active_tr.direction() == ShuttleDirection::forward) &&
+        (std::abs(active_tr.rate() - 1.0) < 0.05);
+    if (steady_1x_forward) {
+      std::vector<AudioPlaybackTake> ap_takes;
+      ap_takes.reserve(takes_.size());
+      for (const auto &t : takes_) {
+        if (!t.mp4_path.empty()) {
+          ap_takes.push_back(AudioPlaybackTake{t.id, t.mp4_path});
+        }
+      }
+      audio_playback_.set_takes(std::move(ap_takes));
+      audio_playback_.set_sequence(sequence_);
+      std::string src_id;
+      if (!preview_sequence_mode_ && selected_source_take_ >= 0 &&
+          selected_source_take_ < static_cast<int>(takes_.size())) {
+        src_id = takes_[static_cast<std::size_t>(selected_source_take_)].id;
+      }
+      audio_playback_.update_playback_state(
+          true, preview_sequence_mode_, std::move(src_id),
+          active_tr.playhead(), monitor_volume_, monitor_muted_);
+    } else {
+      audio_playback_.stop();
+    }
+  }
 
   const ImGuiIO &io = ImGui::GetIO();
   const float width = std::min(1260.0F, io.DisplaySize.x * 0.92F);
@@ -2532,6 +2564,26 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
     if (ImGui::SmallButton("L")) {
       monitor_size_preset_ = 2;
     }
+  }
+
+  ImGui::SameLine();
+  bool audio_on = !monitor_muted_;
+  if (ImGui::Checkbox("Monitor Audio", &audio_on)) {
+    monitor_muted_ = !audio_on;
+    if (monitor_muted_) {
+      audio_playback_.stop();
+    }
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Play live 48 kHz WASAPI monitor audio during 1x forward playback");
+  }
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(86.0F);
+  float mon_vol_pct = monitor_volume_ * 100.0F;
+  if (ImGui::SliderFloat("##MonitorVol", &mon_vol_pct, 0.0F, 150.0F,
+                         "Vol %.0f%%")) {
+    monitor_volume_ = std::clamp(mon_vol_pct / 100.0F, 0.0F, 1.5F);
   }
 
   const float transport_reserve = 82.0F;

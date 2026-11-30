@@ -231,18 +231,20 @@ cmake --preset skse-release && cmake --build --preset skse-release && ctest --pr
 
 ## Roadmap: Tracks B–E
 
-Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) and [ROADMAP.md](ROADMAP.md):
+Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](docs/TRACKS_B_TO_E_PLAN.md) and [ROADMAP.md](ROADMAP.md):
 
-- **Track B — Live NLE Audio Monitoring (`WASAPI Render`):** Real-time 48 kHz playback through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, and transition fades.
+- **Track B — Live NLE Audio Monitoring (`WASAPI Render`) [Completed]:** Real-time 48 kHz playback (`AudioPlaybackEngine` + `mix_timeline_pcm_window`) through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, transition fades, and live **Monitor Audio** toggle + **Vol `0%–150%`** gain slider.
 - **Track C — Phase 1C Live Multi-Camera Actor Replay:** Game update producer -> lock-free `SpscQueue` -> `ReplayBuffer` (`>= 33,333 us` cadence, SLERP) capturing Player + up to 3 NPCs into `.screplay` v2 for post-take rig switching (`wide`, `speaker-a`, `speaker-b`, `shoulder`).
 - **Track D — Creator Finishing &amp; Exports Manager:** In-panel rendered export browser &amp; two-step delete, master fade-in/out curves, audio ducking, and title/lower-third burn-in compositing.
 - **Track E — Direct-Install &amp; Local MO2 Release Packaging:** Versioned `.zip` release script (`SkyrimCinema.dll`, profiles, launcher, `SHA256SUMS.txt`) for Direct Steam &amp; local MO2 archive installs (**no Nexus Mods**).
 
 ---
 
-## Architecture &amp; Licensing
+## Documentation &amp; Architecture
 
-- [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E, excluding Nexus Mods)
-- [RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, and Media Foundation / WASAPI ADRs
+- [User Guide](documents/USER_GUIDE.md) — End-user setup, hotkeys, 4-step studio workflow, UI manual, showcase gallery, and troubleshooting
+- [Developer Guide](documents/DEVELOPER_GUIDE.md) — C++20 layered architecture diagrams, module map, threading &amp; COM/MF contracts, CMake presets, and testing guide
+- [TRACKS_B_TO_E_PLAN.md](docs/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E, excluding Nexus Mods)
+- [RD_ARCHITECTURE_DECISIONS.md](docs/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, and Media Foundation / WASAPI ADRs
 - [ROADMAP.md](ROADMAP.md) — Original staged filmmaking design specification &amp; milestone log
 - [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT license and static dependency attributions (CommonLibSSE-NG, Dear ImGui, nlohmann/json, spdlog, fmt, rapidcsv)

@@ -72,7 +72,10 @@ This living Research & Development document records the resolved architectural d
 - **Process-Isolated Game Audio (`GameAudioCapture`):**
   - Uses Win10 2004+ / Win11 `ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, ...)` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` targeting `GetCurrentProcessId()`, isolating Skyrim audio cleanly without capturing desktop voice chat, browsers, or system notifications.
 - **Synchronous File-Lock Hygiene & Pre-Unload Shutdown:**
-  - Deleting an actively previewed take synchronously waits (`invalidate_file`) until `VideoPlayer`'s decoder thread closes its `IMFSourceReader` handle before `std::filesystem::remove`.
+  - Deleting an actively previewed take synchronously waits (`invalidate_file`) until both `VideoPlayer`'s decoder thread and `AudioPlaybackEngine`'s WASAPI audio cache release any open handles before `std::filesystem::remove`.
   - Window subclassing handles `WM_CLOSE` and `WM_DESTROY` (`shutdown_overlay_resources`) so active takes finalize cleanly and all background threads join **before** `DLL_PROCESS_DETACH` loader-lock constraints apply.
+- **Live WASAPI NLE Audio Monitoring (`AudioPlaybackEngine` — Track B):**
+  - Uses shared-mode WASAPI render (`IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eConsole)`, `48 kHz` 16-bit stereo PCM with `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`) fed by a dedicated background thread caching up to 4 decoded takes and mixing timeline frames (`mix_timeline_pcm_window`) strictly during steady `1.0x` forward playback (`Space` or single `L`).
+  - Flushes the render ring buffer (`IAudioClient::Stop` + `Reset`) instantaneously on pause, reverse, fast-shuttle (`> 1x`), scrubbing/drift (`> 220 ms`), panel close, or shutdown, and recovers cleanly from `AUDCLNT_E_DEVICE_INVALIDATED`.
 - **Distribution Scope (No Nexus Mods):**
-  - Private GitHub repository supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.
+  - Private GitHub repository supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`docs/TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.

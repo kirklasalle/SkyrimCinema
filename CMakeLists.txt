@@ -55,6 +55,7 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
 
     add_library(skyrim_cinema_media STATIC
         "src/audio_capture.cpp"
+        "src/audio_playback.cpp"
         "src/video_compositor.cpp"
         "src/video_recorder.cpp"
         "src/video_player.cpp"

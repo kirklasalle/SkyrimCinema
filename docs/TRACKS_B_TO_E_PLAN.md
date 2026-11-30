@@ -18,9 +18,10 @@ Before Tracks B–E begin, the following foundation is built cleanly under MSVC 
 
 ---
 
-## Track B — Live NLE Audio Monitoring (`WASAPI Render`)
+## Track B — Live NLE Audio Monitoring (`WASAPI Render`) [COMPLETED]
 
-**Goal:** Hear timeline audio during live NLE playback inside Skyrim before exporting.
+**Goal:** Hear timeline audio during live NLE playback inside Skyrim before exporting.  
+**Implemented:** `AudioPlaybackEngine` (`include/skyrim_cinema/audio_playback.h`, `src/audio_playback.cpp`), `DirectorUI` live audio transport sync + Monitor Audio toggle & Vol slider (`0%–150%`), synchronous file invalidation alongside `VideoPlayer`, and `track_b_live_audio_playback_tests` in `tests/director_tests.cpp`.
 
 ### Architecture
 1. **`AudioPlaybackEngine` (`include/skyrim_cinema/audio_playback.h`, `src/audio_playback.cpp`):**

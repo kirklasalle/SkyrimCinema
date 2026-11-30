@@ -1,4 +1,5 @@
 #include "skyrim_cinema/preflight.h"
+#include "skyrim_cinema/audio_playback.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 #include "skyrim_cinema/jkl_transport.h"
@@ -966,6 +967,98 @@ namespace
                     "Export with include_game_audio=false must produce a video-only MP4.");
         }
     }
+
+    void track_b_live_audio_playback_tests(const std::filesystem::path& directory)
+    {
+        // Deterministic PCM buffers: 48 kHz stereo for 2.0 seconds (96,000 frames).
+        constexpr std::size_t kFrames2s = 48000U * 2U;
+        std::vector<std::int16_t> pcm_a(kFrames2s * 2U, 10000);
+        std::vector<std::int16_t> pcm_b(kFrames2s * 2U, 20000);
+        // Ramp take for speed check: amplitude = frame index mod 10000.
+        std::vector<std::int16_t> pcm_ramp(kFrames2s * 2U, 0);
+        for (std::size_t f = 0; f < kFrames2s; ++f) {
+            const auto v = static_cast<std::int16_t>(f % 10000U);
+            pcm_ramp[f * 2U] = v;
+            pcm_ramp[f * 2U + 1U] = v;
+        }
+
+        auto lookup = [&](const std::string& id) -> const std::vector<std::int16_t>* {
+            if (id == "take-a") {
+                return &pcm_a;
+            }
+            if (id == "take-b") {
+                return &pcm_b;
+            }
+            if (id == "take-ramp") {
+                return &pcm_ramp;
+            }
+            return nullptr;
+        };
+
+        // 1. Cross-dissolve, fade_black, dip_black, mute, and master clamp checks.
+        EditSequence seq;
+        seq.append(EditClip{"c1", "take-a", 2s, 0s, 1s, "wide", "A", 1.0, 1.0F, 1.0F, false,
+                            {TransitionType::fade_black, 200ms}, {}});
+        seq.append(EditClip{"c2", "take-b", 2s, 0s, 1s, "close", "B", 1.0, 1.0F, 1.0F, false,
+                            {TransitionType::cross_dissolve, 200ms},
+                            {TransitionType::dip_black, 200ms}});
+
+        std::vector<std::int16_t> out;
+
+        // Master mute must zero output cleanly.
+        mix_timeline_pcm_window(seq, 500ms, 480U, lookup, 1.0F, true, out);
+        require(out.size() == 960U && out[0] == 0 && out[959] == 0,
+                "Master mute must produce exact silence.");
+
+        // Fade black start at t=0 -> near 0, midpoint t=100ms -> ~5000.
+        mix_timeline_pcm_window(seq, 0s, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0]) < 100, "fade_black start at t=0 must attenuate near zero.");
+        mix_timeline_pcm_window(seq, 100ms, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0] - 5000) < 250, "fade_black midpoint must sit near 50% gain.");
+
+        // Cross-dissolve midpoint at t=1100ms (100ms into 200ms dissolve): 0.5*10000 + 0.5*20000 = 15000.
+        mix_timeline_pcm_window(seq, 1100ms, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0] - 15000) < 300,
+                "cross_dissolve midpoint must blend outgoing take-a and incoming take-b cleanly.");
+
+        // Dip-to-black midpoint at t=1900ms (100ms into final 200ms dip_black): ~0 amplitude.
+        mix_timeline_pcm_window(seq, 1900ms, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0]) < 250, "dip_black midpoint must dip audio near silence.");
+
+        // Clamp check with 2.0x master volume on +20000 PCM -> clamped to 32767.
+        mix_timeline_pcm_window(seq, 1400ms, 8U, lookup, 2.0F, false, out);
+        require(out[0] == 32767 && out[1] == 32767,
+                "Master boost beyond int16 max must saturate cleanly at 32767.");
+
+        // 2. Speed 2.0x source_time progression + clip mute.
+        EditSequence ramp_seq;
+        ramp_seq.append(EditClip{"r1", "take-ramp", 2s, 0s, 1s, "wide", "Ramp", 2.0, 1.0F, 1.0F, false, {}, {}});
+        mix_timeline_pcm_window(ramp_seq, 100ms, 4U, lookup, 1.0F, false, out);
+        // At 100ms timeline with speed 2.0x -> source_time 200ms = frame 9600 mod 10000 = 9600.
+        require(std::abs(out[0] - 9600) < 100,
+                "Clip speed 2.0x must sample PCM at 2x source offset.");
+
+        EditSequence muted_seq;
+        muted_seq.append(EditClip{"r1", "take-ramp", 2s, 0s, 1s, "wide", "Ramp", 2.0, 1.0F, 1.0F, true, {}, {}});
+        mix_timeline_pcm_window(muted_seq, 100ms, 4U, lookup, 1.0F, false, out);
+        require(out[0] == 0 && out[1] == 0, "Clip mute must silence that clip cleanly.");
+
+        // 3. AudioPlaybackEngine lifecycle, file invalidation, and clean shutdown.
+        const auto dummy_mp4 = directory / "track_b_dummy_take.mp4";
+        {
+            std::ofstream f(dummy_mp4, std::ios::binary);
+            f << "not_a_real_mp4";
+        }
+        AudioPlaybackEngine engine;
+        engine.set_takes({{"take-a", dummy_mp4}});
+        engine.set_sequence(seq);
+        engine.update_playback_state(true, true, "", 0s, 1.0F, false);
+        std::this_thread::sleep_for(25ms);
+        engine.invalidate_file(dummy_mp4);
+        engine.stop();
+        engine.shutdown();
+        require(!engine.is_playing(), "AudioPlaybackEngine must not report playing after stop/shutdown.");
+    }
 }
 
 int main()
@@ -992,6 +1085,8 @@ int main()
         std::cout << "PASS: Media Foundation H.264 MP4 encode, scrubbed decode, and MP4/PNG sequence export\n";
         audio_aac_and_export_protection_roundtrip(directory);
         std::cout << "PASS: AAC 48kHz audio muxing, waveform extraction, mixed audio export, and unique filenames\n";
+        track_b_live_audio_playback_tests(directory);
+        std::cout << "PASS: Live WASAPI NLE audio mix curves, speed scaling, invalidation, and clean shutdown\n";
         if (owns_directory) {
             std::filesystem::remove_all(directory);
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "skyrim_cinema/audio_capture.h"
+#include "skyrim_cinema/audio_playback.h"
 #include "skyrim_cinema/camera_profiles.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
@@ -109,7 +110,16 @@ namespace skyrim_cinema
         bool stop_recording(bool interrupted_full = false, std::string* out_message = nullptr);
         bool toggle_recording_pause(std::string* out_message = nullptr);
 
-        void sync_panel_flag(bool open) noexcept { panel_open_ref_ = open; }
+        void sync_panel_flag(bool open) noexcept
+        {
+            panel_open_ref_ = open;
+            if (!open) {
+                try {
+                    audio_playback_.stop();
+                } catch (...) {
+                }
+            }
+        }
         [[nodiscard]] bool consume_requested_panel_open(bool& out_open) noexcept
         {
             if (!panel_open_request_pending_) {
@@ -270,10 +280,13 @@ namespace skyrim_cinema
 
         // Embedded Stage 2 Media Foundation engine
         GameAudioCapture audio_capture_{};
+        AudioPlaybackEngine audio_playback_{};
         VideoRecorder video_recorder_{};
         VideoPlayer video_player_{};
         VideoExporter video_exporter_{};
         bool overwrite_existing_export_{false};
+        float monitor_volume_{1.0F};
+        bool monitor_muted_{false};
 
         // Assigned-key conflict analysis & interactive resolution
         std::vector<GameKeyBinding> game_key_bindings_;
