@@ -44,20 +44,23 @@ Skyrim Cinema was built, tuned, and verified live on **Kirk Allen LaSalle's 2014
 | **Audio** | Realtek High Definition Audio |
 
 - **Why It Runs Fast on 4 Cores & 4 GB VRAM:** Capture runs directly off Skyrim's GPU backbuffer via a tiny 3-slot staging ring (~`24 MB`) straight into inbox Windows Media Foundation H.264 + AAC—achieving **0 dropped frames across 1,938 `1080p30` frames and 3,815,520 WASAPI audio frames** in live testing!
+- **Proven Concurrent Background Export + Live Playback:** On this exact 4C/4T + 4 GB VRAM rig inside live Skyrim SE, **Skyrim Cinema** simultaneously streams a `960×540` Pop-Out multi-cam monitor at `[FWD 1x]` with live `48 kHz` WASAPI `Monitor Audio` (`Vol 100%`) **while** background-encoding a **`03:10.87` (`5,726`-frame, ~`367.9 MiB`) `1080p @ 30fps` + AAC** export (`SkyrimCinemaExport_Long_test.mp4`).
 - **Best Workflow for Legacy Systems:** Treat Skyrim Cinema as a **quick, short-take studio** (`15s–120s` takes at `720p`, `1080p @ 30fps`, or native `1920×1200 (16:10)`), assemble cuts via `[1]–[4]` + `A: Cut & Continue`, add Master Fades or a Lower-Third Title, and export cleanly in seconds.
 
 ### Option A — Direct Steam Installation
 
-1. Copy the release `SKSE\Plugins\` folder (`SkyrimCinema.dll`, `skyrim_cinema_profiles\`, etc.) into your game's `Data\` directory:
+1. Build `skse-release` or run `scripts\package_release.ps1` to generate `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` (verify integrity against `SHA256SUMS.txt`).
+2. Extract the archive's `Data\` folder directly into your Skyrim directory (containing `SkyrimCinema.dll` and built-in `profiles\*.json`):
    ```text
    <Skyrim Special Edition>\Data\SKSE\Plugins\SkyrimCinema.dll
+   <Skyrim Special Edition>\Data\SKSE\Plugins\SkyrimCinema\profiles\*.json
    ```
-2. Launch Skyrim via `skse64_loader.exe` (with Steam running).
-3. Load into a save (or reach the Main Menu) and press **`Shift+F8`** to open the **Director NLE** overlay.
+3. Launch Skyrim via `skse64_loader.exe` (with Steam running).
+4. Load into a save (or reach the Main Menu) and press **`Shift+F8`** to open the **Director NLE** overlay.
 
-### Option B — Local Mod Organizer 2 (MO2) Installation
+### Option B — Local Mod Organizer 2 (MO2) Manual Archive Installation
 
-1. Package or extract the local archive into your MO2 `mods\Skyrim Cinema\` folder so `SKSE\Plugins\SkyrimCinema.dll` sits directly under the mod root.
+1. In Mod Organizer 2, choose **Install a new mod from an archive...** and select **`SkyrimCinema-v0.1.0-ae1.7.104.zip`** (or extract `Data\SKSE\Plugins\*` directly under `mods\Skyrim Cinema\SKSE\Plugins\`). No Nexus Mods or FOMOD installer is needed.
 2. Enable **Skyrim Cinema** in MO2's left pane alongside **Address Library V5**.
 3. Run **SKSE** from MO2's executable dropdown.
 
@@ -82,6 +85,14 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 
 > [!TIP]
 > You can type freely into **every** text input box inside the overlay (custom take names, filter search, profile names, project filenames, export paths) — the Win32 `ToUnicode` hook routes full keyboard input directly to Dear ImGui while blocking Skyrim camera/movement input.
+
+### Filmmaker's Reference — Scope B In-Panel NLE Shortcuts (Zero Gameplay Conflict)
+
+Inside **Settings**, **Scope B** gives filmmakers single-key and modified editing shortcuts active only while the NLE panel is open, beneath live-audited `CLEAN` Scope A global hotkeys:
+
+<p align="center">
+  <img src="screenshots/SkyrimCinema_Settings_ScopeB_Filmmaker_Shortcuts.jpg" alt="For Filmmakers — Scope B In-Panel NLE Shortcuts highlighted inside Settings tab" width="90%" />
+</p>
 
 ---
 
@@ -178,6 +189,14 @@ While closed (`Shift+F8`), compact corner telemetry keeps you informed without b
   <img src="screenshots/SkyrimCinema_Director-NLE_Export__Rendering_02.png" alt="Active Media Foundation export progress bar and telemetry" width="48%" />
   &nbsp;
   <img src="screenshots/SkyrimCinema_Director-NLE_Export__Render_complete_03.png" alt="Completed H.264 MP4 export with unique filename generation" width="48%" />
+</p>
+
+### Concurrent Background Rendering + Pop-Out Multi-Cam Playback
+
+You can keep previewing and auditing cuts in your detached resizable **Pop-Out Video Monitor** with live **`Monitor Audio`** (`Vol 100%`) while `VideoExporter` renders a multi-minute `1080p @ 30fps + 48 kHz AAC` movie (`SkyrimCinemaExport_Long_test.mp4`, `03:10.87`, `5,726` frames) cleanly in the background:
+
+<p align="center">
+  <img src="screenshots/SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg" alt="Background 03:10.87 1080p30+AAC export running simultaneously with detached Pop-Out Video Monitor playback" width="90%" />
 </p>
 
 - **Resolutions & Short-Take Speed:** Supports `1280x720 (720p - Fast / Legacy)`, `1920x1080 (1080p - Balanced)`, native **`1920x1200 (16:10 Native)`**, `1440p`, and `4K`. Timeline zoom supports `Ctrl+=` / `Ctrl+-` or `Ctrl + MouseWheel` over the timeline.

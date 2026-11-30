@@ -27,6 +27,11 @@ All live captures, exports, WASAPI loopback/render tests, and NLE workflows in S
 Because Skyrim Cinema eliminates external screen-recorder duplication and avoids bloated third-party runtime stacks, the verified reference test machine achieved:
 
 - **Zero Dropped Frames at `1080p @ 30fps` + 48 kHz AAC:** Live verification (`SkyrimCinemaExport_test2.mp4` from `take-0002.mp4`) recorded **`1,938` video frames encoded with `0` dropped frames** and **`3,815,520` WASAPI game-audio frames** muxed cleanly alongside `SkyrimSE.exe 1.7.104.0` on a 4C/4T Haswell i5-4460 and GTX 1050 Ti (4 GB VRAM). (`SkyrimCinemaExport (1).mp4` similarly recorded `1,090` frames with `0` dropped frames and `2,056,800` WASAPI audio frames.)
+- **4-Way Concurrent In-Game Stress Proof (`SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg`):** Proven running **simultaneously** inside `SkyrimSE.exe 1.7.104.0` on the i5-4460 + GTX 1050 Ti (4 GB VRAM) reference workstation without crashing or exhausting VRAM/CPU:
+  1. Active live DX11 Skyrim gameplay viewport behind the overlay,
+  2. Background **`VideoExporter`** actively rendering **`SkyrimCinemaExport_Long_test.mp4`** (`03:10.87` / `5,726` total frames, ~`367.9 MiB` estimated `1920×1080 @ 30fps` `Balanced 16 Mbps` + `AAC 48 kHz`, captured mid-render at `16%`, `Rendering frame 969 / 5726`) alongside Quick Finishing and the `Rendered Exports (2)` manager,
+  3. Foreground detached, resizable **`Skyrim Cinema - Video Monitor`** actively playing back `take-0001` (`[CAM: wide 3D] PROGRAM: cut-1`, `[FWD 1x]` at `00:44.14 / 03:10.87`) with `Safe Guides` and `[1] wide *` / `[2] speaker-a` / `[3] speaker-b` / `[4] shoulder` + `Live Cut` / `Live Cam` / `Shoot 3D` / `Link...`, and
+  4. Live **`AudioPlaybackEngine`** monitoring (`Monitor Audio` enabled, `Vol 100%`) through Windows 48 kHz WASAPI shared render.
 - **Tiny Fixed Memory Budgets:**
   - **Phase 1C `.screplay` Ring (`ReplayBuffer`):** Fixed **`7,488,416` bytes (`~7.14 MiB`)** preallocated (`36,002` frames for 20 minutes @ 30 Hz), drained lock-free via `SpscQueue<SceneFrame, 256>`.
   - **DX11 GPU Footprint:** `3`-slot staging texture ring (~`24 MiB` at `1080p` BGRA) copying **before** ImGui overlay compositing + single `960×540` dynamic preview texture (~`2 MiB`).

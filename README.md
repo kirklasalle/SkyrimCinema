@@ -46,6 +46,20 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
 <table>
   <tr>
     <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_Settings_ScopeB_Filmmaker_Shortcuts.jpg">
+        <img src="documents/screenshots/SkyrimCinema_Settings_ScopeB_Filmmaker_Shortcuts.jpg" alt="For Filmmakers — Scope B In-Panel NLE Shortcuts (Zero Gameplay Conflict)" width="100%" />
+      </a>
+      <p><strong>For Filmmakers — Scope B In-Panel NLE Shortcuts</strong> — Annotated quick-reference cheat sheet inside <strong>Settings</strong> beneath verified <code>CLEAN</code> Scope A hotkeys: fast one-hand editing &amp; transport (<code>J/K/L</code>, <code>K+J/K+L</code> slow jog, <code>Space</code>, <code>Left/Right</code>, <code>Home/End</code>, <code>I/O</code>, <code>A</code> cut &amp; continue, <code>C</code> razor, <code>Delete</code>, <code>[ / ]</code> zoom, <code>1–4</code> camera switch, <code>Ctrl+Z/Y</code>, <code>Ctrl+D</code>, <code>Ctrl+S</code>, <code>Esc</code>) with zero gameplay conflict.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg">
+        <img src="documents/screenshots/SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg" alt="Concurrent Long Export + Detached Pop-Out Multi-Cam Playback on Legacy Hardware" width="100%" />
+      </a>
+      <p><strong>Concurrent 4-Way Workload on Legacy Hardware (i5-4460 + 4 GB GTX 1050 Ti)</strong> — Captured live in-game: background <strong>Export</strong> actively rendering <code>SkyrimCinemaExport_Long_test.mp4</code> (<code>03:10.87</code>, <code>5,726</code> frames, ~<code>367.9 MiB</code> <code>1080p30+AAC</code>, <code>16%</code> at frame <code>969/5726</code>) alongside <code>Rendered Exports (2)</code> while the detached resizable <strong>Pop-Out Video Monitor</strong> plays <code>take-0001</code> (<code>[FWD 1x]</code>, <code>Safe Guides</code>, live <code>Monitor Audio Vol 100%</code>, and clickable <code>[1] wide *</code>–<code>[4] shoulder</code> + <code>Live Cut</code> / <code>Shoot 3D</code> / <code>Link...</code>).</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <a href="documents/screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png">
         <img src="documents/screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png" alt="Edit NLE 3-Pane Workspace" width="100%" />
       </a>
@@ -187,10 +201,13 @@ Open the native Skyrim console (`~`) and enter **`scchelp`** to list all 28 non-
 
 > **Prerequisites:** Skyrim SE/AE **`1.7.104.0`**, **SKSE64 `2.3.1`**, and **Address Library for SKSE Plugins (Format V5 — `versionlib-1-7-104-0.bin`)**. Nexus Mods / Vortex packages are not provided.
 
-1. Build `skse-release` (see below) to produce [`build\skse-release\SkyrimCinema.dll`](CMakeLists.txt).
-2. Copy **only `SkyrimCinema.dll`** (never `.pdb`) and `profiles\*.json` into your game or local MO2 mod folder:
-   - **Direct Steam Install:** `<SkyrimSE>\Data\SKSE\Plugins\SkyrimCinema.dll`
-   - **Local MO2 Manual Mod:** `<MO2>\mods\Skyrim Cinema\SKSE\Plugins\SkyrimCinema.dll`
+1. Run the Track E release packager to build all 4 presets (`/W4 /WX`), verify zero-redistributable ABI hygiene (`dumpbin`: **3 SKSE exports**, **13 Windows inbox DLLs only**), and generate `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` + `SHA256SUMS.txt`:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.0"
+   ```
+2. Install from the generated zip archive (contains **only `SkyrimCinema.dll`**, zero `.pdb`, built-in `profiles\*.json`, docs, and verifier):
+   - **Direct Steam Install:** Extract `Data\` directly into `<SkyrimSE>\` (`Data\SKSE\Plugins\SkyrimCinema.dll` + `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`).
+   - **Local MO2 Manual Archive:** In Mod Organizer 2 choose *Install a new mod from an archive...* and select `SkyrimCinema-v0.1.0-ae1.7.104.zip` (clean `Data\` structure auto-detected, zero FOMOD scripts).
 3. Run the bundled preflight &amp; launch verifier:
    ```bat
    :: Run all 8 static/runtime/unit-test checks without launching Skyrim:
@@ -237,7 +254,7 @@ Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS
 - **Track B — Live NLE Audio Monitoring (`WASAPI Render`) [Completed]:** Real-time 48 kHz playback (`AudioPlaybackEngine` + `mix_timeline_pcm_window`) through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, transition fades, and live **Monitor Audio** toggle + **Vol `0%–150%`** gain slider.
 - **Track C — Phase 1C Live Multi-Camera Actor Replay & View Monitor [Completed]:** Game update producer (`SKSE::TaskInterface`) -> lock-free `SpscQueue` -> `ReplayBuffer` capturing Player + up to 3 NPCs into binary `.screplay` v2; clickable **`[1]–[4]` Camera View buttons** on the Video Monitor with **`A: Cut & Continue`**, **`Live Cut`**, **`Shoot 3D`** (`FreeCameraState`), **`Link...`**, virtual FOV framing preview, and per-angle/crop MP4 export with continuous master audio.
 - **Track D — Creator Finishing &amp; Exports Manager [Completed]:** In-panel **Rendered Exports Manager** (`Refresh`, `Open Exports Folder`, `Play`, two-step `Del`), synchronized **Master Fade-In/Out (`0.0s–3.0s`)** video + AAC audio curves, zero-dependency **Lower-Third Title Burn-In**, `1920x1200` (`16:10`) native resolution option, and `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` timeline zoom.
-- **Track E — Direct-Install &amp; Local MO2 Release Packaging:** Versioned `.zip` release script (`SkyrimCinema.dll`, profiles, launcher, `SHA256SUMS.txt`) for Direct Steam &amp; local MO2 archive installs (**no Nexus Mods**).
+- **Track E — Direct-Install &amp; Local MO2 Release Packaging [Completed]:** [`scripts/package_release.ps1`](scripts/package_release.ps1) validates all 4 CMake presets, runs `dumpbin` ABI/dependency hygiene checks (`3` SKSE exports, `13` inbox Windows DLLs), runs `--check-only`, and builds `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` + `SHA256SUMS.txt` (**zero `.pdb`**, **zero Nexus Mods**).
 
 ---
 
@@ -254,7 +271,7 @@ Rather than requiring a flagship workstation, **Skyrim Cinema** is purpose-built
 | **Storage** | Samsung SSD 850 EVO 250 GB, 860 EVO 500 GB, 870 EVO 250 GB (SATA SSD) &amp; Voyager S3 USB SATA SSD |
 | **Audio** | Realtek High Definition Audio (WASAPI Process Loopback + Shared Render) |
 
-> **Why It Delivers World-Class Efficiency on Legacy Hardware:** Zero external FFmpeg binaries, zero screen-recorder duplication—just a `3`-slot DX11 staging ring (~`24 MiB`), fixed `7.14 MiB` 20-minute `.screplay` telemetry buffer, `960×540` coalesced GPU preview cache (~`2 MiB`), allocation-free bitmap lower-third burn-ins, and Windows inbox Media Foundation (`H.264` + `48 kHz AAC`). Verified live on this exact rig at **`0` dropped frames across `1,938` `1080p30` frames and `3,815,520` WASAPI game-audio frames**!
+> **Why It Delivers World-Class Efficiency on Legacy Hardware:** Zero external FFmpeg binaries, zero screen-recorder duplication—just a `3`-slot DX11 staging ring (~`24 MiB`), fixed `7.14 MiB` 20-minute `.screplay` telemetry buffer, `960×540` coalesced GPU preview cache (~`2 MiB`), allocation-free bitmap lower-third burn-ins, and Windows inbox Media Foundation (`H.264` + `48 kHz AAC`). Verified live on this exact rig at **`0` dropped frames across `1,938` `1080p30` frames and `3,815,520` WASAPI game-audio frames** — and under **4-way simultaneous load** (`SkyrimSE.exe` DX11 + background `03:10.87` / `5,726`-frame ~`367.9 MiB` `1080p30+AAC` export + detached Pop-Out `[FWD 1x]` multi-cam monitor + live `48 kHz` WASAPI monitor audio)!
 
 ---
 

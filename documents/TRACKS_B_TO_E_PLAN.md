@@ -1,6 +1,6 @@
 # Skyrim Cinema — Engineering Plan: Tracks B–E
 
-**Status:** Active Roadmap (Post–Stage 2 & Track A)  
+**Status:** Tracks B–E Complete (`v0.1.0` Release Packaged & Verified)  
 **Target Runtime:** Steam Skyrim Special Edition / Anniversary Edition `1.7.104.0` · SKSE64 `2.3.1` · Address Library Format V5  
 **Distribution Scope:** Private GitHub repository, Direct Steam Installation, and Local Mod Organizer 2 Manual Archive Import.  
 **Explicit Exclusion:** **Nexus Mods**, Vortex NMM installers, and Nexus FOMOD metadata are **not** supported or bundled.
@@ -71,16 +71,17 @@ Before Tracks B–E begin, the following foundation is built cleanly under MSVC 
 2. **Timeline & Audio Finishing:**
    - Keyboard timeline zoom (`Ctrl+=` / `Ctrl+-`) and mouse-wheel zoom over `TimelineCanvasScroll`.
    - Master **Fade-In** / **Fade-Out** video & audio sliders (`0.0s–3.0s`) and simple **Music/Dialogue Auto-Ducking** threshold control on export.
-   - Lightweight RGBA **Title / Lower-Third Burn-In** text & backdrop generator composited directly in [`video_compositor`](file:///d:/Projects/GameDevelopment/Skyrim_cinema/include/skyrim_cinema/video_compositor.h).
+   - Lightweight RGBA **Title / Lower-Third Burn-In** text & backdrop generator composited directly in [`video_compositor.h`](../include/skyrim_cinema/video_compositor.h).
 
 ### Verification Gate
 - Offline CTest coverage in `director_tests` asserting exported fade-in/out audio envelopes and RGBA lower-third pixel bounds across 720p/1080p renders.
 
 ---
 
-## Track E — Direct-Install & Local Mod Manager Release Packaging (No Nexus Mods)
+## Track E — Direct-Install & Local Mod Manager Release Packaging (No Nexus Mods) [COMPLETED]
 
-**Goal:** Repeatable, verifiable offline release bundles for direct Steam installs and local Mod Organizer 2 users — intentionally omitting Nexus Mods and Nexus FOMOD infrastructure.
+**Goal:** Repeatable, verifiable offline release bundles for direct Steam installs and local Mod Organizer 2 users — intentionally omitting Nexus Mods and Nexus FOMOD infrastructure.  
+**Implemented & Verified:** [`scripts/package_release.ps1`](../scripts/package_release.ps1) validates all 4 CMake presets (`/W4 /WX`), asserts via `dumpbin` that `SkyrimCinema.dll` exports strictly `SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version` with 13 Windows inbox DLLs only (zero dynamic CRT/FFmpeg), executes `launch_and_test_skyrim_cinema.bat --check-only` (8/8 checks), stages zero-`.pdb` / zero-FOMOD files, and outputs `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` (`13` files, `1.87 MiB`) + `out\releases\SHA256SUMS.txt`.
 
 ### Architecture
 1. **Release Packaging Script (`scripts/package_release.ps1`):**

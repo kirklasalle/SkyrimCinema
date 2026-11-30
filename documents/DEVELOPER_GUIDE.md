@@ -199,12 +199,17 @@ Every architectural subsystem in Skyrim Cinema is intentionally constrained to s
 | **NLE Preview (`VideoPlayer`)** | Single coalesced worker thread + bounded `960×540` BGRA dynamic texture (~`2 MiB` VRAM) | Smooth scrub responsiveness without starving Skyrim SE's shared `4,095 MB` VRAM pool |
 | **Live WASAPI Audio (`AudioPlaybackEngine`)** | Shared `100 ms` render buffer (`40 ms` = `1,920` frames lookahead) + `4`-take PCM LRU | Near-zero latency `1x` monitoring with instant `Stop()+Reset()` silence and bounded DDR3 RAM |
 | **Offline Finishing (`VideoExporter`)** | Bounded crop decode (`std::min(1920, width * 2)`), allocation-free `5×7` glyph burn-in (`burn_title_overlay_rgba`), single-pass master fades | Fast short-take exports (`720p`, `1080p`, native `1920×1200` 16:10) on 4 logical CPU cores without external font libs |
+| **4-Way Concurrent Execution (`SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg`)** | Active Skyrim DX11 + background `03:10.87` (`5,726`-frame, ~`367.9 MiB`) H.264+AAC export + foreground `960×540` Pop-Out playback (`[FWD 1x]`) + live `48 kHz` WASAPI monitor | Proven live on Haswell 4C/4T + 4 GB GTX 1050 Ti: async MF workers + capped preview texture keep NLE review fluid even during multi-minute `1080p` encoding |
 
-### Deployment Packaging (No Nexus Mods)
-- **Live Steam Game Directory:**
-  - `G:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\SKSE\Plugins\SkyrimCinema.dll` (Release binary only, zero `.pdb`)
-- **Local Mod Organizer 2 (MO2) Archive:**
-  - Maintain clean `SKSE\Plugins\SkyrimCinema.dll` + `SKSE\Plugins\skyrim_cinema_profiles\*.json` directory hierarchy for local MO2 installation.
+### Deployment & Track E Release Packaging (No Nexus Mods)
+Run `scripts/package_release.ps1` to verify all 4 CMake presets, ABI hygiene, and bundle clean Direct Steam / local MO2 archives:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.0"
+```
+- **ABI & Zero-Redistributable Gate (`dumpbin`):** Verified **3 SKSE exports only** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **13 Windows inbox DLL dependents only** (`D3DCOMPILER_47`, `ole32`, `bcrypt`, `USER32`, `MFPlat`, `MFReadWrite`, `MMDevAPI`, `KERNEL32`, `GDI32`, `SHELL32`, `IMM32`, `dwmapi`, `VERSION`) with static `/MT` CRT and zero external codec/FFmpeg DLLs.
+- **Generated Artifacts (`out\releases\`):**
+  - `SkyrimCinema-v0.1.0-ae1.7.104.zip` (`Data\SKSE\Plugins\SkyrimCinema.dll`, `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`, `launch_and_test_skyrim_cinema.bat`, `README.md`, `documents\USER_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — **zero `.pdb`** and **zero Nexus/Vortex/FOMOD files**)
+  - `SHA256SUMS.txt` covering both the release `.zip` and `Data/SKSE/Plugins/SkyrimCinema.dll`
 
 ---
 
@@ -214,4 +219,4 @@ Architectural decisions are tracked in [`./RD_ARCHITECTURE_DECISIONS.md`](./RD_A
 - **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render.
 - **Track C (Complete):** Phase 1C `.screplay` v2 actor telemetry (`SkyrimSceneBridge` + `ReplayCaptureSession`), live `FreeCameraState` rig driver (`CameraRigSolver`), and View Monitor multi-camera cutting (`[1]–[4]`, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, per-angle/crop export).
 - **Track D (Complete):** Creator Finishing & Rendered Exports Manager (Master Fade-In/Out video+audio, lower-third title burn-in, `1920x1200` support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zoom, two-step Export delete).
-- **Track E:** Direct-Install & Local MO2 Release Packaging Script (`SHA256SUMS.txt`, zero Nexus Mods).
+- **Track E (Complete):** Direct-Install & Local MO2 Release Packaging Script (`scripts/package_release.ps1`, `dumpbin` ABI gate, `SkyrimCinema-v0.1.0-ae1.7.104.zip`, `SHA256SUMS.txt`, zero Nexus Mods).
