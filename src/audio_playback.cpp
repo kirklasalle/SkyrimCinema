@@ -273,9 +273,21 @@ void mix_timeline_pcm_window(
 
     const float clamped_master = std::clamp(master_volume, 0.0F, 2.0F);
     const auto& clips = sequence.clips();
-    if (clips.empty()) {
+    const auto& clip_ends = sequence.clip_ends();
+    if (clips.empty() || clip_ends.size() != clips.size()) {
         return;
     }
+
+    std::size_t clip_idx = 0;
+    if (timeline_start > Timestamp::zero()) {
+        const auto it = std::upper_bound(clip_ends.begin(), clip_ends.end(), timeline_start);
+        clip_idx = static_cast<std::size_t>(it - clip_ends.begin());
+    }
+
+    std::size_t cached_primary_idx = clips.size();
+    const std::vector<std::int16_t>* cached_primary_pcm = nullptr;
+    std::size_t cached_partner_idx = clips.size();
+    const std::vector<std::int16_t>* cached_partner_pcm = nullptr;
 
     for (std::size_t frame = 0; frame < frame_count; ++frame) {
         const auto offset_us = static_cast<Timestamp::rep>(
@@ -285,40 +297,103 @@ void mix_timeline_pcm_window(
             continue;
         }
 
-        const auto samp = sequence.sample(t);
-        if (!samp.has_value()) {
-            continue;
+        while (clip_idx < clips.size() && t >= clip_ends[clip_idx]) {
+            ++clip_idx;
+        }
+        if (clip_idx >= clips.size()) {
+            break;
         }
 
-        float primary_gain = samp->muted ? 0.0F : std::clamp(samp->volume, 0.0F, 2.0F);
+        const EditClip& clip = clips[clip_idx];
+        const Timestamp clip_start = (clip_idx == 0U) ? Timestamp::zero() : clip_ends[clip_idx - 1U];
+        const Timestamp clip_dur = clip_ends[clip_idx] - clip_start;
+        const Timestamp local_time = t - clip_start;
+        const auto src_span = (clip.source_out - clip.source_in).count();
+        const auto src_offset = std::clamp<Timestamp::rep>(
+            static_cast<Timestamp::rep>(std::llround(static_cast<double>(local_time.count()) * clip.speed)),
+            0,
+            src_span);
+        const Timestamp source_time = clip.source_in + Timestamp{src_offset};
+
+        const Timestamp half_dur{std::max<Timestamp::rep>(0, clip_dur.count() / 2)};
+        const Timestamp in_dur = std::min(clip.transition_in.duration, half_dur);
+        const Timestamp out_dur = std::min(clip.transition_out.duration, half_dur);
+
+        TransitionType active_transition = TransitionType::none;
+        bool transition_is_outgoing = false;
+        float transition_progress = 0.0F;
+        std::size_t partner_idx = clips.size();
+        Timestamp partner_source_time{};
+
+        if (clip.transition_in.type != TransitionType::none &&
+            in_dur > Timestamp::zero() &&
+            local_time < in_dur) {
+            active_transition = clip.transition_in.type;
+            transition_is_outgoing = false;
+            transition_progress = std::clamp(
+                static_cast<float>(static_cast<double>(local_time.count()) /
+                                   static_cast<double>(in_dur.count())),
+                0.0F,
+                1.0F);
+            if (clip_idx > 0U && clip.transition_in.type == TransitionType::cross_dissolve) {
+                partner_idx = clip_idx - 1U;
+                const EditClip& prev = clips[partner_idx];
+                const auto back = Timestamp{static_cast<Timestamp::rep>(
+                    std::llround(static_cast<double>((in_dur - local_time).count()) * prev.speed))};
+                partner_source_time = std::clamp(prev.source_out - back, prev.source_in, prev.source_out);
+            }
+        } else if (clip.transition_out.type != TransitionType::none &&
+                   out_dur > Timestamp::zero() &&
+                   local_time >= (clip_dur - out_dur)) {
+            const Timestamp into_out = local_time - (clip_dur - out_dur);
+            active_transition = clip.transition_out.type;
+            transition_is_outgoing = true;
+            transition_progress = std::clamp(
+                static_cast<float>(static_cast<double>(into_out.count()) /
+                                   static_cast<double>(out_dur.count())),
+                0.0F,
+                1.0F);
+            if (clip_idx + 1U < clips.size() && clip.transition_out.type == TransitionType::cross_dissolve) {
+                partner_idx = clip_idx + 1U;
+                const EditClip& next = clips[partner_idx];
+                const auto fwd = Timestamp{static_cast<Timestamp::rep>(
+                    std::llround(static_cast<double>(into_out.count()) * next.speed))};
+                partner_source_time = std::clamp(next.source_in + fwd, next.source_in, next.source_out);
+            }
+        }
+
+        float primary_gain = clip.muted ? 0.0F : std::clamp(clip.volume, 0.0F, 2.0F);
         primary_gain *= transition_primary_gain(
-            samp->active_transition, samp->transition_is_outgoing, samp->transition_progress);
+            active_transition, transition_is_outgoing, transition_progress);
 
         float mix_l = 0.0F;
         float mix_r = 0.0F;
 
-        if (primary_gain > 0.0F && !samp->take_id.empty()) {
-            if (const auto* pcm = pcm_lookup(samp->take_id)) {
-                sample_pcm_48k_linear(*pcm, samp->source_time, primary_gain, mix_l, mix_r);
+        if (primary_gain > 0.0F && !clip.take_id.empty()) {
+            if (cached_primary_idx != clip_idx) {
+                cached_primary_idx = clip_idx;
+                cached_primary_pcm = pcm_lookup(clip.take_id);
+            }
+            if (cached_primary_pcm != nullptr) {
+                sample_pcm_48k_linear(*cached_primary_pcm, source_time, primary_gain, mix_l, mix_r);
             }
         }
 
         float partner_gain = transition_partner_gain(
-            samp->active_transition, samp->transition_is_outgoing, samp->transition_progress);
-        if (partner_gain > 0.0F && !samp->blend_partner_take_id.empty()) {
-            const std::size_t partner_idx = samp->transition_is_outgoing
-                ? (samp->clip_index + 1U)
-                : (samp->clip_index > 0U ? samp->clip_index - 1U : clips.size());
-            if (partner_idx < clips.size()) {
-                const auto& partner_clip = clips[partner_idx];
-                const float partner_clip_gain =
-                    partner_clip.muted ? 0.0F : std::clamp(partner_clip.volume, 0.0F, 2.0F);
-                partner_gain *= partner_clip_gain;
-                if (partner_gain > 0.0F) {
-                    if (const auto* partner_pcm = pcm_lookup(samp->blend_partner_take_id)) {
-                        sample_pcm_48k_linear(
-                            *partner_pcm, samp->blend_partner_source_time, partner_gain, mix_l, mix_r);
-                    }
+            active_transition, transition_is_outgoing, transition_progress);
+        if (partner_gain > 0.0F && partner_idx < clips.size()) {
+            const EditClip& partner_clip = clips[partner_idx];
+            const float partner_clip_gain =
+                partner_clip.muted ? 0.0F : std::clamp(partner_clip.volume, 0.0F, 2.0F);
+            partner_gain *= partner_clip_gain;
+            if (partner_gain > 0.0F && !partner_clip.take_id.empty()) {
+                if (cached_partner_idx != partner_idx) {
+                    cached_partner_idx = partner_idx;
+                    cached_partner_pcm = pcm_lookup(partner_clip.take_id);
+                }
+                if (cached_partner_pcm != nullptr) {
+                    sample_pcm_48k_linear(
+                        *cached_partner_pcm, partner_source_time, partner_gain, mix_l, mix_r);
                 }
             }
         }
@@ -394,7 +469,7 @@ void AudioPlaybackEngine::invalidate_file(const std::filesystem::path& mp4_path)
         return;
     }
     const std::uint64_t target_gen = invalidate_gen_ + 1ULL;
-    pending_invalidate_ = mp4_path;
+    pending_invalidates_.push_back(mp4_path);
     cv_.notify_all();
     invalidate_cv_.wait(lock, [&]() {
         return stop_requested_ || invalidate_gen_ >= target_gen;
@@ -518,8 +593,7 @@ void AudioPlaybackEngine::worker_loop()
     auto last_ui_arrival = std::chrono::steady_clock::now();
 
     while (true) {
-        bool do_invalidate = false;
-        std::filesystem::path inv_path;
+        std::vector<std::filesystem::path> inv_paths;
 
         bool cur_active = false;
         bool cur_sequence_mode = true;
@@ -534,7 +608,7 @@ void AudioPlaybackEngine::worker_loop()
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait_for(lock, std::chrono::milliseconds(10), [&]() {
-                return stop_requested_ || !pending_invalidate_.empty() ||
+                return stop_requested_ || !pending_invalidates_.empty() ||
                        active_ != was_active;
             });
 
@@ -544,10 +618,8 @@ void AudioPlaybackEngine::worker_loop()
                 break;
             }
 
-            if (!pending_invalidate_.empty()) {
-                do_invalidate = true;
-                inv_path = std::move(pending_invalidate_);
-                pending_invalidate_.clear();
+            if (!pending_invalidates_.empty()) {
+                inv_paths.swap(pending_invalidates_);
             }
 
             cur_active = active_;
@@ -563,23 +635,28 @@ void AudioPlaybackEngine::worker_loop()
             }
         }
 
-        if (do_invalidate) {
-            std::error_code ec;
-            const auto inv_canon = std::filesystem::weakly_canonical(inv_path, ec);
-            pcm_cache_.erase(
-                std::remove_if(pcm_cache_.begin(), pcm_cache_.end(),
-                               [&](const CachedPcm& entry) {
-                                   if (entry.path == inv_path) {
-                                       return true;
-                                   }
-                                   if (!ec) {
-                                       std::error_code e2;
-                                       return std::filesystem::weakly_canonical(entry.path, e2) ==
-                                              inv_canon;
-                                   }
-                                   return false;
-                               }),
-                pcm_cache_.end());
+        if (!inv_paths.empty()) {
+            for (const auto& inv_path : inv_paths) {
+                if (inv_path.empty()) {
+                    continue;
+                }
+                std::error_code ec;
+                const auto inv_canon = std::filesystem::weakly_canonical(inv_path, ec);
+                pcm_cache_.erase(
+                    std::remove_if(pcm_cache_.begin(), pcm_cache_.end(),
+                                   [&](const CachedPcm& entry) {
+                                       if (entry.path == inv_path) {
+                                           return true;
+                                       }
+                                       if (!ec) {
+                                           std::error_code e2;
+                                           return std::filesystem::weakly_canonical(entry.path, e2) ==
+                                                  inv_canon;
+                                       }
+                                       return false;
+                                   }),
+                    pcm_cache_.end());
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 ++invalidate_gen_;

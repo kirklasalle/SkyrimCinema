@@ -1,11 +1,18 @@
 #include "skyrim_cinema/replay_file.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <bcrypt.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <system_error>
 
 namespace skyrim_cinema {
@@ -15,9 +22,29 @@ constexpr std::array<char, 8> kMagicV2 = {'S', 'C', 'R', 'P', '2', '\0', '\0', '
 constexpr std::uintmax_t kMaxReplayFileBytes = 256ULL * 1024ULL * 1024ULL;
 constexpr std::size_t kMaxHeaderStringBytes = 64U * 1024U;
 constexpr std::size_t kMaxActorMetaEntries = 64U;
+constexpr float kMaxReplayCoordUnits = 1'000'000.0F;
 
 [[nodiscard]] bool is_finite_vec3(const Vector3 &v) noexcept {
-  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+  return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) &&
+         std::abs(v.x) <= kMaxReplayCoordUnits &&
+         std::abs(v.y) <= kMaxReplayCoordUnits &&
+         std::abs(v.z) <= kMaxReplayCoordUnits;
+}
+
+std::string random_hex_u64() {
+  std::uint64_t val = 0;
+  if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&val),
+                      static_cast<ULONG>(sizeof(val)),
+                      BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    val = static_cast<std::uint64_t>(GetTickCount64()) ^
+          (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32);
+  }
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string hex(16, '0');
+  for (std::size_t i = 0; i < 16; ++i) {
+    hex[15 - i] = kHex[(val >> (i * 4)) & 0xF];
+  }
+  return hex;
 }
 
 [[nodiscard]] bool is_valid_quat(const Quaternion &q) noexcept {
@@ -189,83 +216,111 @@ bool write_screplay_v2(const std::filesystem::path &path,
     }
   }
 
-  std::filesystem::path tmp_path = path;
-  tmp_path += L".tmp";
+  std::ostringstream os(std::ios::binary);
+  ReplayFileHeader effective_hdr = header;
+  effective_hdr.version = 2U;
+  effective_hdr.frame_count = static_cast<std::uint64_t>(frames.size());
+  if (effective_hdr.duration_us == 0 && !frames.empty()) {
+    effective_hdr.duration_us = std::max<std::int64_t>(
+        0, frames.back().timestamp.count() - frames.front().timestamp.count());
+  }
 
-  {
-    std::ofstream os(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!os) {
+  if (!write_header_body(os, effective_hdr, effective_hdr.frame_count)) {
+    if (out_error) {
+      *out_error = "Failed writing .screplay v2 header.";
+    }
+    return false;
+  }
+
+  for (const auto &f : frames) {
+    const std::int64_t ts = f.timestamp.count();
+    const auto acount = static_cast<std::uint32_t>(
+        std::min<std::size_t>(f.actor_count, kMaxActors));
+    if (!write_pod(os, ts) || !write_pod(os, acount)) {
+      if (out_error) {
+        *out_error = "Failed writing .screplay v2 frame header.";
+      }
+      return false;
+    }
+    for (std::uint32_t a = 0; a < acount; ++a) {
+      const auto &act = f.actors[a];
+      const std::uint8_t disc = act.discontinuity_before ? 1U : 0U;
+      if (!write_pod(os, act.id) || !write_pod(os, act.location_id) ||
+          !write_pod(os, act.position.x) || !write_pod(os, act.position.y) ||
+          !write_pod(os, act.position.z) ||
+          !write_pod(os, act.orientation.w) ||
+          !write_pod(os, act.orientation.x) ||
+          !write_pod(os, act.orientation.y) ||
+          !write_pod(os, act.orientation.z) || !write_pod(os, disc)) {
+        if (out_error) {
+          *out_error = "Failed writing .screplay v2 actor transform.";
+        }
+        return false;
+      }
+    }
+  }
+
+  const std::string payload = os.str();
+  const std::string pid = std::to_string(GetCurrentProcessId());
+  std::filesystem::path tmp_path;
+  HANDLE hfile = INVALID_HANDLE_VALUE;
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    tmp_path = path;
+    tmp_path += ".tmp-" + pid + "-" + random_hex_u64();
+    hfile = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hfile != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    if (GetLastError() != ERROR_FILE_EXISTS) {
       if (out_error) {
         *out_error = "Cannot open temporary replay file for writing.";
       }
       return false;
     }
-
-    ReplayFileHeader effective_hdr = header;
-    effective_hdr.version = 2U;
-    effective_hdr.frame_count = static_cast<std::uint64_t>(frames.size());
-    if (effective_hdr.duration_us == 0 && !frames.empty()) {
-      effective_hdr.duration_us = std::max<std::int64_t>(
-          0, frames.back().timestamp.count() - frames.front().timestamp.count());
+  }
+  if (hfile == INVALID_HANDLE_VALUE) {
+    if (out_error) {
+      *out_error = "Cannot allocate unique temporary replay file.";
     }
-
-    if (!write_header_body(os, effective_hdr, effective_hdr.frame_count)) {
-      if (out_error) {
-        *out_error = "Failed writing .screplay v2 header.";
-      }
-      return false;
-    }
-
-    for (const auto &f : frames) {
-      const std::int64_t ts = f.timestamp.count();
-      const auto acount = static_cast<std::uint32_t>(
-          std::min<std::size_t>(f.actor_count, kMaxActors));
-      if (!write_pod(os, ts) || !write_pod(os, acount)) {
-        if (out_error) {
-          *out_error = "Failed writing .screplay v2 frame header.";
-        }
-        return false;
-      }
-      for (std::uint32_t a = 0; a < acount; ++a) {
-        const auto &act = f.actors[a];
-        const std::uint8_t disc = act.discontinuity_before ? 1U : 0U;
-        if (!write_pod(os, act.id) || !write_pod(os, act.location_id) ||
-            !write_pod(os, act.position.x) || !write_pod(os, act.position.y) ||
-            !write_pod(os, act.position.z) ||
-            !write_pod(os, act.orientation.w) ||
-            !write_pod(os, act.orientation.x) ||
-            !write_pod(os, act.orientation.y) ||
-            !write_pod(os, act.orientation.z) || !write_pod(os, disc)) {
-          if (out_error) {
-            *out_error = "Failed writing .screplay v2 actor transform.";
-          }
-          return false;
-        }
-      }
-    }
-
-    os.flush();
-    if (!os) {
-      if (out_error) {
-        *out_error = "Stream flush error while writing .screplay v2.";
-      }
-      return false;
-    }
+    return false;
   }
 
-  std::filesystem::rename(tmp_path, path, ec);
-  if (ec) {
-    // Windows rename fallback when destination already exists
-    std::filesystem::remove(path, ec);
-    ec.clear();
-    std::filesystem::rename(tmp_path, path, ec);
-    if (ec) {
-      std::filesystem::remove(tmp_path, ec);
-      if (out_error) {
-        *out_error = "Failed committing .screplay v2 atomic file rename.";
-      }
-      return false;
+  DWORD write_err = ERROR_SUCCESS;
+  std::size_t written_total = 0;
+  while (written_total < payload.size()) {
+    const DWORD chunk = static_cast<DWORD>(
+        std::min<std::size_t>(payload.size() - written_total, 1U << 20U));
+    DWORD written = 0;
+    if (!WriteFile(hfile, payload.data() + written_total, chunk, &written,
+                   nullptr)) {
+      write_err = GetLastError();
+      break;
     }
+    if (written == 0) {
+      write_err = ERROR_WRITE_FAULT;
+      break;
+    }
+    written_total += written;
+  }
+  if (write_err == ERROR_SUCCESS && !FlushFileBuffers(hfile)) {
+    write_err = GetLastError();
+  }
+  if (!CloseHandle(hfile) && write_err == ERROR_SUCCESS) {
+    write_err = GetLastError();
+  }
+  if (write_err == ERROR_SUCCESS &&
+      !MoveFileExW(tmp_path.c_str(), path.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    write_err = GetLastError();
+  }
+  if (write_err != ERROR_SUCCESS) {
+    DeleteFileW(tmp_path.c_str());
+    if (out_error) {
+      *out_error = "Failed committing .screplay v2 atomic file rename (Windows error " +
+                   std::to_string(write_err) + ").";
+    }
+    return false;
   }
   return true;
 }
@@ -387,19 +442,18 @@ void ReplayCaptureSession::start(std::string take_id, std::string profile_id,
     have_scene_origin_ = false;
     actor_metas_.clear();
     archived_frames_.clear();
-    archived_frames_.reserve(4096U);
     replay_buffer_.reset();
     latest_frame_.reset();
     frame_count_.store(0ULL, std::memory_order_release);
     stop_requested_ = false;
-    active_ = true;
+    active_.store(true, std::memory_order_release);
     worker_ = std::thread(&ReplayCaptureSession::worker_loop, this);
   }
 }
 
 bool ReplayCaptureSession::push_frame_from_game_thread(
     const SceneFrame &frame, const std::vector<ReplayActorMeta> &actor_names) {
-  if (!active_) {
+  if (!active_.load(std::memory_order_acquire)) {
     return false;
   }
   if (!actor_names.empty()) {
@@ -452,7 +506,7 @@ void ReplayCaptureSession::worker_loop() {
       const RecordStatus st = replay_buffer_.record(frame);
       if (st == RecordStatus::recorded) {
         if (archived_frames_.size() >= kMaxFrames) {
-          archived_frames_.erase(archived_frames_.begin());
+          archived_frames_.pop_front();
         }
         archived_frames_.push_back(frame);
         latest_frame_ = frame;
@@ -470,7 +524,7 @@ bool ReplayCaptureSession::stop_and_write(
   std::thread to_join;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_) {
+    if (!active_.load(std::memory_order_relaxed)) {
       if (out_frame_count) {
         *out_frame_count = 0ULL;
       }
@@ -479,7 +533,7 @@ bool ReplayCaptureSession::stop_and_write(
     stop_requested_ = true;
     cv_.notify_all();
     to_join = std::move(worker_);
-    active_ = false;
+    active_.store(false, std::memory_order_release);
   }
   if (to_join.joinable()) {
     to_join.join();
@@ -495,7 +549,7 @@ bool ReplayCaptureSession::stop_and_write(
     hdr.primary_camera_id = primary_camera_id_;
     hdr.scene_origin = scene_origin_;
     hdr.actors = actor_metas_;
-    frames_copy = archived_frames_;
+    frames_copy.assign(archived_frames_.begin(), archived_frames_.end());
     hdr.frame_count = static_cast<std::uint64_t>(frames_copy.size());
     if (!frames_copy.empty()) {
       hdr.duration_us = std::max<std::int64_t>(
@@ -515,13 +569,13 @@ void ReplayCaptureSession::shutdown() noexcept {
     std::thread to_join;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (!active_ && !worker_.joinable()) {
+      if (!active_.load(std::memory_order_relaxed) && !worker_.joinable()) {
         return;
       }
       stop_requested_ = true;
       cv_.notify_all();
       to_join = std::move(worker_);
-      active_ = false;
+      active_.store(false, std::memory_order_release);
     }
     if (to_join.joinable()) {
       to_join.join();
@@ -531,8 +585,7 @@ void ReplayCaptureSession::shutdown() noexcept {
 }
 
 bool ReplayCaptureSession::is_active() const noexcept {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return active_;
+  return active_.load(std::memory_order_acquire);
 }
 
 std::uint64_t ReplayCaptureSession::captured_frame_count() const noexcept {

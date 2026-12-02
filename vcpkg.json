@@ -1,6 +1,6 @@
 {
   "name": "skyrim-cinema",
-  "version-string": "0.1.0",
+  "version-string": "0.2.0",
   "description": "Development dependencies for the Skyrim Cinema SKSE plugin",
   "builtin-baseline": "200a73f4b2762a39b3cb61cbfa202d2d8d9e20ab",
   "dependencies": [

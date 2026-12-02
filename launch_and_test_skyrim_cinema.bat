@@ -4,11 +4,15 @@ setlocal EnableExtensions
 set "CHECK_ONLY=0"
 if /I "%~1"=="--check-only" set "CHECK_ONLY=1"
 
-set "REPO_DIR=D:\Projects\GameDevelopment\Skyrim_cinema"
+set "REPO_DIR=%~dp0"
+if "%REPO_DIR:~-1%"=="\" set "REPO_DIR=%REPO_DIR:~0,-1%"
 set "BUILD_DIR=%REPO_DIR%\build\skse-release"
 set "PROFILES_DIR=%REPO_DIR%\profiles"
 set "ARCHIVE_DIR=%REPO_DIR%\out\log-archive"
-set "SKYRIM_DIR=G:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition"
+if defined SKYRIM_DIR goto :skyrim_dir_ready
+for /f "usebackq delims=" %%S in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$found = ''; $app = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 489830','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 489830' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($app -and $app.InstallLocation -and (Test-Path -LiteralPath (Join-Path $app.InstallLocation 'SkyrimSE.exe'))) { $found = $app.InstallLocation }; if (-not $found) { $sp = (Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue).SteamPath; if ($sp) { $sp = $sp -replace '/','\'; $libs = @($sp); $vdf = Join-Path $sp 'steamapps\libraryfolders.vdf'; if (Test-Path -LiteralPath $vdf) { foreach ($line in Get-Content -LiteralPath $vdf) { $parts = $line.Split([char]34); if ($parts.Count -ge 4 -and $parts[1] -eq 'path') { $libs += ($parts[3] -replace '\\\\','\') } } }; foreach ($lib in $libs) { $cand = Join-Path $lib 'steamapps\common\Skyrim Special Edition'; if (Test-Path -LiteralPath (Join-Path $cand 'SkyrimSE.exe')) { $found = $cand; break } } } }; Write-Output $found"`) do set "SKYRIM_DIR=%%S"
+:skyrim_dir_ready
+if not defined SKYRIM_DIR set "SKYRIM_DIR=C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition"
 set "PLUGINS_DIR=%SKYRIM_DIR%\Data\SKSE\Plugins"
 set "SRC_DLL=%BUILD_DIR%\SkyrimCinema.dll"
 set "DST_DLL=%PLUGINS_DIR%\SkyrimCinema.dll"
@@ -61,36 +65,50 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "} finally { $fs.Close() }"
 if errorlevel 1 goto :fail
 
-echo [Check 4/8] Verifying built SkyrimCinema.dll and syncing live install...
+if "%CHECK_ONLY%"=="1" (
+    echo [Check 4/8] Verifying built SkyrimCinema.dll and live install ^(read-only --check-only^)...
+) else (
+    echo [Check 4/8] Verifying built SkyrimCinema.dll and syncing live install...
+)
 if not exist "%SRC_DLL%" (
     echo   ERROR: Built DLL missing at "%SRC_DLL%". Build skse-release first.
     goto :fail
 )
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$checkOnly = ($env:CHECK_ONLY -eq '1'); " ^
   "$src = $env:SRC_DLL; $dst = $env:DST_DLL; " ^
   "$srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash; " ^
   "$needsCopy = -not (Test-Path -LiteralPath $dst); " ^
   "if (-not $needsCopy) { " ^
   "  $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash; " ^
-  "  if ($dstHash -ne $srcHash) { Write-Output '  Installed DLL hash differs; updating from build...'; $needsCopy = $true } " ^
-  "} else { Write-Output '  Installed DLL missing; copying from build...' } " ^
-  "if ($needsCopy) { Copy-Item -LiteralPath $src -Destination $dst -Force } " ^
-  "$verifyHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash; " ^
-  "if ($verifyHash -ne $srcHash) { Write-Error 'SHA-256 mismatch after copy!'; exit 1 } " ^
-  "Write-Output ('  OK: Installed DLL SHA-256 matches build (' + $verifyHash + ').'); " ^
+  "  if ($dstHash -ne $srcHash) { " ^
+  "    if ($checkOnly) { Write-Output ('  WARN: Installed DLL hash differs from build (--check-only read-only, skipped copy).') } else { Write-Output '  Installed DLL hash differs; updating from build...'; $needsCopy = $true } " ^
+  "  } " ^
+  "} else { " ^
+  "  if ($checkOnly) { Write-Output ('  WARN: Installed DLL missing at ""' + $dst + '"" (--check-only read-only, skipped copy).') } else { Write-Output '  Installed DLL missing; copying from build...' } " ^
+  "} " ^
+  "if ($needsCopy -and -not $checkOnly) { " ^
+  "  Copy-Item -LiteralPath $src -Destination $dst -Force; " ^
+  "  $verifyHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash; " ^
+  "  if ($verifyHash -ne $srcHash) { Write-Error 'SHA-256 mismatch after copy!'; exit 1 } " ^
+  "  Write-Output ('  OK: Installed DLL SHA-256 matches build (' + $verifyHash + ').'); " ^
+  "} else { " ^
+  "  Write-Output ('  OK: Built DLL SHA-256 ' + $srcHash + '.'); " ^
+  "} " ^
   "$profSrc = $env:PROFILES_DIR; $profDst = Join-Path $env:PLUGINS_DIR 'SkyrimCinema\profiles'; " ^
   "if (Test-Path -LiteralPath $profSrc) { " ^
-  "  if (-not (Test-Path -LiteralPath $profDst)) { New-Item -ItemType Directory -Path $profDst -Force | Out-Null }; " ^
-  "  $synced = 0; " ^
+  "  if (-not $checkOnly -and -not (Test-Path -LiteralPath $profDst)) { New-Item -ItemType Directory -Path $profDst -Force | Out-Null }; " ^
+  "  $synced = 0; $stale = 0; " ^
   "  Get-ChildItem -LiteralPath $profSrc -Filter '*.json' -File | ForEach-Object { " ^
   "    $dstProf = Join-Path $profDst $_.Name; " ^
   "    $sh = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash; " ^
   "    $needProf = -not (Test-Path -LiteralPath $dstProf); " ^
   "    if (-not $needProf) { if ((Get-FileHash -LiteralPath $dstProf -Algorithm SHA256).Hash -ne $sh) { $needProf = $true } }; " ^
-  "    if ($needProf) { Copy-Item -LiteralPath $_.FullName -Destination $dstProf -Force }; " ^
+  "    if ($needProf) { if ($checkOnly) { $stale++ } else { Copy-Item -LiteralPath $_.FullName -Destination $dstProf -Force } }; " ^
   "    $synced++ " ^
   "  }; " ^
-  "  Write-Output ('  OK: Synced/verified ' + $synced + ' camera profiles in ""' + $profDst + '"".') " ^
+  "  if ($checkOnly) { Write-Output ('  OK: Verified ' + $synced + ' repo profile(s) (read-only; ' + $stale + ' differ from live install).') } " ^
+  "  else { Write-Output ('  OK: Synced/verified ' + $synced + ' camera profiles in ""' + $profDst + '"".') } " ^
   "}"
 if errorlevel 1 goto :fail
 
@@ -199,7 +217,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if ($item.LastWriteTimeUtc -lt $launchUtc.AddSeconds(-5)) { Write-Host 'FAIL: SkyrimCinema.log was not updated during this launch.' -ForegroundColor Red; $ok = $false } " ^
   "$text = Get-Content -LiteralPath $logPath -Raw; " ^
   "Write-Host '--- SkyrimCinema.log ---'; Write-Host $text; " ^
-  "if ($text -notmatch 'SkyrimCinema 0\.1\.1\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
+  "if ($text -notmatch 'SkyrimCinema 0\.2\.0\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
   "if ($pidStr -and ($text -notmatch ('process ' + [regex]::Escape($pidStr)))) { Write-Host ('FAIL: Log PID does not match SkyrimSE.exe PID ' + $pidStr) -ForegroundColor Red; $ok = $false } " ^
   "if ($text -notmatch 'Lifecycle: game data loaded\.') { Write-Host 'FAIL: Missing Lifecycle: game data loaded.' -ForegroundColor Red; $ok = $false } " ^
   "if (Test-Path -LiteralPath $skseLog) { " ^

@@ -223,11 +223,12 @@ bool VideoRecorder::start(const std::filesystem::path &mp4_path,
     mp4_path_ = mp4_path;
     queue_.clear();
     audio_queue_.clear();
+    free_frame_buffers_.clear();
     worker_init_done_ = false;
     worker_init_ok_ = false;
     audio_stream_ready_ = false;
     stop_requested_ = false;
-    active_ = true;
+    active_.store(true, std::memory_order_release);
     frames_encoded_ = 0;
     frames_dropped_ = 0;
     audio_frames_queued_ = 0;
@@ -248,7 +249,7 @@ bool VideoRecorder::start(const std::filesystem::path &mp4_path,
       if (out_error) {
         *out_error = last_error_;
       }
-      active_ = false;
+      active_.store(false, std::memory_order_release);
       lock.unlock();
       if (worker_.joinable()) {
         worker_.join();
@@ -375,10 +376,17 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
                       asample->SetSampleTime(audio_item.pts_hns);
                       asample->SetSampleDuration(
                           std::max<LONGLONG>(1LL, audio_item.dur_hns));
-                      if (SUCCEEDED(writer->WriteSample(audio_stream_idx,
-                                                        asample.Get()))) {
+                      const HRESULT aw_hr =
+                          writer->WriteSample(audio_stream_idx, asample.Get());
+                      if (SUCCEEDED(aw_hr)) {
                         std::lock_guard<std::mutex> lock(mutex_);
                         audio_frames_encoded_ += audio_item.frame_count;
+                      } else {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        if (last_error_.empty()) {
+                          last_error_ =
+                              "Audio WriteSample failed: " + format_hr(aw_hr);
+                        }
                       }
                     }
                   }
@@ -388,11 +396,21 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
             }
 
             if (!write_video || video_item.bgra32.size() < frame_bytes) {
+              if (write_video && !video_item.bgra32.empty()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (free_frame_buffers_.size() < 6U) {
+                  free_frame_buffers_.push_back(std::move(video_item.bgra32));
+                }
+              }
               continue;
             }
 
             ComPtr<IMFMediaBuffer> buf;
             if (FAILED(MFCreateMemoryBuffer(frame_bytes, &buf)) || !buf) {
+              std::lock_guard<std::mutex> lock(mutex_);
+              if (free_frame_buffers_.size() < 6U) {
+                free_frame_buffers_.push_back(std::move(video_item.bgra32));
+              }
               continue;
             }
             BYTE *dst = nullptr;
@@ -402,7 +420,17 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
               buf->Unlock();
               buf->SetCurrentLength(frame_bytes);
             } else {
+              std::lock_guard<std::mutex> lock(mutex_);
+              if (free_frame_buffers_.size() < 6U) {
+                free_frame_buffers_.push_back(std::move(video_item.bgra32));
+              }
               continue;
+            }
+            {
+              std::lock_guard<std::mutex> lock(mutex_);
+              if (free_frame_buffers_.size() < 6U) {
+                free_frame_buffers_.push_back(std::move(video_item.bgra32));
+              }
             }
 
             ComPtr<IMFSample> sample;
@@ -480,7 +508,8 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
         bool VideoRecorder::push_cpu_frame(
             const std::uint8_t *src_pixels, int src_w, int src_h, int src_pitch,
             bool src_is_bgra, std::int64_t pts_us, bool allow_drop) {
-          if (!active_ || src_pixels == nullptr || src_w <= 0 || src_h <= 0) {
+          if (!active_.load(std::memory_order_acquire) || src_pixels == nullptr ||
+              src_w <= 0 || src_h <= 0) {
             return false;
           }
 
@@ -490,7 +519,7 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
           int dst_h = 0;
           {
             std::unique_lock<std::mutex> lock(mutex_);
-            if (!active_ || stop_requested_) {
+            if (!active_.load(std::memory_order_relaxed) || stop_requested_) {
               return false;
             }
             if (allow_drop) {
@@ -500,9 +529,10 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
               }
             } else {
               cv_space_.wait(lock, [this]() {
-                return !active_ || stop_requested_ || queue_.size() < 6;
+                return !active_.load(std::memory_order_relaxed) ||
+                       stop_requested_ || queue_.size() < 6;
               });
-              if (!active_ || stop_requested_) {
+              if (!active_.load(std::memory_order_relaxed) || stop_requested_) {
                 return false;
               }
             }
@@ -515,16 +545,22 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
             dst_h = config_.target_height;
             dst_bytes = static_cast<std::size_t>(dst_w) *
                         static_cast<std::size_t>(dst_h) * 4ULL;
+            if (!free_frame_buffers_.empty()) {
+              frame.bgra32 = std::move(free_frame_buffers_.back());
+              free_frame_buffers_.pop_back();
+            }
           }
 
-          frame.bgra32.resize(dst_bytes);
+          if (frame.bgra32.size() != dst_bytes) {
+            frame.bgra32.resize(dst_bytes);
+          }
           convert_backbuffer_to_bgra32(src_pixels, src_w, src_h, src_pitch,
                                        src_is_bgra, dst_w, dst_h,
                                        frame.bgra32.data());
 
           {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!active_ || stop_requested_) {
+            if (!active_.load(std::memory_order_relaxed) || stop_requested_) {
               return false;
             }
             queue_.push_back(std::move(frame));
@@ -536,8 +572,8 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
         bool VideoRecorder::push_audio_pcm(
             const std::int16_t *interleaved_48k_stereo, std::size_t frame_count,
             bool allow_drop) {
-          if (!active_ || interleaved_48k_stereo == nullptr ||
-              frame_count == 0) {
+          if (!active_.load(std::memory_order_acquire) ||
+              interleaved_48k_stereo == nullptr || frame_count == 0) {
             return false;
           }
 
@@ -554,19 +590,23 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
 
             {
               std::unique_lock<std::mutex> lock(mutex_);
-              if (!active_ || stop_requested_ || !audio_stream_ready_) {
+              if (!active_.load(std::memory_order_relaxed) || stop_requested_ ||
+                  !audio_stream_ready_) {
                 return false;
               }
               if (allow_drop) {
                 if (audio_queue_.size() >= 256) {
+                  // Advance timeline frame counter on drop so subsequent packets stay aligned.
+                  audio_frames_queued_ += take_frames;
                   return false;
                 }
               } else {
                 cv_space_.wait(lock, [this]() {
-                  return !active_ || stop_requested_ ||
-                         audio_queue_.size() < 256;
+                  return !active_.load(std::memory_order_relaxed) ||
+                         stop_requested_ || audio_queue_.size() < 256;
                 });
-                if (!active_ || stop_requested_ || !audio_stream_ready_) {
+                if (!active_.load(std::memory_order_relaxed) ||
+                    stop_requested_ || !audio_stream_ready_) {
                   return false;
                 }
               }
@@ -586,8 +626,8 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
         void VideoRecorder::capture_dx11_backbuffer(
             ID3D11Device * device, ID3D11DeviceContext * context,
             IDXGISwapChain * swap_chain, std::int64_t pts_us) {
-          if (!active_ || device == nullptr || context == nullptr ||
-              swap_chain == nullptr) {
+          if (!active_.load(std::memory_order_acquire) || device == nullptr ||
+              context == nullptr || swap_chain == nullptr) {
             return;
           }
 
@@ -694,11 +734,11 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
                                  std::string *out_error) {
           {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!active_ && !worker_.joinable()) {
+            if (!active_.load(std::memory_order_relaxed) && !worker_.joinable()) {
               return true;
             }
             stop_requested_ = true;
-            active_ = false;
+            active_.store(false, std::memory_order_release);
           }
           cv_.notify_all();
           cv_space_.notify_all();
@@ -708,6 +748,7 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
           release_staging_textures();
 
           std::lock_guard<std::mutex> lock(mutex_);
+          free_frame_buffers_.clear();
           if (out_file_bytes) {
             *out_file_bytes = bytes_on_disk_;
           }
@@ -720,7 +761,7 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
         VideoRecorderStats VideoRecorder::stats() const {
           std::lock_guard<std::mutex> lock(mutex_);
           VideoRecorderStats s;
-          s.active = active_;
+          s.active = active_.load(std::memory_order_relaxed);
           s.audio_enabled = audio_stream_ready_;
           s.frames_encoded = frames_encoded_;
           s.frames_dropped = frames_dropped_;

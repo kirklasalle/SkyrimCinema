@@ -50,6 +50,7 @@ namespace skyrim_cinema
         double max_storage_gb{10.0};
         double min_free_disk_gb{2.0};
         std::string takes_folder;
+        std::string screenshots_folder;
     };
 
     enum class HotkeyPreset

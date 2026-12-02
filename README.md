@@ -9,20 +9,21 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Release-v0.2.0-0e8a16?style=flat-square" alt="Release v0.2.0" />
   <img src="https://img.shields.io/badge/Skyrim_AE-1.7.104.0-gold?style=flat-square" alt="Skyrim AE 1.7.104.0" />
   <img src="https://img.shields.io/badge/SKSE64-2.3.1-blue?style=flat-square" alt="SKSE64 2.3.1" />
   <img src="https://img.shields.io/badge/C%2B%2B-20_(%2FW4_%2FWX)-00599C?style=flat-square" alt="C++20" />
   <img src="https://img.shields.io/badge/Capture-DX11_%2B_WASAPI_48kHz-2ea44f?style=flat-square" alt="DX11 + WASAPI" />
   <img src="https://img.shields.io/badge/Verified_On-i5--4460_%2B_GTX_1050_Ti_(4GB)-8a4baf?style=flat-square" alt="Verified on i5-4460 + GTX 1050 Ti 4GB" />
-  <img src="https://img.shields.io/badge/Distribution-Private_GitHub_%2F_Direct_Install-444444?style=flat-square" alt="Private GitHub / Direct Install" />
+  <img src="https://img.shields.io/badge/Distribution-GitHub_Releases_%2F_Direct_Install-2f6feb?style=flat-square" alt="GitHub Releases / Direct Install" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
 </p>
 
 ---
 
-**Skyrim Cinema** turns **Skyrim Special Edition / Anniversary Edition (`1.7.104.0`)** into a self-contained capture and editing suite without needing external screen recorders or leaving the game window. Press **`Shift+F8`** in-game to open the translucent Dear ImGui Director Panel, capture clean backbuffer video (`1080p` / `720p` / native) and game-only 48 kHz stereo audio straight into H.264+AAC `.mp4` takes, edit clips non-destructively on a visual V1/A1 timeline with transitions, and export finished `.mp4` or lossless `.png` image sequences powered entirely by Windows Media Foundation and WASAPI Process Loopback.
+**Skyrim Cinema (`v0.2.0`)** turns **Skyrim Special Edition / Anniversary Edition (`1.7.104.0`)** into a self-contained capture, multi-camera blocking, and editing studio without needing external screen recorders or leaving the game window. Press **`Shift+F8`** in-game to open the translucent Dear ImGui Director Panel, block 1–4 cameras in **Director's Blocking Mode** (`Live 3D Cam` / `Shift+F11`) with 35mm prime lenses (`8mm–200mm`), focus/T-stop pulls, and 3rd-person 3D wireframe props, capture clean backbuffer video (`1080p` / `720p` / native) and game-only 48 kHz stereo audio straight into H.264+AAC `.mp4` takes or lossless `.png` stills, edit clips non-destructively on a visual V1/A1 timeline, and export finished `.mp4` or `.png` sequences powered entirely by Windows Media Foundation, WIC, and WASAPI Process Loopback.
 
-> **Distribution Policy:** Distributed strictly for direct Steam installation and local Mod Organizer 2 manual archive installation via this private repository.
+> **Distribution Policy:** Distributed strictly for direct Steam installation and local Mod Organizer 2 manual archive installation via GitHub Releases in this repository.
 
 ---
 
@@ -30,10 +31,11 @@
 
 | Subsystem | Implemented Capabilities |
 |---|---|
-| **Real-Time DX11 Video Capture** | 3-slot non-blocking `ID3D11Texture2D` staging ring captures clean Skyrim swapchain backbuffers **before** ImGui HUD compositing (`Shift+F6` Start, `Shift+F7` Pause/Resume, `Shift+F10` Stop). |
+| **Real-Time DX11 Video & Still Capture** | 3-slot non-blocking `ID3D11Texture2D` staging ring captures clean Skyrim swapchain backbuffers **before** ImGui HUD compositing (`Shift+F6` Start, `Shift+F7` Pause/Resume, `Shift+F10` Stop); HUD-free `Screenshot` captures save lossless WIC `.png` stills (`screencapture-NNN.png`) usable directly as `4.0s` Timeline V1 clips. |
+| **Director's Blocking Mode (`Live 3D Cam` / `Shift+F11`)** | Master Blocking studio card (`Esc` / `Shift+F8` switches cleanly between panel & full-screen flying with icy-blue/white edge glow); 2-camera defaults (`Camera 1`, `Camera 2`, editable labels, `1–4` slots); 35mm lenses (`8mm–200mm` detents), Focus & T-Stop pulls (`Shift+Ctrl+Z/F/V + Scroll`), 3rd-Person Set Observer + 3D wireframe camera props, Camera Lock-Off (`L`), Tripod World Lock, and tick-enforced `ControlMap` input suspension. |
 | **Game-Only WASAPI Audio + AAC** | Windows 10/11 WASAPI Process Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) isolates Skyrim's process tree at **48 kHz 16-bit stereo PCM** and muxes `MFAudioFormat_AAC` into live takes. |
-| **3-Pane Graphical Micro NLE** | **Media Bin** (filter, drag-and-drop onto V1, `+` append, `Ren` label rename, two-step `Del` confirmation with synchronous lock release, `Folder` shortcut) · **GPU Video Monitor** (Source/Program toggle, 16:9 Safe Guides, S/M/L sizing, Pop-Out window, J/K/L & `Space` shuttle) · **V1/A1 Timeline** (drag-drop reorder, edge trim, razor split `C`, duplicate `Ctrl+D`, zoom/snap, real extracted `A1` peak waveforms). |
-| **Non-Destructive Finishing & Export** | Per-clip Speed, Opacity, Volume, Mute, and 7 transitions (`Cut`, `Fade Black`, `Fade White`, `Cross Dissolve`, `Dip Black`, `Wipe Left`, `Wipe Right`); `.scproj.json` project save/load; background Media Foundation H.264+AAC `.mp4` (with transition-faded audio mixing) or lossless WIC `.png` sequences; non-clobbering auto-numbering (`Name (1).mp4`). |
+| **3-Pane Graphical Micro NLE** | **Media Bin** (filter, drag-and-drop onto V1, `+` append, `Ren` label rename, two-step `Del` confirmation with synchronous lock release, `Folder` shortcut, `[IMG]` still clips) · **GPU Video Monitor** (Source/Program toggle, 16:9 `Safe Guides`, `Thirds`, `Golden` + `Rot 90°` spiral rotation, `Screenshot`, S/M/L sizing, Pop-Out window, J/K/L & `Space` shuttle) · **V1/A1 Timeline** (drag-drop reorder, edge trim, razor split `C`, duplicate `Ctrl+D`, zoom/snap, real extracted `A1` peak waveforms). |
+| **Non-Destructive Finishing & Export** | Per-clip Speed, Opacity, Volume, Mute, and 7 transitions (`Cut`, `Fade Black`, `Fade White`, `Cross Dissolve`, `Dip Black`, `Wipe Left`, `Wipe Right`); `.scproj.json` project save/load; background Media Foundation H.264+AAC `.mp4` (with transition-faded audio mixing) or lossless WIC `.png` sequences; non-clobbering auto-numbering (`Name (1).mp4`); Win32 `Browse...` pickers for Export/Takes/Screenshots folders. |
 | **Conflict-Safe Controls & Console** | `KeyConflictEngine` scans live Skyrim `RE::ControlMap` keyboard bindings (56 live bindings verified) to detect conflicts before rebinding; **28 `scc` console commands** (`scchelp`, `scckeys`, `scccatalog`, etc.) wired safely into Skyrim's native console. |
 | **Storage Watchdog & Clean Exit** | Live disk budget monitor (`[OK]`, `[LOW STORAGE]`, `[STORAGE FULL]` automatic partial-take protection) and `WM_CLOSE`/`WM_DESTROY` pre-unload worker teardown before `DLL_PROCESS_DETACH`. |
 
@@ -41,9 +43,45 @@
 
 ## In-Game Director Control Panel
 
+After launching Skyrim SE/AE via `skse64_loader.exe`, the top-left **`Skyrim Cinema Ready`** badge confirms that SKSE64 successfully loaded `SkyrimCinema.dll` and initialized the DX11 overlay:
+
+<p align="center">
+  <a href="documents/screenshots/SkyrimCinema_Loaded_Ready_Badge.png">
+    <img src="documents/screenshots/SkyrimCinema_Loaded_Ready_Badge.png" alt="Skyrim Cinema Ready Badge — Confirms SkyrimCinema.dll Loaded on Launch" width="70%" />
+  </a>
+</p>
+
 Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `SkyrimCinema.dll`:
 
 <table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_Director-NLE_Record_UI_05.jpg">
+        <img src="documents/screenshots/SkyrimCinema_Director-NLE_Record_UI_05.jpg" alt="Director NLE Record Studio — Director's Blocking Mode, 2-Camera Defaults, Live Camera Monitor & Takes/Stills Drawer" width="100%" />
+      </a>
+      <p><strong>Record Studio &amp; Director's Blocking Mode (<code>v0.2.0</code>)</strong> — Framed <strong>DIRECTOR'S BLOCKING MODE (Live 3D Cam)</strong> studio card, 2-camera default coverage (<code>[1] Camera 1</code> / <code>[2] Camera 2</code> with editable labels &amp; <code>Lock Off</code>), 35mm optical controls, resizable Live Camera Monitor, and Storage + <code>[IMG]</code> Stills drawer.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_Director-NLE_Record_UI_06.jpg">
+        <img src="documents/screenshots/SkyrimCinema_Director-NLE_Record_UI_06.jpg" alt="Record Studio with Takes Collapsed — Focused Live Camera Monitor & Framing Guides" width="100%" />
+      </a>
+      <p><strong>Focused Blocking &amp; Monitor View (`&lt;&lt; Show Takes`)</strong> — Collapsing the right-hand Takes drawer expands the Live Camera Monitor with HUD-free <code>Screenshot</code>, <code>Pop-Out</code>, and composition guides (<code>Safe</code>, <code>Thirds</code>, <code>Golden</code>, and <code>Rot 0/90/180/270</code>).</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_In-Game_Blocking_Cam1.jpg">
+        <img src="documents/screenshots/SkyrimCinema_In-Game_Blocking_Cam1.jpg" alt="Director's Blocking Mode (3rd-Person Set Observer) — Camera 1 Active with 3D Wireframe Rig & Frustum" width="100%" />
+      </a>
+      <p><strong>Director's Blocking Mode — Set Observer (<code>[1] Camera 1</code>)</strong> — Subtle icy-blue edge glow indicates suspended gameplay controls during full-screen blocking: <code>57mm</code> active wireframe rig (amber), FOV frustum (cyan), focal plane (magenta), secondary camera (<code>[2] camera-2</code>), and floating Viewfinder.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="documents/screenshots/SkyrimCinema_In-Game_Blocking_Cam2.jpg">
+        <img src="documents/screenshots/SkyrimCinema_In-Game_Blocking_Cam2.jpg" alt="Director's Blocking Mode (3rd-Person Set Observer) — Switched Live to Camera 2 (43mm)" width="100%" />
+      </a>
+      <p><strong>Instant Multi-Camera Blocking Switch (<code>[2] Camera 2</code>)</strong> — Switching to <code>camera-2</code> (<code>43mm Standard</code>) promotes its rig, frustum, and focal plane live while <code>[1] camera-1</code> remains visible in 3D space; toggle <code>Esc</code>/<code>Shift+F8</code> to inspect or save setups anytime.</p>
+    </td>
+  </tr>
   <tr>
     <td width="50%" valign="top">
       <a href="documents/screenshots/SkyrimCinema_Settings_ScopeB_Filmmaker_Shortcuts.jpg">
@@ -175,20 +213,34 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
 
 ---
 
+## Quickstart Cheat Sheet: Simple Shot to Export (2 Minutes)
+
+> **Want every feature covered step-by-step?** Jump straight to the **[Complete End-to-End Tutorial (Simple Shot Using Every Feature)](documents/USER_GUIDE.md#complete-end-to-end-tutorial--your-first-short-film)** or the **[Operator-Editor Filmmaking Guide](documents/OPERATOR_EDITOR_GUIDE.md#7-complete-start-to-finish-operator-editor-tutorial)**.
+
+1. **Launch &amp; Open Studio (`Shift+F8`):** Start Skyrim via `skse64_loader.exe`, verify **`Skyrim Cinema Ready`** top-left, and press **`Shift+F8`** to open **Record**.
+2. **Pick or Block Your Angle (`Shift+F11`):** Choose a 2-camera profile (`Dialogue coverage` / `Exploration`), click `[1]` or `[2]`, or toggle **`DIRECTOR'S BLOCKING MODE (Live 3D Cam)`** ON: press **`Esc`** to fly (`WASD+Space/C` + `RMB Drag`), press **`F`** to see 3D wireframe camera props, dial lens/focus (`Shift+Ctrl+Z/F/V + Scroll`), and press **`L`** to **Lock Off**. Click **`Exit Blocking`** (or **`Shift+F11`**) then **`Esc`** to return to gameplay.
+3. **Roll &amp; Stop Take (`Shift+F6` → `Shift+F10`):** Play your beat (`15s–45s`), press **`Shift+F6`** to start H.264+AAC capture (optional **`Shift+F7`** pause), and press **`Shift+F10`** to finalize into the Media Bin.
+4. **Cut &amp; Edit (`Shift+F8` → `Edit (NLE)`):** Click **`+`** next to your take (and any `[IMG]` screenshot still), audition with **`Space`** / **`J/K/L`**, switch **`[1]`–`[2]`** with **`A: Cut &amp; Continue`** or **`Live Cut`**, razor-split with **`C`**, and add a **`Cross Dissolve`**.
+5. **Quick Finish &amp; Render (`Export` Tab):** Keep **`Include Game Audio (AAC 48 kHz)`**, optionally set **Master Fade In/Out (`1.0s`)** and a **Lower-Third Title**, and click **`Render Final MP4 / PNG Video`**.
+6. **Watch In-Game:** Click **`Play`** next to your finished `.mp4` inside **Rendered Exports** — done!
+
+---
+
 ## Controls &amp; `scc` Console Library
 
 ### Scope A — Global In-Game Hotkeys (Configurable via Settings or `SkyrimCinema.ini`)
 
 | Action | Default Binding | Notes |
 |---|---|---|
-| Toggle Director NLE Panel | `Shift+F8` | Blocks game KBM input cleanly while open; `Esc` closes |
+| Toggle Director NLE Panel | `Shift+F8` | Opens/closes Director NLE (`Esc` works identically). If **Director's Blocking Mode (Live 3D Cam)** is ON, closing hides the panel for unobstructed flying with a blue/white edge glow; when toggled OFF, `Esc` or `Shift+F8` restores normal Skyrim gameplay & standard Record/Pause/Stop controls |
+| Toggle Director's Blocking Mode | `Shift+F11` | Master shortcut for **Director's Blocking Mode (Live 3D Cam)** (avoids `F9` Quickload). Suspends Skyrim gameplay inputs (`ControlMap`) while blocking/framing cameras; `Esc` or `Shift+F8` switches between full-screen flying and panel view, `Shift+F11` or unchecking **Director's Blocking Mode** exits |
 | Start Recording | `Shift+F6` | Checks preflight + storage budget; captures clean backbuffer + game audio |
 | Pause / Resume Recording | `Shift+F7` | Pauses active clock and mutes audio callback without closing take |
 | Stop &amp; Finalize Take | `Shift+F10` | Finalizes H.264+AAC `.mp4` + `.sctake.json` and extracts `A1` waveform peaks |
 
 ### Scope B — Active NLE Panel Shortcuts
 
-- **Transport:** `J` (Reverse shuttle) · `K` (Pause) · `L` (Forward shuttle / multi-tap speed) · `Space` (Play/Stop) · `Left`/`Right` or `K+J`/`K+L` (`-1F` / `+1F`) · `Home`/`End` · `[` / `]` or `Ctrl+=`/`Ctrl+-` (Timeline Zoom)
+- **Transport:** `J` (Reverse shuttle) · `K` (Pause) · `L` (Forward shuttle / multi-tap speed) · `Space` (Play/Stop) · `Left`/`Right` or `K+J`/`K+L` (`-1F` / `+1F`) · `Home`/`End` · `[` / `]` or `Ctrl++`/`Ctrl+-` (Timeline Zoom)
 - **Timeline Edits:** `I` / `O` (Mark In/Out) · `A` (Cut &amp; Continue to Timeline) · `C` (Razor split at playhead) · `Ctrl+D` (Duplicate clip) · `Delete` (Remove clip) · `Ctrl+Z` / `Ctrl+Y` (Undo / Redo) · `Ctrl+S` (Save `.scproj.json`) · `1`–`4` (Switch active camera rig preview)
 
 ### Skyrim Console Commands (`scchelp`)
@@ -201,14 +253,14 @@ Open the native Skyrim console (`~`) and enter **`scchelp`** to list all 28 non-
 
 > **Prerequisites:** Skyrim SE/AE **`1.7.104.0`**, **SKSE64 `2.3.1`**, and **Address Library for SKSE Plugins (Format V5 — `versionlib-1-7-104-0.bin`)**. Nexus Mods / Vortex packages are not provided.
 
-1. Run the Track E release packager to build all 4 presets (`/W4 /WX`), verify zero-redistributable ABI hygiene (`dumpbin`: **3 SKSE exports**, **13 Windows inbox DLLs only**), and generate `out\releases\SkyrimCinema-v0.1.1-ae1.7.104.zip` + `SHA256SUMS.txt`:
+1. Run the Track E release packager to build all 4 presets (`/W4 /WX`), verify zero-redistributable ABI hygiene (`dumpbin`: **3 SKSE exports**, **13 Windows inbox DLLs only**), and generate `out\releases\SkyrimCinema-v0.2.0-ae1.7.104.zip` + `SHA256SUMS.txt`:
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.1"
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.2.0"
    ```
-2. Install from the generated zip archive (contains **only `SkyrimCinema.dll`**, zero `.pdb`, built-in `profiles\*.json`, docs, and verifier):
+2. Install from the generated zip archive (or [GitHub Releases](https://github.com/kirklasalle/SkyrimCinema/releases); contains **only `SkyrimCinema.dll`**, zero `.pdb`, built-in `profiles\*.json`, and docs):
    - **Direct Steam Install:** Extract `Data\` directly into `<SkyrimSE>\` (`Data\SKSE\Plugins\SkyrimCinema.dll` + `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`).
-   - **Local MO2 Manual Archive:** In Mod Organizer 2 choose *Install a new mod from an archive...* and select `SkyrimCinema-v0.1.1-ae1.7.104.zip` (clean `Data\` structure auto-detected, zero FOMOD scripts).
-3. Run the bundled preflight &amp; launch verifier (automatically syncs both `SkyrimCinema.dll` and all `profiles\*.json` by SHA-256):
+   - **Local MO2 Manual Archive:** In Mod Organizer 2 choose *Install a new mod from an archive...* and select `SkyrimCinema-v0.2.0-ae1.7.104.zip` (clean `Data\` structure auto-detected, zero FOMOD scripts).
+3. For developers, run the bundled preflight &amp; launch verifier (auto-detects your Steam Skyrim SE install or honors `SKYRIM_DIR`; full mode syncs both `SkyrimCinema.dll` and `profiles\*.json` by SHA-256; `--check-only` runs strictly read-only):
    ```bat
    :: Run all 8 static/runtime/unit-test checks without launching Skyrim:
    launch_and_test_skyrim_cinema.bat --check-only
@@ -227,7 +279,7 @@ Four reproducible presets live in [CMakePresets.json](CMakePresets.json) with `/
 
 ```bat
 "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
-set "VCPKG_ROOT=D:\vcpkg"
+set "VCPKG_ROOT=C:\path\to\vcpkg"
 
 :: Standalone replay-buffer core
 cmake --preset standalone-release && cmake --build --preset standalone-release && ctest --preset standalone-release --output-on-failure
@@ -254,13 +306,15 @@ Full engineering specifications live in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS
 - **Track B — Live NLE Audio Monitoring (`WASAPI Render`) [Completed]:** Real-time 48 kHz playback (`AudioPlaybackEngine` + `mix_timeline_pcm_window`) through Windows default audio output during `Space` / `1x L` NLE preview, honoring clip `Vol`, `Mute`, transition fades, and live **Monitor Audio** toggle + **Vol `0%–150%`** gain slider + zero-allocation stereo L/R level meter (`v0.1.1`).
 - **Track C — Phase 1C Live Multi-Camera Actor Replay & View Monitor [Completed]:** Game update producer (`SKSE::TaskInterface`) -> lock-free `SpscQueue` -> `ReplayBuffer` capturing Player + up to 3 NPCs into binary `.screplay` v2; clickable **`[1]–[4]` Camera View buttons** on the Video Monitor with **`A: Cut & Continue`**, **`Live Cut`**, **`Shoot 3D`** (`FreeCameraState`), **`Link...`**, virtual FOV framing preview, and per-angle/crop MP4 export with continuous master audio.
 - **Track D — Creator Finishing &amp; Exports Manager [Completed]:** In-panel **Rendered Exports Manager** (`Refresh`, `Open Exports Folder`, `Play`, two-step `Del`), synchronized **Master Fade-In/Out (`0.0s–3.0s`)** video + AAC audio curves, zero-dependency **Lower-Third Title Burn-In**, `1920x1200` (`16:10`) native resolution option, and `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` timeline zoom.
-- **Track E — Direct-Install &amp; Local MO2 Release Packaging [Completed]:** [`scripts/package_release.ps1`](scripts/package_release.ps1) validates all 4 CMake presets, runs `dumpbin` ABI/dependency hygiene checks (`3` SKSE exports, `13` inbox Windows DLLs), runs `--check-only`, and builds `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` + `SHA256SUMS.txt` (**zero `.pdb`**, **zero Nexus Mods**).
+- **Track E — Direct-Install &amp; Local MO2 Release Packaging [Completed]:** [`scripts/package_release.ps1`](scripts/package_release.ps1) validates all 4 CMake presets, runs `dumpbin` ABI/dependency hygiene checks (`3` SKSE exports, inbox Windows DLLs only), runs `--check-only`, and builds `out\releases\SkyrimCinema-v0.2.0-ae1.7.104.zip` + `SHA256SUMS.txt` (**zero `.pdb`**, **zero Nexus Mods**).
+- **`v0.2.0` (Phases 2–3C) — Director's Blocking Mode, 35mm Lenses &amp; Stills [Completed]:** Master **Director's Blocking Mode (`Live 3D Cam`, `Shift+F11`)** with ambient blue/white edge glow, 35mm prime lenses (`8mm–200mm` detents), Focus &amp; T-Stop pulls (`Shift+Ctrl+Z/F/V + Scroll`), 3rd-Person Set Observer + 3D wireframe props, Lock-Off (`L`) &amp; Tripod Lock, 2-camera defaults + editable labels, Record/NLE PNG Screenshots (`4.0s` V1 stills), `Thirds` + rotatable `Golden` (`Rot 90°`) framing guides, Browse Folder pickers, tooltips, and tick-enforced `ControlMap` suspension.
+- **Phase 4 (Upcoming) — Keyframed Camera &amp; Lens Choreography:** Save multi-keyframe camera sweeps (`A → B → C`), whip pans, and coordinated focal/focus pulls directly inside custom rig profiles.
 
 ---
 
 ## Built &amp; Proven on Legacy Hardware — Engineering Point of Pride
 
-Rather than requiring a flagship workstation, **Skyrim Cinema** is purpose-built for **quick, short-form video acquisition (`15s–120s`) and smooth in-game editing** and is engineered, benchmarked, and proven live on **Kirk Allen LaSalle's 2014-era desktop**:
+Rather than requiring a flagship workstation, **Skyrim Cinema** is purpose-built for **quick, short-form video acquisition (`15s–120s`) and smooth in-game editing** and is engineered, benchmarked, and proven live on **Kirk LaSalle's 2014-era desktop**:
 
 | Component | Verified Reference Specification |
 | --- | --- |
@@ -278,9 +332,12 @@ Rather than requiring a flagship workstation, **Skyrim Cinema** is purpose-built
 ## Documentation &amp; Architecture
 
 - [AGENTS.md](AGENTS.md) — Hardware envelope, measured efficiency budgets, and mandatory engineering guardrails for AI agents
+- [CHANGELOG.md](CHANGELOG.md) — Versioned release history (`v0.1.0` → `v0.2.0`)
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) — Build/verification requirements, issue templates, and binary integrity policy
+- [Operator-Editor Filmmaking Guide](documents/OPERATOR_EDITOR_GUIDE.md) — Filmmaking glossary, `8mm–200mm` focal-length &amp; T-stop reference, shot/angle grammar, rules of thumb, and Skyrim Cinema blocking-to-delivery walkthroughs
 - [User Guide](documents/USER_GUIDE.md) — End-user setup, hotkeys, 4-step studio workflow, UI manual, showcase gallery, and troubleshooting
 - [Developer Guide](documents/DEVELOPER_GUIDE.md) — C++20 layered architecture diagrams, module map, efficiency analysis, threading &amp; COM/MF contracts, and testing guide
-- [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E, excluding Nexus Mods)
-- [RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, and Legacy Hardware ADRs (`ADR-01`–`ADR-07`)
+- [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E &amp; Phases 2–4, excluding Nexus Mods)
+- [RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, Optical/Blocking, and Legacy Hardware ADRs (`ADR-01`–`ADR-08`)
 - [ROADMAP.md](ROADMAP.md) — Original staged filmmaking design specification &amp; milestone log
 - [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT license and static dependency attributions (CommonLibSSE-NG, Dear ImGui, nlohmann/json, spdlog, fmt, rapidcsv)

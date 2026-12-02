@@ -17,7 +17,7 @@ Technical architecture, build system, threading contracts, Windows Media Foundat
 5. [Build Presets & Toolchain Requirements](#5-build-presets--toolchain-requirements)
 6. [Automated Unit Tests & Gate Verification](#6-automated-unit-tests--gate-verification)
 7. [Deployment Packaging (Direct Steam & Local MO2)](#7-deployment-packaging-direct-steam--local-mo2)
-8. [Upcoming Development (Tracks C–E)](#8-upcoming-development-tracks-c-e)
+8. [Roadmap Status (Tracks B–E & `v0.2.0`)](#8-roadmap-status-tracks-be--v020)
 
 ---
 
@@ -76,15 +76,15 @@ Defined in [`../CMakeLists.txt`](../CMakeLists.txt):
 | Target | Visibility / Role | Key Sources |
 | --- | --- | --- |
 | **`skyrim_cinema_replay`** | `SceneFrame`, `ReplayBuffer` (36,002-frame ring, SLERP), `SpscQueue<T, N>` | `src/replay_buffer.cpp` |
-| **`skyrim_cinema_director`** | Pure NLE & studio domain logic (JSON/INI I/O, rig solver, `.screplay` v2) | `src/camera_profiles.cpp`, `src/camera_rig_solver.cpp`, `src/edit_sequence.cpp`, `src/hotkey_config.cpp`, `src/jkl_transport.cpp`, `src/key_conflicts.cpp`, `src/preflight.cpp`, `src/replay_file.cpp`, `src/scc_console.cpp`, `src/storage_budget.cpp` |
-| **`skyrim_cinema_media`** | Windows Media Foundation (`mfplat`, `mfreadwrite`, `mfuuid`), WIC, DX11, WASAPI (`ole32`, `mmdevapi`) | `src/audio_capture.cpp`, `src/audio_playback.cpp`, `src/video_compositor.cpp`, `src/video_recorder.cpp`, `src/video_player.cpp`, `src/video_exporter.cpp` |
-| **`SkyrimCinema`** (`SHARED`) | SKSE64 plugin DLL + CommonLibSSE-NG hooks + Dear ImGui UI (`BUILD_SKSE_PLUGIN=ON`) | `src/skse_plugin.cpp`, `src/dx11_overlay.cpp`, `src/skyrim_scene_bridge.cpp`, `src/director_ui.cpp`, `src/console_hook.cpp` |
-| **`replay_buffer_tests`** & **`director_tests`** | Offline CTest suites covering core, NLE, MF H.264/AAC roundtrips, `.screplay` v2, and multi-cam export | `tests/replay_buffer_tests.cpp`, `tests/director_tests.cpp` |
+| **`skyrim_cinema_director`** | Pure NLE, Camera Operator 35mm physics & studio domain logic (JSON/INI I/O, rig solver, `.screplay` v2) | `src/camera_operator.cpp`, `src/camera_profiles.cpp`, `src/camera_rig_solver.cpp`, `src/edit_sequence.cpp`, `src/hotkey_config.cpp`, `src/jkl_transport.cpp`, `src/key_conflicts.cpp`, `src/preflight.cpp`, `src/replay_file.cpp`, `src/scc_console.cpp`, `src/storage_budget.cpp` |
+| **`skyrim_cinema_media`** | Windows Media Foundation (`mfplat`, `mfreadwrite`, `mfuuid`), WIC PNG stills, DX11, WASAPI (`ole32`, `mmdevapi`) | `src/audio_capture.cpp`, `src/audio_playback.cpp`, `src/video_compositor.cpp`, `src/video_recorder.cpp`, `src/video_player.cpp`, `src/video_exporter.cpp` |
+| **`SkyrimCinema`** (`SHARED`) | SKSE64 plugin DLL + CommonLibSSE-NG hooks (`ControlMap` suspension, `FreeCameraState`, `ImageSpace` DoF) + Dear ImGui UI (`BUILD_SKSE_PLUGIN=ON`) | `src/skse_plugin.cpp`, `src/dx11_overlay.cpp`, `src/skyrim_scene_bridge.cpp`, `src/director_ui.cpp`, `src/console_hook.cpp` |
+| **`replay_buffer_tests`** & **`director_tests`** | Offline CTest suites (`13` suites in `director_tests`) covering core, NLE, Camera Operator 35mm physics, Lock-Off, WIC stills, MF H.264/AAC roundtrips, `.screplay` v2, and multi-cam export | `tests/replay_buffer_tests.cpp`, `tests/director_tests.cpp` |
 
 ### Compiler Discipline
 - **Standard:** C++20 (`CXX_STANDARD 20`, `CXX_EXTENSIONS OFF`)
 - **Warnings:** `/W4 /WX` (warnings treated as errors across all targets and presets)
-- **Dependencies via `vcpkg` (`VCPKG_ROOT=D:\vcpkg`):** `imgui`, `nlohmann-json`, `spdlog`
+- **Dependencies via `vcpkg` (`$env:VCPKG_ROOT`):** `imgui`, `nlohmann-json`, `rapidcsv`, `spdlog`
 
 ---
 
@@ -98,8 +98,15 @@ Defined in [`../CMakeLists.txt`](../CMakeLists.txt):
 3. **Synchronous Cache Invalidation Before File Mutation (`Delete` / `Rename`):**
    - Windows holds read locks on open `IMFSourceReader` / file handles.
    - Before removing or renaming a take MP4 in `DirectorUI::delete_take_files`, both `VideoPlayer::invalidate_file(mp4_path)` and `AudioPlaybackEngine::invalidate_file(mp4_path)` wait on an acknowledgment generation counter (`invalidate_gen_` + `invalidate_cv_`) so worker threads guarantee all cached handles are released before `std::filesystem::remove()` / `rename()` runs.
-4. **Win32 Keyboard & `ToUnicode` Text Input Routing:**
-   - `dx11_overlay.cpp` installs a `WndProc` hook that translates `WM_KEYDOWN` / `WM_SYSKEYDOWN` scan/virtual codes via `ToUnicode` into `ImGuiIO::AddInputCharacter` while `DirectorUI` is visible, allowing seamless typing into every ImGui text input field while suppressing Skyrim's underlying `ControlMap` actions.
+4. **Win32 Keyboard, `ToUnicode` & Tick-Enforced `ControlMap` Suspension:**
+   - `dx11_overlay.cpp` installs a `WndProc` hook that translates `WM_KEYDOWN` / `WM_SYSKEYDOWN` scan/virtual codes via `ToUnicode` into `ImGuiIO::AddInputCharacter` while `DirectorUI` is visible.
+   - `SkyrimSceneBridge` saves `RE::ControlMap::data.enabledControls`, enforces `RE::ControlMap::ToggleControls(kSuspendControlMask, false)` + `ignoreKeyboardMouse = true` every game-thread tick while the panel or **Director's Blocking Mode (`Shift+F11`)** is active (avoiding Skyrim's hardcoded `F9` Quickload), and cleanly restores saved controls on exit.
+5. **Dual Still Capture Paths (`VideoRecorder` / `VideoPlayer` -> WIC PNG):**
+   - Record Live Monitor / Viewfinder screenshots capture pre-overlay DX11 backbuffers via `cam_thumb_staging_`; Edit (NLE) Video Monitor screenshots call `VideoPlayer::copy_current_frame()`. Both dispatch asynchronously to a background worker using atomic WIC PNG writes (`write_png_rgba_atomic`).
+
+<p align="center">
+  <img src="screenshots/SkyrimCinema_In-Game_Blocking_Cam1.jpg" alt="3D Camera Operator projection, wireframe props, post-capture icy-blue edge glow, and live Viewfinder rendering inside Skyrim SE" width="90%" />
+</p>
 
 ---
 
@@ -138,7 +145,7 @@ Key design details (`include/skyrim_cinema/audio_playback.h`, `src/audio_playbac
 
 ## 5. Build Presets & Toolchain Requirements
 
-All 4 CMake presets live in [`../CMakePresets.json`](../CMakePresets.json) and require MSVC (`Visual Studio 2022 Build Tools`, amd64 environment) with `VCPKG_ROOT=D:\vcpkg`:
+All 4 CMake presets live in [`../CMakePresets.json`](../CMakePresets.json) and require MSVC (`Visual Studio 2022 Build Tools`, amd64 environment) with `VCPKG_ROOT` pointing to your vcpkg checkout:
 
 | Preset | Output Directory / Targets | Purpose |
 | --- | --- | --- |
@@ -150,7 +157,7 @@ All 4 CMake presets live in [`../CMakePresets.json`](../CMakePresets.json) and r
 ### Build & Test Command Example (`cmd.exe`)
 ```bat
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
-set "VCPKG_ROOT=D:\vcpkg"
+set "VCPKG_ROOT=C:\path\to\vcpkg"
 cmake --preset skse-release
 cmake --build --preset skse-release
 ctest --preset skse-release --output-on-failure
@@ -178,6 +185,8 @@ dumpbin /exports /dependents build\skse-release\SkyrimCinema.dll
    - **`track_b_live_audio_playback_tests`**: `mix_timeline_pcm_window` ramp/dip/cross-dissolve gains, `2.0x` speed scaling, int16 saturation clamp, synchronous file invalidation, and clean worker thread shutdown.
    - **`track_c_screplay_v2_and_multicam_tests`**: `.screplay` v2 atomic binary write/probe/read & legacy `SCREPLAY1` detection, lock-free `ReplayCaptureSession` SPSC drain, `CameraRigSolver` pose & virtual FOV crop geometry, and multi-camera `VideoExporter` roundtrips (real B-cam angle `.mp4` + virtual crop + continuous master AAC audio).
    - **`track_d_creator_finishing_tests`**: `ExportConfig` INI persistence for finishing fields, allocation-free `burn_title_overlay_rgba` across positions `0–2`, and synchronized video + AAC audio Master Fade-In/Out on `16:10` export.
+   - **`phase2_camera_operator_tests`**: 35mm focal-length math (`8mm–200mm`), Focus Pull / T-Stop ImageSpace mapping, camera rig movement & baseline reset, 3rd-person observer orbit, world-to-screen projection, and 3D wireframe prop generation.
+   - **`phase3_lockoff_and_still_media_tests`**: 2-camera default roundtrips, custom camera label validation, 1–4 rig count bounds (5 rejected), Lock-Off input blocking + 3rd-person orbit preservation, atomic WIC PNG read/write/probe, `[IMG]` still timeline MP4 export, and empty `VideoPlayer::copy_current_frame()` guard.
 
 ### Preflight / In-Game Gate Verification
 Run non-destructive preflight checks before launching Skyrim:
@@ -190,7 +199,7 @@ Verified checks include SkyrimSE `1.7.104.0`, SKSE64 `2.3.1`, Address Library V5
 
 ## 7. Engineering Efficiency Analysis & Legacy Hardware Budget
 
-Every architectural subsystem in Skyrim Cinema is intentionally constrained to shine on **real-world legacy hardware** (**Kirk Allen LaSalle's verified test rig: Windows 10 Pro x64, Intel Core i5-4460 22nm Haswell 4C/4T @ 3.20 GHz, 32 GB DDR3 @ 780 MHz, Lenovo motherboard, NVIDIA GTX 1050 Ti 4,095 MB VRAM, HP Z24x `1920×1200 @ 59 Hz`, Samsung EVO SATA SSDs, Realtek HD Audio**)—and enforced for AI code analysis via [`../AGENTS.md`](../AGENTS.md):
+Every architectural subsystem in Skyrim Cinema is intentionally constrained to shine on **real-world legacy hardware** (**Kirk LaSalle's verified test rig: Windows 10 Pro x64, Intel Core i5-4460 22nm Haswell 4C/4T @ 3.20 GHz, 32 GB DDR3 @ 780 MHz, Lenovo motherboard, NVIDIA GTX 1050 Ti 4,095 MB VRAM, HP Z24x `1920×1200 @ 59 Hz`, Samsung EVO SATA SSDs, Realtek HD Audio**)—and enforced for AI code analysis via [`../AGENTS.md`](../AGENTS.md):
 
 | Subsystem | Measured Footprint / Design Choice | Why It Excels on `4C/4T` + `4 GB` VRAM |
 | --- | --- | --- |
@@ -198,25 +207,27 @@ Every architectural subsystem in Skyrim Cinema is intentionally constrained to s
 | **Telemetry Buffer (`ReplayBuffer`)** | Fixed **`7,488,416` bytes (`~7.14 MiB`)** preallocated (`36,002` frames) + lock-free `SpscQueue<SceneFrame, 256>` | Zero heap allocations on Skyrim's game thread (`SKSE::TaskInterface::AddTask`) across 20 minutes @ `30 Hz` |
 | **NLE Preview (`VideoPlayer`)** | Single coalesced worker thread + bounded `960×540` BGRA dynamic texture (~`2 MiB` VRAM) | Smooth scrub responsiveness without starving Skyrim SE's shared `4,095 MB` VRAM pool |
 | **Live WASAPI Audio (`AudioPlaybackEngine`)** | Shared `100 ms` render buffer (`40 ms` = `1,920` frames lookahead) + `4`-take PCM LRU + zero-alloc atomic L/R peak telemetry (`compute_stereo_peak_levels`) | Near-zero latency `1x` monitoring with instant `Stop()+Reset()` silence, real-time dBFS bar, and bounded DDR3 RAM |
-| **Offline Finishing (`VideoExporter`)** | Bounded crop decode (`std::min(1920, width * 2)`), allocation-free `5×7` glyph burn-in (`burn_title_overlay_rgba`), single-pass master fades | Fast short-take exports (`720p`, `1080p`, native `1920×1200` 16:10) on 4 logical CPU cores without external font libs |
+| **Offline Finishing (`VideoExporter`)** | Bounded crop decode (`std::min(2160, height * 2)`), allocation-free `5×7` glyph burn-in (`burn_title_overlay_rgba`), single-pass master fades | Fast short-take exports (`720p`, `1080p`, native `1920×1200` 16:10) on 4 logical CPU cores without external font libs |
 | **4-Way Concurrent Execution (`SkyrimCinema_Concurrent_LongExport_PopOut_MultiCam.jpg`)** | Active Skyrim DX11 + background `03:10.87` (`5,726`-frame, ~`367.9 MiB`) H.264+AAC export + foreground `960×540` Pop-Out playback (`[FWD 1x]`) + live `48 kHz` WASAPI monitor | Proven live on Haswell 4C/4T + 4 GB GTX 1050 Ti: async MF workers + capped preview texture keep NLE review fluid even during multi-minute `1080p` encoding |
 
 ### Deployment & Track E Release Packaging (No Nexus Mods)
-Run `scripts/package_release.ps1` to verify all 4 CMake presets, ABI hygiene, and bundle clean Direct Steam / local MO2 archives (`launch_and_test_skyrim_cinema.bat --check-only` automatically syncs both `SkyrimCinema.dll` and all `profiles\*.json` by SHA-256):
+Run `scripts/package_release.ps1` to verify all 4 CMake presets, ABI hygiene, and bundle clean Direct Steam / local MO2 archives (`launch_and_test_skyrim_cinema.bat` auto-detects Skyrim SE from Steam registry/`libraryfolders.vdf` or uses `SKYRIM_DIR`; `--check-only` verifies read-only):
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.1.1"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version "0.2.0"
 ```
-- **ABI & Zero-Redistributable Gate (`dumpbin`):** Verified **3 SKSE exports only** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **13 Windows inbox DLL dependents only** (`D3DCOMPILER_47`, `ole32`, `bcrypt`, `USER32`, `MFPlat`, `MFReadWrite`, `MMDevAPI`, `KERNEL32`, `GDI32`, `SHELL32`, `IMM32`, `dwmapi`, `VERSION`) with static `/MT` CRT and zero external codec/FFmpeg DLLs.
+- **ABI & Zero-Redistributable Gate (`dumpbin`):** Verified **3 SKSE exports only** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **Windows inbox DLL dependents only** (`D3DCOMPILER_47`, `ole32`, `bcrypt`, `USER32`, `MFPlat`, `MFReadWrite`, `MMDevAPI`, `KERNEL32`, `GDI32`, `SHELL32`, `IMM32`, `dwmapi`, `VERSION`, etc.) with static `/MT` CRT and zero external codec/FFmpeg DLLs.
 - **Generated Artifacts (`out\releases\`):**
-  - `SkyrimCinema-v0.1.1-ae1.7.104.zip` (`Data\SKSE\Plugins\SkyrimCinema.dll`, `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`, `launch_and_test_skyrim_cinema.bat`, `README.md`, `documents\USER_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — **zero `.pdb`** and **zero Nexus/Vortex/FOMOD files**)
+  - `SkyrimCinema-v0.2.0-ae1.7.104.zip` (`Data\SKSE\Plugins\SkyrimCinema.dll`, `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json`, `README.md`, `CHANGELOG.md`, `documents\USER_GUIDE.md`, `documents\OPERATOR_EDITOR_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — **zero `.pdb`** and **zero Nexus/Vortex/FOMOD files**)
   - `SHA256SUMS.txt` covering both the release `.zip` and `Data/SKSE/Plugins/SkyrimCinema.dll`
 
 ---
 
-## 8. Roadmap Status (Tracks B–E & `v0.1.1`)
+## 8. Roadmap Status (Tracks B–E & `v0.2.0`)
 
 Architectural decisions are tracked in [`./RD_ARCHITECTURE_DECISIONS.md`](./RD_ARCHITECTURE_DECISIONS.md), and the detailed implementation schedule is maintained in [`./TRACKS_B_TO_E_PLAN.md`](./TRACKS_B_TO_E_PLAN.md):
-- **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render + `v0.1.1` zero-allocation L/R stereo level meter (`current_peak_levels`).
+- **Track B (Complete):** Live NLE Audio Monitoring via WASAPI Render + zero-allocation L/R stereo level meter (`current_peak_levels`).
 - **Track C (Complete):** Phase 1C `.screplay` v2 actor telemetry (`SkyrimSceneBridge` + `ReplayCaptureSession`), live `FreeCameraState` rig driver (`CameraRigSolver`), and View Monitor multi-camera cutting (`[1]–[4]`, `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, `Link...`, per-angle/crop export).
 - **Track D (Complete):** Creator Finishing & Rendered Exports Manager (Master Fade-In/Out video+audio, lower-third title burn-in, `1920x1200` support, `Ctrl+=`/`Ctrl+-`/`Ctrl+Wheel` zoom, two-step Export delete).
-- **Track E (Complete):** Direct-Install & Local MO2 Release Packaging Script (`scripts/package_release.ps1`, `dumpbin` ABI gate, `SkyrimCinema-v0.1.1-ae1.7.104.zip`, `SHA256SUMS.txt`, zero Nexus Mods).
+- **Track E (Complete):** Direct-Install & Local MO2 Release Packaging Script (`scripts/package_release.ps1`, `dumpbin` ABI gate, `SkyrimCinema-v0.2.0-ae1.7.104.zip`, `SHA256SUMS.txt`, zero Nexus Mods).
+- **Phases 2–3C (`v0.2.0` — Complete):** Unified **Director's Blocking Mode** (`Live 3D Cam`, `Shift+F11`), `8mm–200mm` 35mm optical physics & Focus/T-Stop pulls, 3rd-Person Set Observer + wireframe props, Lock-Off (`L`), 2-camera defaults + editable labels, HUD-free & NLE WIC PNG stills (`4.0s` V1 clips), `Safe`/`Thirds`/`Golden` + `Rot 90°` framing guides, Browse Folder dialogs, tooltips, and tick-enforced `ControlMap` suspension.
+- **Phase 4 (Upcoming):** Keyframed camera & lens choreography (`A → B → C` sweeps, whip pans, synchronized zoom/focus ramps) stored in custom rig setups.

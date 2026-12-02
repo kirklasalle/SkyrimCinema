@@ -102,7 +102,7 @@ private:
     std::vector<AudioPlaybackTake> takes_{};
     EditSequence sequence_{};
 
-    std::filesystem::path pending_invalidate_{};
+    std::vector<std::filesystem::path> pending_invalidates_{};
     std::uint64_t invalidate_gen_{0};
 
     std::atomic<bool> playing_{false};

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SkyrimCinema VERSION 0.1.1 LANGUAGES CXX)
+project(SkyrimCinema VERSION 0.2.0 LANGUAGES CXX)
 
 include(CTest)
 include(FetchContent)
@@ -36,6 +36,7 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
     endif()
     find_package(nlohmann_json CONFIG REQUIRED)
     add_library(skyrim_cinema_director
+        "src/camera_operator.cpp"
         "src/camera_profiles.cpp"
         "src/camera_rig_solver.cpp"
         "src/edit_sequence.cpp"

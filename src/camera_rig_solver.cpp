@@ -27,6 +27,20 @@ constexpr double kPi = 3.14159265358979323846;
   return Quaternion{q.w * inv, q.x * inv, q.y * inv, q.z * inv};
 }
 
+[[nodiscard]] Quaternion extract_horizontal_yaw_quaternion(const Quaternion &q,
+                                                         float *out_yaw_rad = nullptr) noexcept {
+  const Quaternion u = normalize_quat(q);
+  // Extract pure Z-axis heading so pitch/roll never tilt rig arms underground.
+  const float siny_cosp = 2.0F * (u.w * u.z + u.x * u.y);
+  const float cosy_cosp = 1.0F - 2.0F * (u.y * u.y + u.z * u.z);
+  const float yaw = std::atan2(siny_cosp, cosy_cosp);
+  if (out_yaw_rad != nullptr) {
+    *out_yaw_rad = yaw;
+  }
+  const float hz = yaw * 0.5F;
+  return Quaternion{std::cos(hz), 0.0F, 0.0F, std::sin(hz)};
+}
+
 } // namespace
 
 bool NormalizedCropRect::is_identity() const noexcept {
@@ -45,6 +59,12 @@ Quaternion euler_xyz_to_quaternion(float pitch_x_rad, float roll_y_rad,
   return normalize_quat(multiply_quats(qx, multiply_quats(qy, qz)));
 }
 
+Quaternion skyrim_euler_to_quaternion(float pitch_x_rad, float roll_y_rad,
+                                      float cw_yaw_z_rad) noexcept {
+  // Skyrim GetAngleZ is clockwise from +Y (+pi/2 = +X); negate for RH +Z.
+  return euler_xyz_to_quaternion(pitch_x_rad, roll_y_rad, -cw_yaw_z_rad);
+}
+
 Vector3 rotate_vector_by_quaternion(const Quaternion &q,
                                     const Vector3 &v) noexcept {
   const Quaternion u = normalize_quat(q);
@@ -59,37 +79,59 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
                                        const Vector3 &scene_origin,
                                        double elapsed_seconds) noexcept {
   SolvedCameraPose out;
-  out.fov_degrees = std::clamp(rig.fov_degrees, 20.0F, 120.0F);
+  out.fov_degrees = std::clamp(rig.fov_degrees, 10.0F, 135.0F);
 
   Vector3 base_pos = scene_origin;
   Quaternion base_rot{1.0F, 0.0F, 0.0F, 0.0F};
   bool use_anchor_rotation = false;
   bool actor_anchor = false;
 
+  float anchor_yaw = 0.0F;
   if (frame != nullptr && frame->actor_count > 0) {
     if (rig.anchor == "player" || rig.anchor == "actor_a") {
       base_pos = frame->actors[0].position;
-      base_rot = frame->actors[0].orientation;
+      base_rot =
+          extract_horizontal_yaw_quaternion(frame->actors[0].orientation, &anchor_yaw);
       use_anchor_rotation = true;
       actor_anchor = true;
       out.anchor_resolved = true;
     } else if (rig.anchor == "actor_b") {
       const std::size_t idx = (frame->actor_count > 1U) ? 1U : 0U;
       base_pos = frame->actors[idx].position;
-      base_rot = frame->actors[idx].orientation;
+      base_rot =
+          extract_horizontal_yaw_quaternion(frame->actors[idx].orientation, &anchor_yaw);
       use_anchor_rotation = true;
       actor_anchor = true;
       out.anchor_resolved = true;
     } else if (rig.anchor == "midpoint") {
       if (frame->actor_count > 1U) {
+        const Vector3 &p0 = frame->actors[0].position;
+        const Vector3 &p1 = frame->actors[1].position;
         base_pos = Vector3{
-            0.5F * (frame->actors[0].position.x + frame->actors[1].position.x),
-            0.5F * (frame->actors[0].position.y + frame->actors[1].position.y),
-            0.5F * (frame->actors[0].position.z + frame->actors[1].position.z),
+            0.5F * (p0.x + p1.x),
+            0.5F * (p0.y + p1.y),
+            0.5F * (p0.z + p1.z),
         };
+        const float sep_dx = p1.x - p0.x;
+        const float sep_dy = p1.y - p0.y;
+        const float sep_len = std::hypot(sep_dx, sep_dy);
+        if (sep_len > 10.0F) {
+          // Align rig +X along the speaker-to-speaker line so -Y frames both side-on.
+          const float line_yaw = std::atan2(sep_dy, sep_dx);
+          anchor_yaw = line_yaw;
+          const float hz = line_yaw * 0.5F;
+          base_rot = Quaternion{std::cos(hz), 0.0F, 0.0F, std::sin(hz)};
+        } else {
+          base_rot = extract_horizontal_yaw_quaternion(
+              frame->actors[0].orientation, &anchor_yaw);
+        }
       } else {
         base_pos = frame->actors[0].position;
+        base_rot = extract_horizontal_yaw_quaternion(
+            frame->actors[0].orientation, &anchor_yaw);
       }
+      use_anchor_rotation = true;
+      actor_anchor = true;
       out.anchor_resolved = true;
     } else {
       // scene_origin
@@ -98,14 +140,15 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
   } else {
     out.anchor_resolved = (rig.anchor == "scene_origin");
   }
+  out.anchor_yaw_rad = anchor_yaw;
 
   Vector3 offset = rig.offset;
   if (offset.x == 0.0F && offset.y == 0.0F && offset.z == 0.0F) {
     // Provide clean sensible default offset if rig had zero vector
     if (rig.anchor == "actor_a" || rig.anchor == "actor_b") {
-      offset = Vector3{0.0F, 130.0F, 115.0F};
+      offset = Vector3{0.0F, 145.0F, 128.0F};
     } else {
-      offset = Vector3{0.0F, -240.0F, 130.0F};
+      offset = Vector3{0.0F, -280.0F, 155.0F};
     }
   }
 
@@ -128,14 +171,19 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
   out.position = Vector3{
       base_pos.x + rotated_offset.x,
       base_pos.y + rotated_offset.y,
-      base_pos.z + rotated_offset.z,
+      std::max(base_pos.z + 24.0F, base_pos.z + rotated_offset.z),
   };
 
-  // Eye-level aim target when framing actors (~108 Skyrim units above feet)
+  // Eye-level aim target when framing actors (~112 Skyrim units above feet)
+  Vector3 target_pos = base_pos;
+  if (rig.id.find("shoulder") != std::string::npos && frame != nullptr &&
+      frame->actor_count > 1U) {
+    target_pos = frame->actors[1].position;
+  }
   out.look_target = Vector3{
-      base_pos.x,
-      base_pos.y,
-      base_pos.z + (actor_anchor ? 108.0F : 90.0F),
+      target_pos.x,
+      target_pos.y,
+      target_pos.z + (actor_anchor ? 112.0F : 90.0F),
   };
 
   const float dx = out.look_target.x - out.position.x;

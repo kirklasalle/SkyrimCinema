@@ -31,6 +31,13 @@ struct Mp4Metadata {
   std::uint64_t byte_size{0};
 };
 
+struct PngMetadata {
+  bool valid{false};
+  int width{0};
+  int height{0};
+  std::uint64_t byte_size{0};
+};
+
 /// Converts and resizes 8-bit DXGI surface (`R8G8B8A8` or `B8G8R8A8`) into
 /// tightly packed top-down BGRA32 (`dst_w * 4` stride, alpha = 255) suitable
 /// for MF `MFVideoFormat_RGB32`.
@@ -99,4 +106,21 @@ extract_mp4_waveform_peaks(const std::filesystem::path &mp4_path,
 [[nodiscard]] bool write_png_rgba(const RgbaFrame &frame,
                                   const std::filesystem::path &png_path,
                                   std::string *out_error = nullptr) noexcept;
+
+/// Atomically writes a top-down `RgbaFrame` to `.tmp` and renames to `png_path`.
+[[nodiscard]] bool
+write_png_rgba_atomic(const RgbaFrame &frame,
+                      const std::filesystem::path &png_path,
+                      std::string *out_error = nullptr) noexcept;
+
+/// Probes dimensions and byte size of a `.png` file via WIC without full pixel
+/// allocation.
+[[nodiscard]] PngMetadata
+probe_png_metadata(const std::filesystem::path &png_path) noexcept;
+
+/// Decodes a `.png` file via WIC into `RGBA32` (`out_frame`), scaling cleanly to
+/// fit within `max_w x max_h` while preserving aspect ratio.
+[[nodiscard]] bool read_png_rgba(const std::filesystem::path &png_path,
+                                 int max_w, int max_h, RgbaFrame &out_frame,
+                                 std::string *out_error = nullptr) noexcept;
 } // namespace skyrim_cinema

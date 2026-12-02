@@ -22,7 +22,7 @@
 
 namespace {
 constexpr REL::Version kSupportedRuntime{1, 7, 104, 0};
-constexpr REL::Version kPluginVersion{0, 1, 1, 0};
+constexpr REL::Version kPluginVersion{0, 2, 0, 0};
 constexpr char kPluginName[] = "SkyrimCinema";
 
 class Win32FileSink final : public spdlog::sinks::base_sink<std::mutex> {
@@ -327,7 +327,7 @@ SKSEPlugin_Load(const SKSE::LoadInterface *skse) {
     const auto messaging = SKSE::GetMessagingInterface();
     if (messaging == nullptr || !messaging->RegisterListener(on_skse_message)) {
       SKSE::log::error(
-          "Could not register the logging-only SKSE lifecycle listener.");
+          "Could not register the SKSE lifecycle listener.");
       return false;
     }
     SKSE::log::info("{} {} loaded on Skyrim runtime {} (process {}). Director "

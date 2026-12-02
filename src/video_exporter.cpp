@@ -55,17 +55,27 @@ namespace skyrim_cinema
             float& mix_l,
             float& mix_r) noexcept
         {
-            if (gain <= 0.0001F || span.pcm_48k_stereo.size() < 2ULL) {
+            if (gain <= 0.0001F || span.pcm_48k_stereo.size() < 2ULL || src_rel_us < 0) {
                 return;
             }
             const std::size_t total_frames = span.pcm_48k_stereo.size() / 2ULL;
-            const std::int64_t raw_idx = (std::max<std::int64_t>(0, src_rel_us) * 48000LL) / 1'000'000LL;
-            const std::size_t frame_idx =
-                std::min(static_cast<std::size_t>(raw_idx), total_frames - 1ULL);
-            const float l = static_cast<float>(span.pcm_48k_stereo[frame_idx * 2ULL]) / 32768.0F;
-            const float r = static_cast<float>(span.pcm_48k_stereo[frame_idx * 2ULL + 1ULL]) / 32768.0F;
-            mix_l += l * gain;
-            mix_r += r * gain;
+            const double frame_pos = (static_cast<double>(src_rel_us) * 48000.0) / 1'000'000.0;
+            const auto f0 = static_cast<std::size_t>(frame_pos);
+            if (f0 >= total_frames) {
+                return;
+            }
+            const std::size_t f1 = (f0 + 1U < total_frames) ? (f0 + 1U) : f0;
+            const double frac = frame_pos - static_cast<double>(f0);
+            const double l =
+                (static_cast<double>(span.pcm_48k_stereo[f0 * 2ULL]) * (1.0 - frac) +
+                 static_cast<double>(span.pcm_48k_stereo[f1 * 2ULL]) * frac) /
+                32768.0;
+            const double r =
+                (static_cast<double>(span.pcm_48k_stereo[f0 * 2ULL + 1ULL]) * (1.0 - frac) +
+                 static_cast<double>(span.pcm_48k_stereo[f1 * 2ULL + 1ULL]) * frac) /
+                32768.0;
+            mix_l += static_cast<float>(l) * gain;
+            mix_r += static_cast<float>(r) * gain;
         }
 
         void mix_audio_slice(
@@ -124,7 +134,8 @@ namespace skyrim_cinema
                         }
                     } else if (cur.clip.transition_in.type == TransitionType::dip_black) {
                         primary_gain *= std::abs(2.0F * p - 1.0F);
-                    } else {
+                    } else if (cur.clip.transition_in.type == TransitionType::fade_black ||
+                               cur.clip.transition_in.type == TransitionType::fade_white) {
                         primary_gain *= p;
                     }
                 } else if (cur.clip.transition_out.type != TransitionType::none &&
@@ -146,7 +157,8 @@ namespace skyrim_cinema
                         }
                     } else if (cur.clip.transition_out.type == TransitionType::dip_black) {
                         primary_gain *= std::abs(2.0F * p - 1.0F);
-                    } else {
+                    } else if (cur.clip.transition_out.type == TransitionType::fade_black ||
+                               cur.clip.transition_out.type == TransitionType::fade_white) {
                         primary_gain *= (1.0F - p);
                     }
                 }
@@ -401,7 +413,7 @@ namespace skyrim_cinema
                 const ExportCameraSource prim_src = resolve_source(samp->take_id, samp->camera_id);
                 if (!prim_src.mp4_path.empty()) {
                     const int dec_w = is_crop_active(prim_src) ? std::min(1920, std::max(width, width * 2)) : width;
-                    const int dec_h = is_crop_active(prim_src) ? std::min(1080, std::max(height, height * 2)) : height;
+                    const int dec_h = is_crop_active(prim_src) ? std::min(2160, std::max(height, height * 2)) : height;
                     if (primary_cache.decode_at(prim_src.mp4_path, samp->source_time, dec_w, dec_h, primary_frame) &&
                         is_crop_active(prim_src)) {
                         crop_and_scale_rgba_frame(
@@ -426,7 +438,7 @@ namespace skyrim_cinema
                         samp->blend_partner_camera_id);
                     if (!part_src.mp4_path.empty()) {
                         const int dec_w = is_crop_active(part_src) ? std::min(1920, std::max(width, width * 2)) : width;
-                        const int dec_h = is_crop_active(part_src) ? std::min(1080, std::max(height, height * 2)) : height;
+                        const int dec_h = is_crop_active(part_src) ? std::min(2160, std::max(height, height * 2)) : height;
                         have_partner = partner_cache.decode_at(
                             part_src.mp4_path, samp->blend_partner_source_time, dec_w, dec_h, partner_frame);
                         if (have_partner && is_crop_active(part_src)) {
@@ -471,14 +483,11 @@ namespace skyrim_cinema
             if (!cfg.title_text.empty() && cfg.title_duration_sec > 0.1F &&
                 frame_t_sec <= static_cast<double>(cfg.title_duration_sec)) {
                 const float fade_ramp = 0.35F;
-                float t_alpha = 1.0F;
-                if (frame_t_sec < fade_ramp) {
-                    t_alpha = std::clamp(static_cast<float>(frame_t_sec) / fade_ramp, 0.0F, 1.0F);
-                } else if (static_cast<double>(cfg.title_duration_sec) - frame_t_sec < fade_ramp) {
-                    t_alpha = std::clamp(
-                        static_cast<float>(static_cast<double>(cfg.title_duration_sec) - frame_t_sec) / fade_ramp,
-                        0.0F, 1.0F);
-                }
+                const float in_alpha = std::clamp(static_cast<float>(frame_t_sec) / fade_ramp, 0.0F, 1.0F);
+                const float out_alpha = std::clamp(
+                    static_cast<float>(static_cast<double>(cfg.title_duration_sec) - frame_t_sec) / fade_ramp,
+                    0.0F, 1.0F);
+                const float t_alpha = std::min(in_alpha, out_alpha);
                 burn_title_overlay_rgba(final_frame, cfg.title_text, cfg.title_position, t_alpha);
             }
 
@@ -570,6 +579,10 @@ namespace skyrim_cinema
             if (!mp4_writer.stop(&final_bytes, &stop_err) && write_ok) {
                 write_ok = false;
                 err = stop_err;
+            }
+            if (cancelled) {
+                std::error_code ec;
+                std::filesystem::remove(output_path, ec);
             }
         }
 

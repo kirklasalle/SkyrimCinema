@@ -19,6 +19,7 @@ struct SolvedCameraPose {
   Vector3 rotation_degrees{};
   float pitch_rad{0.0F};
   float yaw_rad{0.0F};
+  float anchor_yaw_rad{0.0F};
   float fov_degrees{60.0F};
   Vector3 look_target{};
   bool anchor_resolved{false};
@@ -27,6 +28,12 @@ struct SolvedCameraPose {
 [[nodiscard]] Quaternion euler_xyz_to_quaternion(float pitch_x_rad,
                                                    float roll_y_rad,
                                                    float yaw_z_rad) noexcept;
+
+/// Converts Skyrim actor Euler angles (`GetAngleX`, `GetAngleY`, clockwise
+/// heading `GetAngleZ` where 0=+Y and +pi/2=+X) into a right-handed quaternion.
+[[nodiscard]] Quaternion skyrim_euler_to_quaternion(float pitch_x_rad,
+                                                    float roll_y_rad,
+                                                    float cw_yaw_z_rad) noexcept;
 
 [[nodiscard]] Vector3 rotate_vector_by_quaternion(const Quaternion &q,
                                                   const Vector3 &v) noexcept;

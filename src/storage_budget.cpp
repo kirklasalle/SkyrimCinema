@@ -2,30 +2,35 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
+#include <string_view>
 #include <system_error>
 
 namespace skyrim_cinema
 {
     namespace
     {
-        [[nodiscard]] bool is_take_artifact(const std::filesystem::path& path)
+        [[nodiscard]] bool has_wide_suffix(std::wstring_view name, std::wstring_view suffix) noexcept
         {
-            const std::string name = path.filename().string();
-            auto ends_with = [&](std::string_view suffix) {
-                return name.size() >= suffix.size() &&
-                       name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
-            };
-            return ends_with(".sctake.json") || ends_with(".screplay") ||
-                   ends_with(".mp4") || ends_with(".mkv");
+            return name.size() >= suffix.size() &&
+                   name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
         }
 
-        [[nodiscard]] bool is_take_manifest(const std::filesystem::path& path)
+        [[nodiscard]] bool is_take_artifact(const std::filesystem::path& path) noexcept
         {
-            const std::string name = path.filename().string();
-            static constexpr std::string_view kSuffix = ".sctake.json";
-            return name.size() >= kSuffix.size() &&
-                   name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
+            const std::filesystem::path fname = path.filename();
+            const std::wstring_view name = fname.native();
+            return has_wide_suffix(name, L".sctake.json") ||
+                   has_wide_suffix(name, L".screplay") ||
+                   has_wide_suffix(name, L".mp4") ||
+                   has_wide_suffix(name, L".mkv");
+        }
+
+        [[nodiscard]] bool is_take_manifest(const std::filesystem::path& path) noexcept
+        {
+            const std::filesystem::path fname = path.filename();
+            return has_wide_suffix(fname.native(), L".sctake.json");
         }
     } // namespace
 
@@ -37,13 +42,16 @@ namespace skyrim_cinema
         double min_free_disk_gb,
         bool disk_query_ok) noexcept
     {
-        StorageStatus status;
-        status.used_by_takes_bytes = used_by_takes_bytes;
-        status.take_count = take_count;
-        status.cap_bytes = gb_to_bytes(std::max(0.0, max_storage_gb));
-        status.free_disk_bytes = free_disk_bytes;
-        status.reserve_bytes = gb_to_bytes(std::max(0.0, min_free_disk_gb));
-        status.disk_query_ok = disk_query_ok;
+        try {
+            StorageStatus status;
+            status.used_by_takes_bytes = used_by_takes_bytes;
+            status.take_count = take_count;
+            const double safe_max_gb = std::isfinite(max_storage_gb) ? std::max(0.0, max_storage_gb) : 10.0;
+            const double safe_min_gb = std::isfinite(min_free_disk_gb) ? std::max(0.0, min_free_disk_gb) : 2.0;
+            status.cap_bytes = gb_to_bytes(safe_max_gb);
+            status.free_disk_bytes = free_disk_bytes;
+            status.reserve_bytes = gb_to_bytes(safe_min_gb);
+            status.disk_query_ok = disk_query_ok;
 
         const std::uint64_t cap_remaining =
             (status.cap_bytes > used_by_takes_bytes) ? (status.cap_bytes - used_by_takes_bytes) : 0ULL;
@@ -85,9 +93,16 @@ namespace skyrim_cinema
             return status;
         }
 
-        status.health = StorageHealth::ok;
-        status.reason = "Storage ready (" + format_bytes_human(status.remaining_budget_bytes) + " available).";
-        return status;
+            status.health = StorageHealth::ok;
+            status.reason = "Storage ready (" + format_bytes_human(status.remaining_budget_bytes) + " available).";
+            return status;
+        } catch (...) {
+            StorageStatus fallback;
+            fallback.health = StorageHealth::low;
+            fallback.disk_query_ok = false;
+            fallback.reason = "Storage evaluation error.";
+            return fallback;
+        }
     }
 
     StorageStatus query_live_storage_status(
@@ -95,54 +110,62 @@ namespace skyrim_cinema
         double max_storage_gb,
         double min_free_disk_gb) noexcept
     {
-        std::uint64_t used_bytes = 0;
-        std::size_t take_count = 0;
-        std::error_code ec;
+        try {
+            std::uint64_t used_bytes = 0;
+            std::size_t take_count = 0;
+            std::error_code ec;
 
-        if (!takes_dir.empty() && std::filesystem::exists(takes_dir, ec) && !ec) {
-            for (const auto& entry : std::filesystem::directory_iterator(takes_dir, ec)) {
-                if (ec) {
+            if (!takes_dir.empty() && std::filesystem::exists(takes_dir, ec) && !ec) {
+                for (const auto& entry : std::filesystem::directory_iterator(takes_dir, ec)) {
+                    if (ec) {
+                        break;
+                    }
+                    if (!entry.is_regular_file(ec) || ec) {
+                        continue;
+                    }
+                    if (is_take_artifact(entry.path())) {
+                        const auto fsize = entry.file_size(ec);
+                        if (!ec) {
+                            used_bytes += static_cast<std::uint64_t>(fsize);
+                        }
+                        if (is_take_manifest(entry.path())) {
+                            ++take_count;
+                        }
+                    }
+                }
+            }
+
+            std::filesystem::path probe_path = takes_dir;
+            if (probe_path.empty()) {
+                probe_path = std::filesystem::current_path(ec);
+            }
+            while (!probe_path.empty() && !std::filesystem::exists(probe_path, ec)) {
+                const auto parent = probe_path.parent_path();
+                if (parent == probe_path) {
                     break;
                 }
-                if (!entry.is_regular_file(ec) || ec) {
-                    continue;
+                probe_path = parent;
+            }
+
+            std::uint64_t free_bytes = 0;
+            bool disk_ok = false;
+            if (!probe_path.empty()) {
+                const auto sp = std::filesystem::space(probe_path, ec);
+                if (!ec) {
+                    free_bytes = static_cast<std::uint64_t>(sp.available);
+                    disk_ok = true;
                 }
-                if (is_take_artifact(entry.path())) {
-                    const auto fsize = entry.file_size(ec);
-                    if (!ec) {
-                        used_bytes += static_cast<std::uint64_t>(fsize);
-                    }
-                    if (is_take_manifest(entry.path())) {
-                        ++take_count;
-                    }
-                }
             }
-        }
 
-        std::filesystem::path probe_path = takes_dir;
-        if (probe_path.empty()) {
-            probe_path = std::filesystem::current_path(ec);
+            return evaluate_storage_budget(
+                used_bytes, take_count, max_storage_gb, free_bytes, min_free_disk_gb, disk_ok);
+        } catch (...) {
+            StorageStatus fallback;
+            fallback.health = StorageHealth::low;
+            fallback.disk_query_ok = false;
+            fallback.reason = "Live storage query error.";
+            return fallback;
         }
-        while (!probe_path.empty() && !std::filesystem::exists(probe_path, ec)) {
-            const auto parent = probe_path.parent_path();
-            if (parent == probe_path) {
-                break;
-            }
-            probe_path = parent;
-        }
-
-        std::uint64_t free_bytes = 0;
-        bool disk_ok = false;
-        if (!probe_path.empty()) {
-            const auto sp = std::filesystem::space(probe_path, ec);
-            if (!ec) {
-                free_bytes = static_cast<std::uint64_t>(sp.available);
-                disk_ok = true;
-            }
-        }
-
-        return evaluate_storage_budget(
-            used_bytes, take_count, max_storage_gb, free_bytes, min_free_disk_gb, disk_ok);
     }
 
     std::string format_bytes_human(std::uint64_t bytes)

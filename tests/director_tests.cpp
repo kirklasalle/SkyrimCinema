@@ -1,5 +1,6 @@
 #include "skyrim_cinema/preflight.h"
 #include "skyrim_cinema/audio_playback.h"
+#include "skyrim_cinema/camera_operator.h"
 #include "skyrim_cinema/camera_rig_solver.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
@@ -78,7 +79,10 @@ namespace
             const auto path = directory / (profile.id + ".json");
             save_profile(profile, path);
             const auto loaded = load_profile(path);
-            require(loaded.id == profile.id && loaded.rigs.size() == 4, "Built-in round trip failed.");
+            require(loaded.id == profile.id && loaded.rigs.size() == 2 &&
+                    loaded.rigs[0].id == "camera-1" && loaded.rigs[0].role == "Camera 1" &&
+                    loaded.rigs[1].id == "camera-2" && loaded.rigs[1].role == "Camera 2",
+                    "Built-in 2-camera round trip failed.");
             const auto copy = custom_copy(loaded, "custom-" + profile.id, "Edited profile");
             require(!copy.builtin, "Custom copies must be editable.");
             auto edited = copy;
@@ -165,7 +169,7 @@ namespace
         rejects_change("\"builtin\": true", "\"builtin\": \"true\"");
         rejects_change("\"schema_version\": 1", "\"unexpected\": 0, \"schema_version\": 1");
         rejects_change("\"fov_degrees\": 70.0", "\"fov_degrees\": \"70\"");
-        rejects_change("\"motion\": \"fixed\"", "\"motion\": \"invalid-motion\"");
+        rejects_change("\"motion\": \"follow\"", "\"motion\": \"invalid-motion\"");
         rejects_change("\"offset\": [\n        0.0,", "\"offset\": [\n        1e308,");
         rejects_change("\"notes\":", "\"notes\": " + std::string(32, '[') + "0" + std::string(32, ']') + ", \"duplicate_notes\":");
         rejects([&]() { save_profile(custom, existing); });
@@ -218,8 +222,10 @@ namespace
         require(!run_preflight(profile, conditions).ready(), "No actors must block Start.");
         conditions.actors = {1, 2, 3, 4, 5};
         require(!run_preflight(profile, conditions).ready(), "Too many actors must block Start.");
+        auto actor_b_profile = custom_copy(profile, "dialogue-two-actors", "Dialogue Two Actors");
+        actor_b_profile.rigs[1].anchor = "actor_b";
         conditions.actors = {1};
-        require(!run_preflight(profile, conditions).ready(),
+        require(!run_preflight(actor_b_profile, conditions).ready(),
                 "Profile using actor_b must block Start when fewer than 2 actors are selected.");
         conditions = ready_conditions();
         conditions.camera_motion_supported = false;
@@ -478,6 +484,22 @@ namespace
                 reloaded.export_config.output_folder == "D:\\Exports\\Whiterun",
                 "INI export settings did not persist.");
 
+        const auto nan_ini = directory / "NaNSettings.ini";
+        {
+            std::ofstream out(nan_ini, std::ios::binary | std::ios::trunc);
+            out << "[UI]\r\nPanelOpacity=nan\r\n"
+                << "[Storage]\r\nMaxStorageGB=inf\r\nMinFreeDiskGB=-nan\r\n"
+                << "[Export]\r\nMasterFadeInSec=nan\r\nMasterFadeOutSec=inf\r\nTitleDurationSec=nan\r\n";
+        }
+        const auto safe_nan = load_director_settings(nan_ini);
+        require(std::isfinite(safe_nan.panel_opacity) &&
+                std::isfinite(safe_nan.storage_config.max_storage_gb) &&
+                std::isfinite(safe_nan.storage_config.min_free_disk_gb) &&
+                std::isfinite(safe_nan.export_config.master_fade_in_sec) &&
+                std::isfinite(safe_nan.export_config.master_fade_out_sec) &&
+                std::isfinite(safe_nan.export_config.title_duration_sec),
+                "Non-finite INI float values must fall back cleanly to finite defaults.");
+
         require(translate_vk_to_text_utf16('A', false, false) == u"a",
                 "Lowercase 'a' translation must match.");
         require(translate_vk_to_text_utf16('A', true, false) == u"A",
@@ -610,6 +632,8 @@ namespace
         require(execute_scc_command("sccpause", mock).ok && mock.last_call == "pause", "sccpause failed.");
         require(execute_scc_command("sccstorage cap 12.5", mock).ok &&
                 mock.last_arg1 == "cap" && std::abs(mock.last_double - 12.5) < 0.001, "sccstorage failed.");
+        require(execute_scc_command("sccstorage status", mock).ok &&
+                mock.last_arg1 == "status", "sccstorage status failed.");
         require(execute_scc_command("scctakes", mock).ok && mock.last_call == "takes", "scctakes failed.");
         require(execute_scc_command("sccprofiles", mock).ok && mock.last_call == "profiles", "sccprofiles failed.");
         require(execute_scc_command("sccprofile \"Dialogue coverage\"", mock).ok &&
@@ -1032,6 +1056,18 @@ namespace
         require(out[0] == 32767 && out[1] == 32767,
                 "Master boost beyond int16 max must saturate cleanly at 32767.");
 
+        // Wipe transitions preserve full unity audio gain (matching VideoExporter audio mix).
+        EditSequence wipe_seq;
+        wipe_seq.append(EditClip{"w1", "take-a", 2s, 0s, 1s, "wide", "W", 1.0, 1.0F, 1.0F, false,
+                                 {TransitionType::wipe_left, 200ms},
+                                 {TransitionType::wipe_right, 200ms}});
+        mix_timeline_pcm_window(wipe_seq, 50ms, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0] - 10000) < 100,
+                "wipe_left audio must keep 1.0x unity gain rather than dipping.");
+        mix_timeline_pcm_window(wipe_seq, 950ms, 8U, lookup, 1.0F, false, out);
+        require(std::abs(out[0] - 10000) < 100,
+                "wipe_right audio must keep 1.0x unity gain rather than fading out.");
+
         // 2. Speed 2.0x source_time progression + clip mute.
         EditSequence ramp_seq;
         ramp_seq.append(EditClip{"r1", "take-ramp", 2s, 0s, 1s, "wide", "Ramp", 2.0, 1.0F, 1.0F, false, {}, {}});
@@ -1152,9 +1188,73 @@ namespace
         require(session.stop_and_write(session_path, &written_frames, &err) && written_frames == 3ULL,
                 "ReplayCaptureSession must flush and write 3 frames cleanly.");
 
-        // 3. CameraRigSolver & virtual crop geometry checks.
-        CameraRig wide_rig{"wide", "Wide two-shot", "midpoint", Vector3{0.0F, -260.0F, 120.0F}, {}, 75.0F, "fixed"};
+        // 3. CameraRigSolver, CW yaw handedness, "midpoint" profile validation & security bounds.
+        const Quaternion cw_q = skyrim_euler_to_quaternion(0.0F, 0.0F, 1.5707963F);
+        const Quaternion ccw_neg_q = euler_xyz_to_quaternion(0.0F, 0.0F, -1.5707963F);
+        require(std::abs(cw_q.w - ccw_neg_q.w) < 1e-4F && std::abs(cw_q.z - ccw_neg_q.z) < 1e-4F,
+                "skyrim_euler_to_quaternion must negate Skyrim clockwise Z heading.");
+
+        CameraRig wide_rig{"wide", "Wide two-shot", "midpoint", Vector3{0.0F, -320.0F, 155.0F}, {}, 70.0F, "follow"};
+        CameraRig speaker_a_rig{"speaker-a", "Speaker A close-up", "actor_a", Vector3{45.0F, 145.0F, 128.0F}, {}, 40.0F, "follow"};
         CameraRig speaker_b_rig{"speaker-b", "Reply closeup", "actor_b", Vector3{0.0F, 120.0F, 108.0F}, {}, 45.0F, "orbit"};
+        CameraRig shoulder_rig{"shoulder", "Over-shoulder", "actor_a", Vector3{55.0F, -95.0F, 138.0F}, {}, 55.0F, "follow"};
+        {
+            SceneFrame pitched_frame = frames[0];
+            pitched_frame.actors[0].orientation = skyrim_euler_to_quaternion(1.2F, 0.4F, 0.0F);
+            const SolvedCameraPose pitched_pose = solve_camera_rig_pose(
+                wide_rig, &pitched_frame, hdr.scene_origin, 0.0);
+            require(pitched_pose.position.z >= pitched_frame.actors[0].position.z + 24.0F,
+                    "Actor camera pitch must never tilt a camera rig underground.");
+
+            SceneFrame front_frame{};
+            front_frame.actor_count = 2U;
+            front_frame.actors[0] = ActorState{
+                1ULL, 0x3CULL, Vector3{0.0F, 0.0F, 0.0F},
+                skyrim_euler_to_quaternion(0.0F, 0.0F, 0.0F), false};
+            front_frame.actors[1] = ActorState{
+                0x14ULL, 0x3CULL, Vector3{0.0F, 220.0F, 0.0F},
+                skyrim_euler_to_quaternion(0.0F, 0.0F, 3.14159F), false};
+            const SolvedCameraPose pose_a = solve_camera_rig_pose(
+                speaker_a_rig, &front_frame, Vector3{}, 0.0);
+            require(pose_a.position.y > front_frame.actors[0].position.y + 80.0F,
+                    "actor_a closeup rig must position camera in front (+Y) facing actor_a.");
+            const SolvedCameraPose pose_sh = solve_camera_rig_pose(
+                shoulder_rig, &front_frame, Vector3{}, 0.0);
+            require(pose_sh.look_target.y > front_frame.actors[1].position.y - 10.0F,
+                    "shoulder rig must aim across actor_a toward actor_b.");
+        }
+        {
+            CameraProfile mp_prof = builtin_profiles().front();
+            mp_prof.builtin = false;
+            mp_prof.id = "custom-midpoint";
+            mp_prof.rigs[0].anchor = "midpoint";
+            validate_profile(mp_prof);
+        }
+        {
+            const auto bad_replay = directory / "corrupt.screplay";
+            {
+                std::ofstream out(bad_replay, std::ios::binary | std::ios::trunc);
+                out << "SCREPLAY2\x01\x02\x03\x04truncated_corrupt_header";
+            }
+            ReplayFileHeader bad_hdr;
+            ReplayBuffer bad_buf;
+            std::string bad_err;
+            require(read_screplay_v2(bad_replay, bad_hdr, bad_buf, &bad_err) != ReplayReadStatus::ok,
+                    "Corrupt .screplay file must be rejected cleanly.");
+
+            const auto deep_proj = directory / "deep_nested.scproj.json";
+            {
+                std::ofstream out(deep_proj, std::ios::binary | std::ios::trunc);
+                for (int d = 0; d < 24; ++d) {
+                    out << "{\"a\":";
+                }
+                out << "1";
+                for (int d = 0; d < 24; ++d) {
+                    out << "}";
+                }
+            }
+            rejects([&]() { (void)load_sequence_project(deep_proj); });
+        }
         const SolvedCameraPose pose_b = solve_camera_rig_pose(
             speaker_b_rig, &frames[0], hdr.scene_origin, 1.5);
         require(pose_b.anchor_resolved && pose_b.fov_degrees == 45.0F &&
@@ -1432,6 +1532,362 @@ namespace
         };
         require(rms_window(0U, 2400U) < rms_window(18000U, 4800U) * 0.5,
                 "Master audio fade-in must attenuate opening RMS below mid-clip level.");
+
+        // 4. Verify resolve_unique_export_path() and VideoExporter::cancel() partial-MP4 cleanup.
+        const auto unique_base = td_dir / "existing.mp4";
+        {
+            std::ofstream f(unique_base, std::ios::binary);
+            f << "occupied";
+        }
+        const auto resolved_next = resolve_unique_export_path(unique_base, false);
+        require(resolved_next.filename() == "existing (1).mp4",
+                "resolve_unique_export_path must auto-number occupied filenames.");
+
+        const auto cancel_mp4 = td_dir / "cancelled_export.mp4";
+        {
+            VideoExporter cancel_exp;
+            EditSequence long_seq;
+            for (int c = 0; c < 12; ++c) {
+                long_seq.append(EditClip{"cc-" + std::to_string(c), "take-bright", 1s, 0s, 1s,
+                                         "wide", "Scene", 1.0, 1.0F, 1.0F, false, {}, {}});
+            }
+            ExportConfig ccfg;
+            ccfg.format = ExportFormat::mp4_h264_mf;
+            ccfg.width = 640;
+            ccfg.height = 400;
+            ccfg.fps = 30;
+            ccfg.include_game_audio = true;
+            require(cancel_exp.start_export(long_seq, tmap, ccfg, cancel_mp4),
+                    "Cancellable export must start.");
+            std::this_thread::sleep_for(15ms);
+            cancel_exp.cancel();
+            for (int w = 0; w < 250 && cancel_exp.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            const auto cprog = cancel_exp.progress();
+            require(cprog.finished && !cprog.succeeded,
+                    "Cancelled export must finish with succeeded=false.");
+            std::error_code exist_ec;
+            require(!std::filesystem::exists(cancel_mp4, exist_ec),
+                    "Cancelled MP4 export must remove any partial output file.");
+        }
+    }
+
+    void phase2_camera_operator_tests()
+    {
+        CameraRig rig{"wide", "Wide two-shot", "scene_origin", Vector3{0.0F, -300.0F, 150.0F}, {}, 70.0F, "follow"};
+        const CameraRig baseline = rig;
+        CameraOperatorState state;
+        state.active = true;
+        state.view_mode = CameraViewMode::first_person;
+
+        SolvedCameraPose world_pose = solve_camera_rig_pose(rig, nullptr, Vector3{}, 0.0);
+
+        // 1. 1st-person WASD movement & floor clearance.
+        CameraOperatorInput move_in;
+        move_in.move_forward = 1.0F;
+        move_in.move_right = 0.5F;
+        move_in.move_up = -10.0F;
+        step_camera_operator(state, rig, baseline, world_pose, move_in, 0.25F);
+        require(rig.offset.y > baseline.offset.y && rig.offset.x > baseline.offset.x && rig.offset.z >= 24.0F,
+                "1st-person WASD must advance rig offset cleanly and clamp above floor.");
+
+        // 2. Shift+Ctrl+F + Scroll = Focus Pull; Shift+Ctrl+V + Scroll = Stop Pull; Shift+Ctrl+Z + Scroll = 8-200mm Lens Zoom.
+        require(focal_length_mm_to_fov_deg(8.0F) > 130.0F && focal_length_mm_to_fov_deg(200.0F) < 12.0F,
+                "8mm lens must be ultra-wide (>130 deg) and 200mm lens telephoto (<12 deg).");
+        for (const float mm : {8.0F, 35.0F, 50.0F, 200.0F}) {
+            const float fov = focal_length_mm_to_fov_deg(mm);
+            const float rt_mm = fov_deg_to_focal_length_mm(fov);
+            require(std::abs(rt_mm - mm) < 0.25F, "Focal length <-> FOV conversion must round-trip cleanly.");
+        }
+        require(std::abs(step_focal_length_mm(35.0F, 1.0F) - 40.0F) < 1e-3F &&
+                std::abs(step_focal_length_mm(35.0F, -1.0F) - 32.0F) < 1e-3F,
+                "Single wheel step from 35mm prime must detent to exact 40mm / 32mm cinema primes.");
+
+        const float initial_focus = state.lens.focus_distance;
+        CameraOperatorInput focus_scroll;
+        focus_scroll.shift_held = true;
+        focus_scroll.ctrl_held = true;
+        focus_scroll.focus_chord_held = true;
+        focus_scroll.select_focus_mode_pressed = true;
+        focus_scroll.wheel_steps = 2.0F;
+        step_camera_operator(state, rig, baseline, world_pose, focus_scroll, 0.016F);
+        require(state.wheel_mode == OperatorWheelMode::focus && state.lens.enabled && !state.lens.auto_focus &&
+                state.lens.focus_distance > initial_focus,
+                "Shift+Ctrl+F + scroll must pull focus distance manually.");
+
+        const float initial_stop = state.lens.f_stop;
+        CameraOperatorInput stop_scroll;
+        stop_scroll.shift_held = true;
+        stop_scroll.ctrl_held = true;
+        stop_scroll.stops_chord_held = true;
+        stop_scroll.select_stops_mode_pressed = true;
+        stop_scroll.wheel_steps = 2.0F; // open up aperture (lower f-number)
+        step_camera_operator(state, rig, baseline, world_pose, stop_scroll, 0.016F);
+        require(state.wheel_mode == OperatorWheelMode::stops && state.lens.f_stop < initial_stop,
+                "Shift+Ctrl+V + scroll upward must open lens aperture (lower f-number).");
+
+        // Latched STOPS mode stays active for plain scroll in 1st-person until changed.
+        const float latched_stop = state.lens.f_stop;
+        CameraOperatorInput latched_stop_scroll;
+        latched_stop_scroll.wheel_steps = -1.0F;
+        step_camera_operator(state, rig, baseline, world_pose, latched_stop_scroll, 0.016F);
+        require(state.lens.f_stop > latched_stop,
+                "Latched STOPS wheel mode must continue adjusting stops on plain scroll.");
+
+        // Shift+Ctrl+Z + Scroll zooms 8mm..200mm and solver preserves widened 10..135 deg FOV.
+        rig.fov_degrees = focal_length_mm_to_fov_deg(50.0F);
+        CameraOperatorInput zoom_in_scroll;
+        zoom_in_scroll.shift_held = true;
+        zoom_in_scroll.ctrl_held = true;
+        zoom_in_scroll.zoom_chord_held = true;
+        zoom_in_scroll.select_zoom_mode_pressed = true;
+        zoom_in_scroll.wheel_steps = 30.0F; // clamp cleanly to 200mm
+        step_camera_operator(state, rig, baseline, world_pose, zoom_in_scroll, 0.016F);
+        require(state.wheel_mode == OperatorWheelMode::zoom &&
+                std::abs(fov_deg_to_focal_length_mm(rig.fov_degrees) - 200.0F) < 0.25F,
+                "Shift+Ctrl+Z + scroll up must zoom cleanly to 200mm maximum.");
+        const SolvedCameraPose tele_pose = solve_camera_rig_pose(rig, nullptr, Vector3{}, 0.0);
+        require(tele_pose.fov_degrees < 12.0F, "CameraRigSolver must preserve 200mm telephoto FOV without clipping.");
+
+        CameraOperatorInput zoom_out_scroll;
+        zoom_out_scroll.wheel_steps = -60.0F; // latched ZOOM mode clamps cleanly to 8mm
+        step_camera_operator(state, rig, baseline, world_pose, zoom_out_scroll, 0.016F);
+        require(std::abs(fov_deg_to_focal_length_mm(rig.fov_degrees) - 8.0F) < 0.25F,
+                "Latched ZOOM wheel mode must zoom wide cleanly to 8mm minimum.");
+        const SolvedCameraPose wide_pose = solve_camera_rig_pose(rig, nullptr, Vector3{}, 0.0);
+        require(wide_pose.fov_degrees > 130.0F, "CameraRigSolver must preserve 8mm wide FOV without clipping.");
+
+        // 3. Switch to 3rd-person (F) -> plain scroll zooms observer distance, while zoom_chord_held + scroll zooms lens.
+        CameraOperatorInput toggle_3p;
+        toggle_3p.toggle_view_pressed = true;
+        step_camera_operator(state, rig, baseline, world_pose, toggle_3p, 0.016F);
+        require(state.view_mode == CameraViewMode::third_person, "F hotkey must toggle to 3rd-person view.");
+
+        const float obs_dist0 = state.observer.distance;
+        CameraOperatorInput zoom_3p;
+        zoom_3p.wheel_steps = 2.0F;
+        step_camera_operator(state, rig, baseline, world_pose, zoom_3p, 0.016F);
+        require(state.observer.distance < obs_dist0,
+                "3rd-person plain scroll up must zoom observer closer to the 3D camera rig.");
+
+        const float lens_fov_before_3p_chord = rig.fov_degrees;
+        CameraOperatorInput zoom_lens_in_3p;
+        zoom_lens_in_3p.shift_held = true;
+        zoom_lens_in_3p.ctrl_held = true;
+        zoom_lens_in_3p.zoom_chord_held = true;
+        zoom_lens_in_3p.wheel_steps = 4.0F;
+        step_camera_operator(state, rig, baseline, world_pose, zoom_lens_in_3p, 0.016F);
+        require(rig.fov_degrees < lens_fov_before_3p_chord,
+                "Shift+Ctrl+Z + scroll in 3rd-person must zoom the rig lens focal length.");
+
+        // 4. Dedicated hotkeys ([ / ] focus, - / = stops) & Reset (R).
+        CameraOperatorInput hotkey_in;
+        hotkey_in.stop_down_pressed = true;
+        const float pre_stop_down = state.lens.f_stop;
+        step_camera_operator(state, rig, baseline, world_pose, hotkey_in, 0.016F);
+        require(state.lens.f_stop > pre_stop_down, "Stop-down hotkey must increase f-number.");
+
+        CameraOperatorInput rst_in;
+        rst_in.reset_rig_pressed = true;
+        step_camera_operator(state, rig, baseline, world_pose, rst_in, 0.016F);
+        require(std::abs(rig.offset.y - baseline.offset.y) < 1e-4F && !state.lens.enabled,
+                "R hotkey must reset rig transform and neutral lens state.");
+
+        // 5. ImageSpace Lens physics & 3rd-person observer pose & projection + prop wireframe.
+        LensSettings bright_shallow{true, false, 150.0F, 1.4F, 1.0F};
+        const LensImageSpaceParams lp_open = compute_lens_imagespace_params(bright_shallow, 300.0F);
+        LensSettings dark_deep{true, false, 150.0F, 16.0F, 1.0F};
+        const LensImageSpaceParams lp_closed = compute_lens_imagespace_params(dark_deep, 300.0F);
+        require(lp_open.brightness_mult > lp_closed.brightness_mult &&
+                lp_open.dof_strength > lp_closed.dof_strength &&
+                lp_open.dof_range < lp_closed.dof_range,
+                "Wider aperture (f/1.4) must yield brighter exposure, stronger blur, and shallower focus range than f/16.");
+
+        LensSettings same_stop_lens{true, false, 200.0F, 2.8F, 1.0F};
+        const LensImageSpaceParams lp_wide = compute_lens_imagespace_params(same_stop_lens, 200.0F, 8.0F);
+        const LensImageSpaceParams lp_tele = compute_lens_imagespace_params(same_stop_lens, 200.0F, 200.0F);
+        require(lp_tele.dof_range < lp_wide.dof_range && lp_tele.dof_strength > lp_wide.dof_strength,
+                "200mm telephoto lens must produce shallower DoF range and stronger bokeh than 8mm ultra-wide at equal f/2.8.");
+
+        const SolvedCameraPose obs_pose = solve_third_person_observer_pose(world_pose, state.observer);
+        require(obs_pose.anchor_resolved && obs_pose.position.z >= world_pose.position.z - 16.0F,
+                "3rd-person observer camera pose must orbit cleanly above floor.");
+
+        WorldProjectionMatrix proj;
+        proj.valid = true;
+        proj.m[0][0] = 1.0F;
+        proj.m[1][1] = 1.0F;
+        proj.m[2][2] = 0.5F;
+        proj.m[2][3] = 0.5F;
+        proj.m[3][3] = 1.0F;
+        const ProjectedScreenPoint center = project_world_point(proj, Vector3{0.0F, 0.0F, 0.0F}, 1920.0F, 1080.0F);
+        require(center.visible && std::abs(center.x - 960.0F) < 1.0F && std::abs(center.y - 540.0F) < 1.0F,
+                "project_world_point must center world origin on ImGui screen canvas.");
+
+        const auto prop_segs = build_camera_prop_wireframe(world_pose, 200.0F);
+        require(prop_segs.size() >= 36U, "Camera prop wireframe must include body, matte box, tripod, frustum, and focus plane.");
+    }
+
+    void phase3_lockoff_and_still_media_tests(const std::filesystem::path& directory)
+    {
+        // 1. 1-4 Camera Setup validation (1 camera valid, 0 or 5 rejected).
+        const auto builtins = builtin_profiles();
+        CameraProfile single_cam = custom_copy(builtins[0], "solo-cam", "Solo Cam");
+        single_cam.rigs.resize(1);
+        validate_profile(single_cam);
+        CameraProfile five_cam = custom_copy(builtins[0], "five-cam", "Five Cam");
+        for (int idx = 3; idx <= 5; ++idx) {
+            five_cam.rigs.push_back(five_cam.rigs[0]);
+            five_cam.rigs.back().id = "camera-" + std::to_string(idx);
+            five_cam.rigs.back().role = "Camera " + std::to_string(idx);
+        }
+        rejects([&]() { validate_profile(five_cam); });
+
+        // 2. WIC atomic PNG screenshot write -> probe -> decode -> downscale -> VideoExporter still clip MP4.
+        RgbaFrame shot;
+        shot.width = 320;
+        shot.height = 180;
+        shot.pixels.resize(static_cast<std::size_t>(shot.width) * static_cast<std::size_t>(shot.height) * 4ULL, 0U);
+        for (int y = 0; y < shot.height; ++y) {
+            for (int x = 0; x < shot.width; ++x) {
+                const std::size_t off = (static_cast<std::size_t>(y) * 320ULL + static_cast<std::size_t>(x)) * 4ULL;
+                shot.pixels[off + 0] = static_cast<std::uint8_t>((x * 255) / shot.width);
+                shot.pixels[off + 1] = static_cast<std::uint8_t>((y * 255) / shot.height);
+                shot.pixels[off + 2] = 190U;
+                shot.pixels[off + 3] = 255U;
+            }
+        }
+        const auto shot_path = directory / "screencapture-000.png";
+        std::string png_err;
+        require(write_png_rgba_atomic(shot, shot_path, &png_err),
+                ("write_png_rgba_atomic failed: " + png_err).c_str());
+        const PngMetadata pmeta = probe_png_metadata(shot_path);
+        require(pmeta.valid && pmeta.width == 320 && pmeta.height == 180 && pmeta.byte_size > 100ULL,
+                "probe_png_metadata must report valid dimensions and non-zero byte size.");
+
+        RgbaFrame scaled_png;
+        require(read_png_rgba(shot_path, 160, 90, scaled_png, &png_err),
+                ("read_png_rgba failed: " + png_err).c_str());
+        require(scaled_png.valid() && scaled_png.width == 160 && scaled_png.height == 90,
+                "read_png_rgba must preserve aspect ratio downscale cleanly.");
+
+        Mp4FrameCache cache;
+        RgbaFrame cached_png;
+        require(cache.decode_at(shot_path, Timestamp::zero(), 320, 180, cached_png) &&
+                cached_png.valid() && cached_png.width == 320 && cached_png.height == 180,
+                "Mp4FrameCache::decode_at must decode .png still frames for NLE & VideoExporter.");
+
+        EditSequence still_seq;
+        EditClip still_clip;
+        still_clip.id = "cut-still-1";
+        still_clip.take_id = "screencapture-000";
+        still_clip.camera_id = "wide";
+        still_clip.label = "Screenshot";
+        still_clip.take_duration = Timestamp{std::chrono::seconds{60}};
+        still_clip.source_in = Timestamp::zero();
+        still_clip.source_out = Timestamp{std::chrono::milliseconds{500}};
+        still_seq.append(still_clip);
+
+        ExportConfig exp_cfg;
+        exp_cfg.width = 640;
+        exp_cfg.height = 360;
+        exp_cfg.fps = 24;
+        exp_cfg.include_game_audio = false;
+        const auto out_mp4 = directory / "still_timeline_export.mp4";
+        VideoExporter exporter;
+        std::unordered_map<std::string, std::filesystem::path> tmap;
+        tmap.emplace("screencapture-000", shot_path);
+        require(exporter.start_export(still_seq, tmap, exp_cfg, out_mp4),
+                "VideoExporter must start exporting timeline containing a PNG still clip.");
+        for (int w = 0; w < 250 && exporter.progress().running; ++w) {
+            std::this_thread::sleep_for(20ms);
+        }
+        const auto eprog = exporter.progress();
+        require(eprog.finished && eprog.succeeded,
+                ("PNG still timeline export failed: " + eprog.message).c_str());
+        const Mp4Metadata exp_meta = probe_mp4_metadata(out_mp4);
+        require(exp_meta.valid && exp_meta.width == 640 && exp_meta.height == 360,
+                "Exported MP4 from PNG still clip must be valid 640x360 video.");
+
+        // 3. StorageConfig::screenshots_folder INI round-trip.
+        DirectorSettings s;
+        s.storage_config.screenshots_folder = "D:\\Captures\\SkyrimShots";
+        const auto ini_path = directory / "screenshots_test.ini";
+        save_director_settings(s, ini_path);
+        const DirectorSettings s2 = load_director_settings(ini_path);
+        require(s2.storage_config.screenshots_folder == s.storage_config.screenshots_folder,
+                "ScreenshotsFolder must persist in SkyrimCinema.ini.");
+
+        // 4. Camera Lock-Off blocks rig mutations while allowing 1st/3rd toggle & 3P orbit.
+        CameraRig rig{"wide", "Wide", "player", Vector3{0.0F, -250.0F, 140.0F}, {}, 55.0F, "follow"};
+        const CameraRig baseline = rig;
+        CameraOperatorState op;
+        op.active = true;
+        CameraSlotLockState lock;
+        lock.world_lock = true;
+        const SolvedCameraPose world_pose = solve_camera_rig_pose(rig, nullptr, Vector3{100.0F, 200.0F, 10.0F}, 0.0);
+
+        CameraOperatorInput lock_in;
+        lock_in.toggle_lock_pressed = true;
+        step_camera_operator(op, rig, baseline, world_pose, lock_in, 0.016F, &lock);
+        require(lock.locked &&
+                std::abs(lock.locked_world_pos.x - world_pose.position.x) < 1e-3F &&
+                std::abs(lock.locked_world_pos.y - world_pose.position.y) < 1e-3F,
+                "L lock-off must engage lock and capture current world pose.");
+
+        const Vector3 locked_off = rig.offset;
+        const float locked_fov = rig.fov_degrees;
+        CameraOperatorInput blocked_moves;
+        blocked_moves.move_forward = 1.0F;
+        blocked_moves.look_dx_px = 40.0F;
+        blocked_moves.zoom_chord_held = true;
+        blocked_moves.wheel_steps = 4.0F;
+        blocked_moves.toggle_view_pressed = true;
+        step_camera_operator(op, rig, baseline, world_pose, blocked_moves, 0.25F, &lock);
+        require(op.view_mode == CameraViewMode::third_person &&
+                std::abs(rig.offset.y - locked_off.y) < 1e-4F &&
+                std::abs(rig.fov_degrees - locked_fov) < 1e-4F,
+                "Locked camera must block WASD/zoom edits while still allowing F view toggle.");
+
+        const float obs_yaw0 = op.observer.yaw_offset_rad;
+        CameraOperatorInput orbit_3p;
+        orbit_3p.look_dx_px = 50.0F;
+        step_camera_operator(op, rig, baseline, world_pose, orbit_3p, 0.016F, &lock);
+        require(op.observer.yaw_offset_rad > obs_yaw0,
+                "3rd-person observer orbit must continue working while camera is locked off.");
+
+        CameraOperatorInput unlock_and_move;
+        unlock_and_move.toggle_lock_pressed = true;
+        unlock_and_move.move_forward = 1.0F;
+        step_camera_operator(op, rig, baseline, world_pose, unlock_and_move, 0.25F, &lock);
+        require(!lock.locked && std::hypot(rig.offset.x - locked_off.x, rig.offset.y - locked_off.y) > 5.0F,
+                "Unlocking camera must immediately restore WASD movement.");
+
+        CameraProfile custom_label_profile = custom_copy(builtin_profiles()[0], "custom-label-test", "Custom Label");
+        custom_label_profile.rigs[0].role = "Hero Master Close-Up";
+        validate_profile(custom_label_profile);
+
+        VideoPlayer empty_player;
+        RgbaFrame copied_frame;
+        require(!empty_player.copy_current_frame(copied_frame),
+                "copy_current_frame must return false cleanly when no decoded NLE frame is loaded.");
+
+        // 4. Built-in profiles remain immutable on disk, while live blocking tweaks
+        // run safely against a working-session snapshot during Start Take.
+        CameraProfile modified_builtin = builtins[0];
+        modified_builtin.rigs[0].offset.y += 45.0F;
+        modified_builtin.rigs[0].fov_degrees = 38.0F;
+        require(!run_preflight(modified_builtin, ready_conditions()).ready(),
+                "Direct mutation of a built-in profile must remain blocked by validate_profile.");
+        CameraProfile session_snap = modified_builtin;
+        session_snap.id = "session-" + modified_builtin.id;
+        session_snap.builtin = false;
+        require(run_preflight(session_snap, ready_conditions()).ready(),
+                "Working-session snapshot of a tweaked built-in profile must pass preflight.");
+        session_snap.rigs[0].fov_degrees = 0.0F;
+        require(!run_preflight(session_snap, ready_conditions()).ready(),
+                "Working-session snapshot must still reject out-of-bounds FOV/rig errors.");
     }
 }
 
@@ -1465,15 +1921,21 @@ int main()
         std::cout << "PASS: .screplay v2 binary persistence, CameraRigSolver, and multi-camera NLE export\n";
         track_d_creator_finishing_tests(directory);
         std::cout << "PASS: ExportConfig finishing INI, lower-third title burn-in, master fades, and 16:10 export\n";
+        phase2_camera_operator_tests();
+        std::cout << "PASS: Phase 2 Camera Operator rig movement, focus/stop pulls, 3rd-person orbit, projection, and 3D prop\n";
+        phase3_lockoff_and_still_media_tests(directory);
+        std::cout << "PASS: Phase 3 Camera Lock-Off, 1-4 rig validation, WIC PNG stills, and still timeline export\n";
         if (owns_directory) {
-            std::filesystem::remove_all(directory);
+            std::error_code ec;
+            std::filesystem::remove_all(directory, ec);
         }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         // This is a unique, test-created directory, never a workspace or game directory.
         if (owns_directory) {
-            std::filesystem::remove_all(directory);
+            std::error_code ec;
+            std::filesystem::remove_all(directory, ec);
         }
         return 1;
     }

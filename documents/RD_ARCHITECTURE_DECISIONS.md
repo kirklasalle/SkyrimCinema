@@ -81,14 +81,14 @@ This living Research & Development document records the resolved architectural d
   - Captures Player + up to 3 nearest loaded actors at `>= 33,333 us` via `SKSE::TaskInterface::AddTask` -> lock-free `SpscQueue<SceneFrame, 256>` -> atomic binary `.screplay` v2 (`"SCRP2\0\0\0"`) alongside `<take-id>.sctake.json`.
   - Resolves setup rig poses into Skyrim `RE::FreeCameraState` on demand and equips the NLE View Monitor with clickable camera switcher buttons (`[1]–[4]`), `A: Cut & Continue`, `Live Cut`, `Shoot 3D`, and `Link...`, rendering either dedicated per-angle `.mp4` files (`<take>__<cam>.mp4`) or 16:9 virtual FOV framing crops (`compute_virtual_camera_crop`) with continuous master audio.
 - **Distribution Scope & Verified Binary Hygiene (Track E — No Nexus Mods):**
-  - Private GitHub repository supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`documents/TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.
-  - `scripts/package_release.ps1` enforces all 4 CMake preset builds (`/W4 /WX`), all offline CTest suites, `launch_and_test_skyrim_cinema.bat --check-only`, and a `dumpbin /exports /dependents` ABI audit verifying **exact 3 SKSE exports** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **13 Windows inbox DLL dependents only** (zero dynamic CRT `MSVCP140`/`VCRUNTIME140` and zero FFmpeg binaries), outputting `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` (`13` files, zero `.pdb`) + `SHA256SUMS.txt`.
+  - Public GitHub repository (`GitHub Releases`) supporting Direct Steam (`1.7.104.0`) installs and manual local Mod Organizer 2 archives (`documents/TRACKS_B_TO_E_PLAN.md`). Nexus Mods, Vortex, and Nexus FOMOD installers are intentionally excluded.
+  - `scripts/package_release.ps1` enforces all 4 CMake preset builds (`/W4 /WX`), all offline CTest suites, `launch_and_test_skyrim_cinema.bat --check-only`, and a `dumpbin /exports /dependents` ABI audit verifying **exact 3 SKSE exports** (`SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version`) and **13 Windows inbox DLL dependents only** (zero dynamic CRT `MSVCP140`/`VCRUNTIME140` and zero FFmpeg binaries), outputting `out\releases\SkyrimCinema-v0.2.0-ae1.7.104.zip` (`README.md`, `CHANGELOG.md`, `USER_GUIDE.md`, `OPERATOR_EDITOR_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SkyrimCinema.dll`, 7 profiles, zero `.pdb`) + `SHA256SUMS.txt`.
 
 ---
 
 ## ADR-07 (`NOV-07`): Legacy Hardware Baseline, Efficiency Envelope & 3-Audience Standard
 
-- **Verified Reference Test Rig (Kirk Allen LaSalle):**
+- **Verified Reference Test Rig (Kirk LaSalle):**
   - **OS:** Windows 10 Pro 64-bit
   - **CPU:** Intel Core i5-4460 @ 3.20 GHz (Haswell, 22nm, 4 cores / 4 threads)
   - **RAM / Board:** 32.0 GB Dual-Channel DDR3 @ 780 MHz (`11-11-11-28`) on LENOVO motherboard
@@ -100,3 +100,18 @@ This living Research & Development document records the resolved architectural d
   3. **Fixed Memory & Zero-Dependency Finishing:** `ReplayBuffer` uses a fixed `7,488,416`-byte ring; `VideoPlayer` caps preview textures at `960×540`; `AudioPlaybackEngine` holds a 4-take PCM LRU and `40 ms` render lookahead; `burn_title_overlay_rgba` draws crisp lower-third pills via an embedded 5×7 glyph table with zero external font libraries.
   4. **Bounded Crop Decode:** Virtual camera FOV crop decodes scale with export size (`std::min(1920, width * 2)`) to avoid wasting Haswell 4-core CPU budget on `720p` quick exports.
   5. **3-Audience Baseline Policy (Users, Developers & AI Agency):** All future code, tests, documentation, and AI agent analysis (`AGENTS.md`) must preserve and measure against this legacy hardware envelope as an explicit engineering standard.
+
+---
+
+## ADR-08 (`NOV-08`): Director's Blocking Mode, 35mm Optical Physics, WIC Still Pipeline & `ControlMap` Suspension (`v0.2.0`)
+
+- **Control Suspension Boundary (`SkyrimSceneBridge`):**
+  - Setting `RE::ControlMap::data.ignoreKeyboardMouse = true` alone is insufficient while `RE::PlayerCamera::ToggleFreeCameraMode` runs, and `VK_F9` is hardcoded in Skyrim's `ControlMap` as Quickload even with `Shift` held.
+  - **Decision:** Move Director's Blocking Mode (`Live 3D Cam`) shortcut to **`Shift+F11`**, save `enabledControls` once on activation, call `RE::ControlMap::ToggleControls(kSuspendControlMask, false)` (all `UEFlag` bits except `kConsole`) alongside `ignoreKeyboardMouse = true`, re-enforce every SKSE game-thread tick while Blocking Mode or panel input is active, and restore saved controls symmetrically on exit/shutdown.
+- **Master Toggle State Machine (`DirectorUI` + `dx11_overlay`):**
+  - Treat **Director's Blocking Mode (`Live 3D Cam`)** as the single master state governing both blocking input suspension and screen-edge icy-blue/white glow (`render_live_cam_edge_glow` rendered post-backbuffer capture). `Esc` and `Shift+F8` toggle between the Director NLE panel and unobstructed flying while Blocking Mode is ON, and return directly to Skyrim gameplay once Blocking Mode is toggled OFF.
+- **35mm Lens Physics & Set Observer (`camera_operator.h/.cpp`):**
+  - Model full-frame horizontal FOV against prime focal-length detents (`8mm–200mm`, clamped cleanly to safe Skyrim `worldFOV` bounds) and drive Skyrim `ImageSpaceModifierInstanceDOF` parameters from aperture T-stops (`f/1.4–f/16`), subject distance (Auto-Focus or manual `Shift+Ctrl+F + Scroll`), and focal length.
+  - Project world camera poses cleanly via `WorldProjectionMatrix` into Dear ImGui 3D wireframe props (`amber` active rig, `magenta` focal plane, `cyan` frustum) during 3rd-Person Set Observer (`F`), supporting per-slot `Lock Off (L)` (actor-relative vs. `Tripod World Lock`).
+- **Inbox WIC PNG Still Capture & Timeline Stills (`video_compositor.cpp`, `video_player.cpp`):**
+  - Record pre-overlay DX11 swapchain screenshots (`Record` / `Viewfinder`) or decoded NLE frames (`VideoPlayer::copy_current_frame()`) asynchronously via inbox Windows Imaging Component (`windowscodecs.lib`) atomic writes (`screencapture-NNN.png`). Still assets integrate directly into Takes, Media Bin (`[IMG]`), and Timeline `V1` as trimmable `4.0s` clips decoded and rendered by `VideoExporter`.

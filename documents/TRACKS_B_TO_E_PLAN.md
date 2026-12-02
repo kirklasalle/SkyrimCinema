@@ -1,8 +1,8 @@
 # Skyrim Cinema — Engineering Plan: Tracks B–E
 
-**Status:** Tracks B–E Complete (`v0.1.0` Release Packaged & Verified)  
+**Status:** Tracks B–E & Phases 2–3C Complete (`v0.2.0` Public Release Ready)  
 **Target Runtime:** Steam Skyrim Special Edition / Anniversary Edition `1.7.104.0` · SKSE64 `2.3.1` · Address Library Format V5  
-**Distribution Scope:** Private GitHub repository, Direct Steam Installation, and Local Mod Organizer 2 Manual Archive Import.  
+**Distribution Scope:** Public GitHub repository (`GitHub Releases`), Direct Steam Installation, and Local Mod Organizer 2 Manual Archive Import.  
 **Explicit Exclusion:** **Nexus Mods**, Vortex NMM installers, and Nexus FOMOD metadata are **not** supported or bundled.
 
 ---
@@ -81,17 +81,29 @@ Before Tracks B–E begin, the following foundation is built cleanly under MSVC 
 ## Track E — Direct-Install & Local Mod Manager Release Packaging (No Nexus Mods) [COMPLETED]
 
 **Goal:** Repeatable, verifiable offline release bundles for direct Steam installs and local Mod Organizer 2 users — intentionally omitting Nexus Mods and Nexus FOMOD infrastructure.  
-**Implemented & Verified:** [`scripts/package_release.ps1`](../scripts/package_release.ps1) validates all 4 CMake presets (`/W4 /WX`), asserts via `dumpbin` that `SkyrimCinema.dll` exports strictly `SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version` with 13 Windows inbox DLLs only (zero dynamic CRT/FFmpeg), executes `launch_and_test_skyrim_cinema.bat --check-only` (8/8 checks), stages zero-`.pdb` / zero-FOMOD files, and outputs `out\releases\SkyrimCinema-v0.1.0-ae1.7.104.zip` (`13` files, `1.87 MiB`) + `out\releases\SHA256SUMS.txt`.
+**Implemented & Verified:** [`scripts/package_release.ps1`](../scripts/package_release.ps1) validates all 4 CMake presets (`/W4 /WX`), asserts via `dumpbin` that `SkyrimCinema.dll` exports strictly `SKSEPlugin_Load`, `SKSEPlugin_Query`, `SKSEPlugin_Version` with inbox Windows DLLs only (zero dynamic CRT/FFmpeg), executes `launch_and_test_skyrim_cinema.bat --check-only` (8/8 read-only checks), stages zero-`.pdb` / zero-FOMOD files, and outputs `out\releases\SkyrimCinema-v0.2.0-ae1.7.104.zip` + `out\releases\SHA256SUMS.txt`.
 
 ### Architecture
 1. **Release Packaging Script (`scripts/package_release.ps1`):**
    - Runs all 4 CMake preset builds (`/W4 /WX`), full CTest suites, `dumpbin /exports /dependents` dependency audit, and `launch_and_test_skyrim_cinema.bat --check-only`.
    - Generates `out\releases\SkyrimCinema-v<version>-ae1.7.104.zip` containing:
      - `Data\SKSE\Plugins\SkyrimCinema.dll` (strictly Release binary, **zero `.pdb`**)
-     - `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json` (built-in templates)
-     - `launch_and_test_skyrim_cinema.bat`, `README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`
+     - `Data\SKSE\Plugins\SkyrimCinema\profiles\*.json` (built-in 2-camera defaults + custom sample)
+     - `README.md`, `CHANGELOG.md`, `documents\USER_GUIDE.md`, `documents\OPERATOR_EDITOR_GUIDE.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`
    - Generates `SHA256SUMS.txt` alongside the archive for integrity verification.
 2. **Supported Install Paths:**
    - **Direct Steam SE/AE Folder:** Extract into Skyrim root or sync via included batch utility.
    - **Mod Organizer 2 (Local Manual Archive):** Install `.zip` directly via MO2's *Install a new mod from an archive* (`Data` structure pre-aligned, no FOMOD scripts required).
    - **Explicitly Unsupported:** Nexus Mods upload manifests, Vortex extension wrappers, and Nexus update APIs are excluded permanently by design.
+
+---
+
+## Phases 2–3C (`v0.2.0`) — Director's Blocking Mode, 35mm Lenses & Still Stills [COMPLETED]
+
+- **Director's Blocking Mode (`Live 3D Cam`, `Shift+F11`):** Framed studio toggle card with icy-blue/white screen-edge glow, `Esc`/`Shift+F8` seamless toggle between panel and full-screen flying, 3rd-Person Set Observer + 3D wireframe cinema camera props, Camera Lock-Off (`L`), Tripod World Lock, and tick-enforced `RE::ControlMap::ToggleControls` gameplay suspension (`F9` Quickload eliminated).
+- **35mm Optical Physics (`camera_operator.h/.cpp`):** Real `8mm–200mm` prime detents (`Shift+Ctrl+Z + Scroll`), Focus Pull (`Shift+Ctrl+F + Scroll`), and T-Stop pulls (`Shift+Ctrl+V + Scroll`, `f/1.4`–`f/16`) mapped onto Skyrim ImageSpace DoF/exposure.
+- **Acquisition & Finishing Upgrades:** Built-in profiles streamlined to 2 cameras (`Camera 1`, `Camera 2`) with editable `Camera Label` + `+ Add Cam`/`- Remove Cam` (`1–4`); resizable Record Live Monitor + collapsible Takes pane; HUD-free & NLE Video Monitor WIC PNG `Screenshot` capture (`4.0s` V1 stills); `Safe`, `Thirds`, and `Golden` (`Rot 0/90/180/270`) framing guides; Win32 Browse Folder pickers; and hover tooltips.
+
+## Phase 4 (Upcoming) — Keyframed Camera & Lens Choreography (`A → B → C`)
+
+- Save multi-keyframe camera sweeps, whip pans, eased dolly/crane moves, and synchronized focal-length / focus pulls inside custom `profiles\*.json` setups and timeline keyframes.

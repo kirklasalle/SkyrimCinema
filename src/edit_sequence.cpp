@@ -454,16 +454,34 @@ namespace skyrim_cinema
 
         const auto pid = std::to_string(GetCurrentProcessId());
         const auto tmp = path.parent_path() / (path.filename().string() + ".tmp-" + pid + "-" + random_hex_suffix());
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                throw std::runtime_error("Cannot open temporary project file for writing.");
+        HANDLE hfile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hfile == INVALID_HANDLE_VALUE) {
+            throw std::runtime_error("Cannot open temporary project file for writing.");
+        }
+        DWORD write_err = ERROR_SUCCESS;
+        std::size_t written_total = 0;
+        while (written_total < text.size()) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(text.size() - written_total, 1U << 20U));
+            DWORD written = 0;
+            if (!WriteFile(hfile, text.data() + written_total, chunk, &written, nullptr)) {
+                write_err = GetLastError();
+                break;
             }
-            out.write(text.data(), static_cast<std::streamsize>(text.size()));
-            out.flush();
-            if (!out) {
-                throw std::runtime_error("Failed writing temporary project file.");
+            if (written == 0) {
+                write_err = ERROR_WRITE_FAULT;
+                break;
             }
+            written_total += written;
+        }
+        if (write_err == ERROR_SUCCESS && !FlushFileBuffers(hfile)) {
+            write_err = GetLastError();
+        }
+        if (!CloseHandle(hfile) && write_err == ERROR_SUCCESS) {
+            write_err = GetLastError();
+        }
+        if (write_err != ERROR_SUCCESS) {
+            DeleteFileW(tmp.c_str());
+            throw std::runtime_error("Failed writing temporary project file (Windows error " + std::to_string(write_err) + ")");
         }
         if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             const DWORD err = GetLastError();
@@ -474,11 +492,28 @@ namespace skyrim_cinema
 
     EditSequence load_sequence_project(const std::filesystem::path& path)
     {
+        constexpr std::size_t kMaxProjectBytes = 2U * 1024U * 1024U;
         std::ifstream in(path, std::ios::binary);
         if (!in) {
             throw std::runtime_error("Cannot open sequence project file.");
         }
-        const nlohmann::json root = nlohmann::json::parse(in);
+        std::string raw(kMaxProjectBytes + 1U, '\0');
+        in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+        if (in.bad()) {
+            throw std::runtime_error("Cannot read sequence project file.");
+        }
+        raw.resize(static_cast<std::size_t>(in.gcount()));
+        if (raw.size() > kMaxProjectBytes) {
+            throw std::runtime_error("Sequence project file exceeds 2 MiB safety limit.");
+        }
+        const nlohmann::json root = nlohmann::json::parse(
+            raw,
+            [](int depth, nlohmann::json::parse_event_t, nlohmann::json&) {
+                if (depth > 16) {
+                    throw std::runtime_error("Sequence project JSON nesting is too deep.");
+                }
+                return true;
+            });
         if (!root.is_object() || !root.contains("clips") || !root["clips"].is_array()) {
             throw std::runtime_error("Invalid sequence project JSON structure.");
         }

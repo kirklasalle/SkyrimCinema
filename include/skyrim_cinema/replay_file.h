@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -93,7 +94,7 @@ private:
   std::condition_variable cv_{};
   std::thread worker_{};
 
-  bool active_{false};
+  std::atomic<bool> active_{false};
   bool stop_requested_{false};
   std::string take_id_{};
   std::string profile_id_{};
@@ -101,7 +102,7 @@ private:
   Vector3 scene_origin_{};
   bool have_scene_origin_{false};
   std::vector<ReplayActorMeta> actor_metas_{};
-  std::vector<SceneFrame> archived_frames_{};
+  std::deque<SceneFrame> archived_frames_{};
   ReplayBuffer replay_buffer_{};
   std::atomic<std::uint64_t> frame_count_{0};
   std::optional<SceneFrame> latest_frame_{};

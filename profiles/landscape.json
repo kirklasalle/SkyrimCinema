@@ -2,19 +2,19 @@
   "builtin": true,
   "id": "landscape",
   "name": "Landscape / establishing",
-  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing.",
   "rigs": [
     {
       "anchor": "scene_origin",
       "fov_degrees": 85.0,
-      "id": "wide",
+      "id": "camera-1",
       "motion": "fixed",
       "offset": [
         0.0,
-        -800.0,
+        -650.0,
         250.0
       ],
-      "role": "Wide fixed",
+      "role": "Camera 1",
       "rotation_degrees": [
         0.0,
         0.0,
@@ -22,50 +22,16 @@
       ]
     },
     {
-      "anchor": "scene_origin",
-      "fov_degrees": 75.0,
-      "id": "elevated",
-      "motion": "fixed",
-      "offset": [
-        0.0,
-        -500.0,
-        700.0
-      ],
-      "role": "Elevated fixed",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "scene_origin",
+      "anchor": "player",
       "fov_degrees": 65.0,
-      "id": "dolly",
+      "id": "camera-2",
       "motion": "dolly",
       "offset": [
         0.0,
-        -400.0,
-        180.0
+        -360.0,
+        170.0
       ],
-      "role": "Slow dolly",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "scene_origin",
-      "fov_degrees": 40.0,
-      "id": "detail",
-      "motion": "fixed",
-      "offset": [
-        100.0,
-        -150.0,
-        80.0
-      ],
-      "role": "Detail framing",
+      "role": "Camera 2",
       "rotation_degrees": [
         0.0,
         0.0,

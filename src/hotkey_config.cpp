@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -412,17 +413,27 @@ namespace skyrim_cinema
                     }
                 } else if (section == "ui" && key == "panelopacity") {
                     const float parsed = std::stof(value);
-                    settings.panel_opacity = std::clamp(parsed, 0.40F, 1.00F);
+                    if (std::isfinite(parsed)) {
+                        settings.panel_opacity = std::clamp(parsed, 0.40F, 1.00F);
+                    }
                 } else if (section == "debug" && key == "tracelogging") {
                     const std::string lower_val = to_lower(value);
                     settings.trace_logging = (lower_val == "1" || lower_val == "true" || lower_val == "yes");
                 } else if (section == "storage") {
                     if (key == "maxstoragegb") {
-                        settings.storage_config.max_storage_gb = std::clamp(std::stod(value), 0.25, 2000.0);
+                        const double parsed = std::stod(value);
+                        if (std::isfinite(parsed)) {
+                            settings.storage_config.max_storage_gb = std::clamp(parsed, 0.25, 2000.0);
+                        }
                     } else if (key == "minfreediskgb") {
-                        settings.storage_config.min_free_disk_gb = std::clamp(std::stod(value), 0.10, 500.0);
+                        const double parsed = std::stod(value);
+                        if (std::isfinite(parsed)) {
+                            settings.storage_config.min_free_disk_gb = std::clamp(parsed, 0.10, 500.0);
+                        }
                     } else if (key == "takesfolder") {
                         settings.storage_config.takes_folder = sanitize_single_line(value);
+                    } else if (key == "screenshotsfolder") {
+                        settings.storage_config.screenshots_folder = sanitize_single_line(value);
                     }
                 } else if (section == "export") {
                     const std::string lower_val = to_lower(value);
@@ -451,13 +462,22 @@ namespace skyrim_cinema
                     } else if (key == "outputfolder") {
                         settings.export_config.output_folder = sanitize_single_line(value);
                     } else if (key == "masterfadeinsec") {
-                        settings.export_config.master_fade_in_sec = std::clamp(std::stof(value), 0.0F, 3.0F);
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.master_fade_in_sec = std::clamp(parsed, 0.0F, 3.0F);
+                        }
                     } else if (key == "masterfadeoutsec") {
-                        settings.export_config.master_fade_out_sec = std::clamp(std::stof(value), 0.0F, 3.0F);
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.master_fade_out_sec = std::clamp(parsed, 0.0F, 3.0F);
+                        }
                     } else if (key == "titletext") {
                         settings.export_config.title_text = sanitize_single_line(value);
                     } else if (key == "titledurationsec") {
-                        settings.export_config.title_duration_sec = std::clamp(std::stof(value), 0.5F, 15.0F);
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_duration_sec = std::clamp(parsed, 0.5F, 15.0F);
+                        }
                     } else if (key == "titleposition") {
                         settings.export_config.title_position = std::clamp(std::stoi(value), 0, 2);
                     }
@@ -520,7 +540,8 @@ namespace skyrim_cinema
             << "[Storage]\r\n"
             << "MaxStorageGB=" << max_storage_gb << "\r\n"
             << "MinFreeDiskGB=" << min_free_disk_gb << "\r\n"
-            << "TakesFolder=" << sanitize_single_line(settings.storage_config.takes_folder) << "\r\n\r\n"
+            << "TakesFolder=" << sanitize_single_line(settings.storage_config.takes_folder) << "\r\n"
+            << "ScreenshotsFolder=" << sanitize_single_line(settings.storage_config.screenshots_folder) << "\r\n\r\n"
             << "[Export]\r\n"
             << "Format=" << format_str << "\r\n"
             << "Preset=" << preset_str << "\r\n"

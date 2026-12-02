@@ -2,19 +2,19 @@
   "builtin": true,
   "id": "action",
   "name": "Action coverage",
-  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing.",
   "rigs": [
     {
-      "anchor": "scene_origin",
+      "anchor": "player",
       "fov_degrees": 80.0,
-      "id": "master",
-      "motion": "fixed",
+      "id": "camera-1",
+      "motion": "follow",
       "offset": [
         0.0,
-        -700.0,
-        240.0
+        -520.0,
+        220.0
       ],
-      "role": "Wide master",
+      "role": "Camera 1",
       "rotation_degrees": [
         0.0,
         0.0,
@@ -24,48 +24,14 @@
     {
       "anchor": "player",
       "fov_degrees": 60.0,
-      "id": "player",
-      "motion": "fixed",
+      "id": "camera-2",
+      "motion": "follow",
       "offset": [
-        200.0,
-        -300.0,
-        140.0
+        160.0,
+        -240.0,
+        145.0
       ],
-      "role": "Player medium",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "actor_b",
-      "fov_degrees": 60.0,
-      "id": "opponent",
-      "motion": "fixed",
-      "offset": [
-        -200.0,
-        -300.0,
-        140.0
-      ],
-      "role": "Opponent medium",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "scene_origin",
-      "fov_degrees": 75.0,
-      "id": "overview",
-      "motion": "fixed",
-      "offset": [
-        0.0,
-        -400.0,
-        600.0
-      ],
-      "role": "Elevated overview",
+      "role": "Camera 2",
       "rotation_degrees": [
         0.0,
         0.0,

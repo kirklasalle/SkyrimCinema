@@ -2,19 +2,19 @@
   "builtin": true,
   "id": "exploration",
   "name": "Exploration",
-  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing.",
   "rigs": [
     {
       "anchor": "player",
       "fov_degrees": 65.0,
-      "id": "rear",
+      "id": "camera-1",
       "motion": "follow",
       "offset": [
         0.0,
-        -350.0,
-        160.0
+        -280.0,
+        155.0
       ],
-      "role": "Rear follow",
+      "role": "Camera 1",
       "rotation_degrees": [
         0.0,
         0.0,
@@ -24,48 +24,14 @@
     {
       "anchor": "player",
       "fov_degrees": 60.0,
-      "id": "side",
+      "id": "camera-2",
       "motion": "follow",
       "offset": [
-        300.0,
+        260.0,
         0.0,
         140.0
       ],
-      "role": "Side tracking",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "player",
-      "fov_degrees": 45.0,
-      "id": "low",
-      "motion": "fixed",
-      "offset": [
-        100.0,
-        -150.0,
-        40.0
-      ],
-      "role": "Low-angle detail",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "scene_origin",
-      "fov_degrees": 80.0,
-      "id": "wide",
-      "motion": "fixed",
-      "offset": [
-        0.0,
-        -800.0,
-        350.0
-      ],
-      "role": "Establishing wide",
+      "role": "Camera 2",
       "rotation_degrees": [
         0.0,
         0.0,

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.1.1",
+    [string]$Version = "0.2.0",
     [switch]$SkipBuild,
     [switch]$SkipCheckOnly,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
@@ -9,7 +9,15 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($VcpkgRoot)) {
-    $VcpkgRoot = "D:\vcpkg"
+    foreach ($candidate in @("C:\vcpkg", "D:\vcpkg", (Join-Path $env:USERPROFILE "vcpkg"))) {
+        if (Test-Path -LiteralPath (Join-Path $candidate "scripts\buildsystems\vcpkg.cmake")) {
+            $VcpkgRoot = $candidate
+            break
+        }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($VcpkgRoot)) {
+    throw "VcpkgRoot is not set and vcpkg was not found in common locations. Set VCPKG_ROOT or pass -VcpkgRoot <path>."
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -105,13 +113,13 @@ try {
 
     $ProfileFiles = Get-ChildItem -LiteralPath (Join-Path $RepoRoot "profiles") -Filter "*.json" -File
     if ($ProfileFiles.Count -lt 7) {
-        throw "Expected at least 7 built-in camera profile JSON files; found $($ProfileFiles.Count)."
+        throw "Expected at least 7 camera profile JSON files (6 built-in + custom sample); found $($ProfileFiles.Count)."
     }
     foreach ($pf in $ProfileFiles) {
         Copy-Item -LiteralPath $pf.FullName -Destination (Join-Path $StageProfiles $pf.Name) -Force
     }
 
-    foreach ($rootFile in @("launch_and_test_skyrim_cinema.bat", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
+    foreach ($rootFile in @("README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
         $src = Join-Path $RepoRoot $rootFile
         if (-not (Test-Path -LiteralPath $src)) {
             throw "Required release file missing: '$src'."
@@ -119,11 +127,13 @@ try {
         Copy-Item -LiteralPath $src -Destination (Join-Path $StageDir $rootFile) -Force
     }
 
-    $UserGuideSrc = Join-Path $RepoRoot "documents\USER_GUIDE.md"
-    if (-not (Test-Path -LiteralPath $UserGuideSrc)) {
-        throw "Required User Guide missing: '$UserGuideSrc'."
+    foreach ($docName in @("USER_GUIDE.md", "OPERATOR_EDITOR_GUIDE.md")) {
+        $docSrc = Join-Path $RepoRoot (Join-Path "documents" $docName)
+        if (-not (Test-Path -LiteralPath $docSrc)) {
+            throw "Required documentation file missing: '$docSrc'."
+        }
+        Copy-Item -LiteralPath $docSrc -Destination (Join-Path $StageDocs $docName) -Force
     }
-    Copy-Item -LiteralPath $UserGuideSrc -Destination (Join-Path $StageDocs "USER_GUIDE.md") -Force
 
     # Enforce hygiene: zero .pdb and zero Nexus Mods / Vortex / FOMOD artifacts
     $stagedItems = Get-ChildItem -LiteralPath $StageDir -Recurse -Force

@@ -86,7 +86,8 @@ namespace skyrim_cinema
 
                 UINT32 w = 0;
                 UINT32 h = 0;
-                if (FAILED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &w, &h)) || w == 0 || h == 0) {
+                if (FAILED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &w, &h)) ||
+                    w < 16 || h < 16 || w > 16384 || h > 16384) {
                     reset();
                     return false;
                 }
@@ -106,6 +107,31 @@ namespace skyrim_cinema
 
             bool decode_at(const std::filesystem::path& file_path, Timestamp target_time, int max_w, int max_h, RgbaFrame& out)
             {
+                std::string ext = file_path.extension().string();
+                for (char& ch : ext) {
+                    if (ch >= 'A' && ch <= 'Z') {
+                        ch = static_cast<char>(ch - 'A' + 'a');
+                    }
+                }
+                if (ext == ".png") {
+                    if (path == file_path && last_frame.valid() &&
+                        last_frame.width <= max_w && last_frame.height <= max_h) {
+                        out = last_frame;
+                        return true;
+                    }
+                    reset();
+                    if (!read_png_rgba(file_path, max_w, max_h, last_frame)) {
+                        return false;
+                    }
+                    path = file_path;
+                    src_w = last_frame.width;
+                    src_h = last_frame.height;
+                    stride = src_w * 4;
+                    last_pts = Timestamp::zero();
+                    out = last_frame;
+                    return true;
+                }
+
                 if (!open(file_path)) {
                     return false;
                 }
@@ -167,7 +193,8 @@ namespace skyrim_cinema
                             cur_type) {
                             UINT32 w = 0;
                             UINT32 h = 0;
-                            if (SUCCEEDED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &w, &h)) && w > 0 && h > 0) {
+                            if (SUCCEEDED(MFGetAttributeSize(cur_type.Get(), MF_MT_FRAME_SIZE, &w, &h)) &&
+                                w >= 16 && h >= 16 && w <= 16384 && h <= 16384) {
                                 src_w = static_cast<int>(w);
                                 src_h = static_cast<int>(h);
                             }
@@ -183,9 +210,14 @@ namespace skyrim_cinema
                             BYTE* ptr = nullptr;
                             DWORD max_len = 0;
                             DWORD cur_len = 0;
-                            if (SUCCEEDED(buf->Lock(&ptr, &max_len, &cur_len)) && ptr != nullptr) {
-                                const DWORD needed = static_cast<DWORD>(std::max<int>(src_w * 4, std::abs(stride)) * src_h);
-                                if (cur_len >= needed) {
+                            if (SUCCEEDED(buf->Lock(&ptr, &max_len, &cur_len)) && ptr != nullptr &&
+                                src_w >= 16 && src_h >= 16 && src_w <= 16384 && src_h <= 16384) {
+                                const std::uint64_t row_abs = static_cast<std::uint64_t>(
+                                    std::max<std::int64_t>(
+                                        static_cast<std::int64_t>(src_w) * 4LL,
+                                        std::llabs(static_cast<std::int64_t>(stride))));
+                                const std::uint64_t needed64 = row_abs * static_cast<std::uint64_t>(src_h);
+                                if (static_cast<std::uint64_t>(cur_len) >= needed64) {
                                     convert_bgra32_to_rgba32(ptr, src_w, src_h, stride, dst_w, dst_h, last_frame);
                                     last_pts = Timestamp{sample_hns / 10LL};
                                     got_any = true;
@@ -342,12 +374,14 @@ namespace skyrim_cinema
 
     void VideoPlayer::invalidate_file(const std::filesystem::path& path)
     {
+        if (path.empty()) {
+            return;
+        }
         std::unique_lock<std::mutex> lock(mutex_);
         if (shutdown_) {
             return;
         }
-        invalidate_path_ = path;
-        invalidate_pending_ = true;
+        invalidate_queue_.push_back(path);
         has_last_dispatched_ = false;
         if (request_pending_ &&
             (pending_req_.primary_mp4 == path || pending_req_.partner_mp4 == path)) {
@@ -372,21 +406,19 @@ namespace skyrim_cinema
         for (;;) {
             PreviewFrameRequest req;
             bool do_decode = false;
-            std::filesystem::path to_invalidate;
+            std::vector<std::filesystem::path> to_invalidate;
             std::uint64_t inv_gen = 0;
 
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this]() {
-                    return shutdown_ || invalidate_pending_ || request_pending_;
+                    return shutdown_ || !invalidate_queue_.empty() || request_pending_;
                 });
                 if (shutdown_) {
                     break;
                 }
-                if (invalidate_pending_) {
-                    to_invalidate = std::move(invalidate_path_);
-                    invalidate_path_.clear();
-                    invalidate_pending_ = false;
+                if (!invalidate_queue_.empty()) {
+                    to_invalidate.swap(invalidate_queue_);
                     inv_gen = invalidate_generation_;
                 }
                 if (request_pending_) {
@@ -397,11 +429,26 @@ namespace skyrim_cinema
             }
 
             if (inv_gen > 0) {
-                if (!to_invalidate.empty()) {
-                    if (primary_slot.path == to_invalidate) {
+                for (const auto& inv_path : to_invalidate) {
+                    if (inv_path.empty()) {
+                        continue;
+                    }
+                    std::error_code ec;
+                    const auto inv_canon = std::filesystem::weakly_canonical(inv_path, ec);
+                    auto matches = [&](const std::filesystem::path& slot_path) {
+                        if (slot_path == inv_path) {
+                            return true;
+                        }
+                        if (!ec && !slot_path.empty()) {
+                            std::error_code e2;
+                            return std::filesystem::weakly_canonical(slot_path, e2) == inv_canon;
+                        }
+                        return false;
+                    };
+                    if (matches(primary_slot.path)) {
                         primary_slot.reset();
                     }
-                    if (partner_slot.path == to_invalidate) {
+                    if (matches(partner_slot.path)) {
                         partner_slot.reset();
                     }
                 }
@@ -494,68 +541,72 @@ namespace skyrim_cinema
 
     void VideoPlayer::upload_to_dx11(ID3D11Device* device, ID3D11DeviceContext* context) noexcept
     {
-        if (device == nullptr || context == nullptr) {
-            return;
-        }
-
-        RgbaFrame frame_to_upload;
-        std::uint64_t gen = 0;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!staged_rgba_.valid()) {
-                has_uploaded_frame_ = false;
+        try {
+            if (device == nullptr || context == nullptr) {
                 return;
             }
-            if (staged_generation_ == uploaded_generation_) {
-                return;
-            }
-            frame_to_upload = staged_rgba_;
-            gen = staged_generation_;
-        }
 
-        if (texture_ == nullptr || srv_ == nullptr ||
-            tex_width_ != frame_to_upload.width || tex_height_ != frame_to_upload.height) {
+            RgbaFrame frame_to_upload;
+            std::uint64_t gen = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!staged_rgba_.valid()) {
+                    has_uploaded_frame_ = false;
+                    return;
+                }
+                if (staged_generation_ == uploaded_generation_) {
+                    return;
+                }
+                frame_to_upload = staged_rgba_;
+                gen = staged_generation_;
+            }
+
+            if (texture_ == nullptr || srv_ == nullptr ||
+                tex_width_ != frame_to_upload.width || tex_height_ != frame_to_upload.height) {
+                release_dx11_resources();
+
+                D3D11_TEXTURE2D_DESC desc{};
+                desc.Width = static_cast<UINT>(frame_to_upload.width);
+                desc.Height = static_cast<UINT>(frame_to_upload.height);
+                desc.MipLevels = 1;
+                desc.ArraySize = 1;
+                desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                desc.SampleDesc.Count = 1;
+                desc.Usage = D3D11_USAGE_DYNAMIC;
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+                if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture_)) || texture_ == nullptr) {
+                    release_dx11_resources();
+                    return;
+                }
+                D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
+                srv_desc.Format = desc.Format;
+                srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                srv_desc.Texture2D.MipLevels = 1;
+                if (FAILED(device->CreateShaderResourceView(texture_, &srv_desc, &srv_)) || srv_ == nullptr) {
+                    release_dx11_resources();
+                    return;
+                }
+                tex_width_ = frame_to_upload.width;
+                tex_height_ = frame_to_upload.height;
+            }
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (SUCCEEDED(context->Map(texture_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData != nullptr) {
+                const std::size_t row_bytes = static_cast<std::size_t>(frame_to_upload.width) * 4ULL;
+                for (int y = 0; y < frame_to_upload.height; ++y) {
+                    std::memcpy(
+                        static_cast<std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(y) * mapped.RowPitch,
+                        frame_to_upload.pixels.data() + static_cast<std::size_t>(y) * row_bytes,
+                        row_bytes);
+                }
+                context->Unmap(texture_, 0);
+                uploaded_generation_ = gen;
+                has_uploaded_frame_ = true;
+            }
+        } catch (...) {
             release_dx11_resources();
-
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = static_cast<UINT>(frame_to_upload.width);
-            desc.Height = static_cast<UINT>(frame_to_upload.height);
-            desc.MipLevels = 1;
-            desc.ArraySize = 1;
-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_DYNAMIC;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-
-            if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture_)) || texture_ == nullptr) {
-                release_dx11_resources();
-                return;
-            }
-            D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
-            srv_desc.Format = desc.Format;
-            srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-            srv_desc.Texture2D.MipLevels = 1;
-            if (FAILED(device->CreateShaderResourceView(texture_, &srv_desc, &srv_)) || srv_ == nullptr) {
-                release_dx11_resources();
-                return;
-            }
-            tex_width_ = frame_to_upload.width;
-            tex_height_ = frame_to_upload.height;
-        }
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(context->Map(texture_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData != nullptr) {
-            const std::size_t row_bytes = static_cast<std::size_t>(frame_to_upload.width) * 4ULL;
-            for (int y = 0; y < frame_to_upload.height; ++y) {
-                std::memcpy(
-                    static_cast<std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(y) * mapped.RowPitch,
-                    frame_to_upload.pixels.data() + static_cast<std::size_t>(y) * row_bytes,
-                    row_bytes);
-            }
-            context->Unmap(texture_, 0);
-            uploaded_generation_ = gen;
-            has_uploaded_frame_ = true;
         }
     }
 
@@ -572,6 +623,16 @@ namespace skyrim_cinema
         tex_width_ = 0;
         tex_height_ = 0;
         has_uploaded_frame_ = false;
+    }
+
+    bool VideoPlayer::copy_current_frame(RgbaFrame& out_frame) const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!staged_rgba_.valid()) {
+            return false;
+        }
+        out_frame = staged_rgba_;
+        return true;
     }
 
     std::string VideoPlayer::status_text() const

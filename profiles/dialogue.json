@@ -2,19 +2,19 @@
   "builtin": true,
   "id": "dialogue",
   "name": "Dialogue coverage",
-  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing. Camera rendering and motion are not implemented yet.",
+  "notes": "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; preview and adjust framing.",
   "rigs": [
     {
-      "anchor": "scene_origin",
+      "anchor": "midpoint",
       "fov_degrees": 70.0,
-      "id": "wide",
-      "motion": "fixed",
+      "id": "camera-1",
+      "motion": "follow",
       "offset": [
         0.0,
-        -400.0,
-        160.0
+        -320.0,
+        155.0
       ],
-      "role": "Wide two-shot",
+      "role": "Camera 1",
       "rotation_degrees": [
         0.0,
         0.0,
@@ -24,48 +24,14 @@
     {
       "anchor": "actor_a",
       "fov_degrees": 40.0,
-      "id": "speaker-a",
-      "motion": "fixed",
+      "id": "camera-2",
+      "motion": "follow",
       "offset": [
-        100.0,
-        -160.0,
-        140.0
+        45.0,
+        145.0,
+        128.0
       ],
-      "role": "Speaker A close-up",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "actor_b",
-      "fov_degrees": 40.0,
-      "id": "speaker-b",
-      "motion": "fixed",
-      "offset": [
-        -100.0,
-        -160.0,
-        140.0
-      ],
-      "role": "Speaker B close-up",
-      "rotation_degrees": [
-        0.0,
-        0.0,
-        0.0
-      ]
-    },
-    {
-      "anchor": "actor_a",
-      "fov_degrees": 55.0,
-      "id": "shoulder",
-      "motion": "fixed",
-      "offset": [
-        50.0,
-        -100.0,
-        140.0
-      ],
-      "role": "Over-shoulder",
+      "role": "Camera 2",
       "rotation_degrees": [
         0.0,
         0.0,

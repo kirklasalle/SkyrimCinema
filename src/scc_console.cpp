@@ -280,6 +280,10 @@ namespace skyrim_cinema
             if (tokens.size() == 1) {
                 return target.scc_storage("status", 0.0);
             }
+            const std::string sub = to_lower_ascii(tokens[1]);
+            if (sub == "status") {
+                return target.scc_storage("status", 0.0);
+            }
             if (tokens.size() < 3) {
                 return usage_error("[scc] Usage: sccstorage [cap <gb>] [reserve <gb>]");
             }
@@ -287,7 +291,7 @@ namespace skyrim_cinema
             if (!gb.has_value()) {
                 return usage_error("[scc] Invalid GB value '" + tokens[2] + "'.");
             }
-            return target.scc_storage(to_lower_ascii(tokens[1]), *gb);
+            return target.scc_storage(sub, *gb);
         }
         if (verb == "scctakes") {
             return target.scc_list_takes();

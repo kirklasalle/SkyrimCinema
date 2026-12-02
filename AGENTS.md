@@ -1,7 +1,7 @@
 # AGENTS.md — Engineering & Hardware Envelope Brief for AI Agency
 
 > **Project:** Skyrim Cinema (`SkyrimCinema.dll`, Skyrim SE/AE `1.7.104.0` / SKSE64 `2.3.1` / DirectX 11)  
-> **Project Lead:** Kirk Allen LaSalle  
+> **Project Lead:** Kirk LaSalle  
 > **Scope:** Quick, short-form in-game video acquisition (`15s–120s`) and clean non-destructive NLE finishing on real-world, legacy consumer hardware — with **zero external FFmpeg/codec redistributables**.
 
 ---

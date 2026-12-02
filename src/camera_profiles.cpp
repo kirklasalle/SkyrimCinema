@@ -306,38 +306,26 @@ namespace skyrim_cinema
         {
             static const std::string note =
                 "Starting layout only. Offsets use Skyrim game units relative to the selected anchor; "
-                "preview and adjust framing. Camera rendering and motion are not implemented yet.";
+                "preview and adjust framing.";
             static const std::vector<CameraProfile> kBuiltins{
                 {"dialogue", "Dialogue coverage", note, true, {
-                    rig("wide", "Wide two-shot", {0, -400, 160}, 70),
-                    rig("speaker-a", "Speaker A close-up", {100, -160, 140}, 40, "fixed", "actor_a"),
-                    rig("speaker-b", "Speaker B close-up", {-100, -160, 140}, 40, "fixed", "actor_b"),
-                    rig("shoulder", "Over-shoulder", {50, -100, 140}, 55, "fixed", "actor_a")}},
+                    rig("camera-1", "Camera 1", {0, -320, 155}, 70, "follow", "midpoint"),
+                    rig("camera-2", "Camera 2", {45, 145, 128}, 40, "follow", "actor_a")}},
                 {"action", "Action coverage", note, true, {
-                    rig("master", "Wide master", {0, -700, 240}, 80),
-                    rig("player", "Player medium", {200, -300, 140}, 60, "fixed", "player"),
-                    rig("opponent", "Opponent medium", {-200, -300, 140}, 60, "fixed", "actor_b"),
-                    rig("overview", "Elevated overview", {0, -400, 600}, 75)}},
+                    rig("camera-1", "Camera 1", {0, -520, 220}, 80, "follow", "player"),
+                    rig("camera-2", "Camera 2", {160, -240, 145}, 60, "follow", "player")}},
                 {"exploration", "Exploration", note, true, {
-                    rig("rear", "Rear follow", {0, -350, 160}, 65, "follow", "player"),
-                    rig("side", "Side tracking", {300, 0, 140}, 60, "follow", "player"),
-                    rig("low", "Low-angle detail", {100, -150, 40}, 45, "fixed", "player"),
-                    rig("wide", "Establishing wide", {0, -800, 350}, 80)}},
+                    rig("camera-1", "Camera 1", {0, -280, 155}, 65, "follow", "player"),
+                    rig("camera-2", "Camera 2", {260, 0, 140}, 60, "follow", "player")}},
                 {"landscape", "Landscape / establishing", note, true, {
-                    rig("wide", "Wide fixed", {0, -800, 250}, 85),
-                    rig("elevated", "Elevated fixed", {0, -500, 700}, 75),
-                    rig("dolly", "Slow dolly", {0, -400, 180}, 65, "dolly"),
-                    rig("detail", "Detail framing", {100, -150, 80}, 40)}},
+                    rig("camera-1", "Camera 1", {0, -650, 250}, 85),
+                    rig("camera-2", "Camera 2", {0, -360, 170}, 65, "dolly", "player")}},
                 {"showcase", "Character showcase", note, true, {
-                    rig("portrait", "Front portrait", {0, 160, 140}, 35, "fixed", "actor_a"),
-                    rig("three-quarter", "Three-quarter", {150, 150, 130}, 45, "fixed", "actor_a"),
-                    rig("full-body", "Full body", {0, 350, 100}, 55, "fixed", "actor_a"),
-                    rig("orbit", "Orbit", {0, 300, 140}, 50, "orbit", "actor_a")}},
+                    rig("camera-1", "Camera 1", {0, 145, 128}, 35, "follow", "actor_a"),
+                    rig("camera-2", "Camera 2", {115, 135, 128}, 45, "follow", "actor_a")}},
                 {"interior", "Interior scene", note, true, {
-                    rig("master", "Wide master", {0, -350, 150}, 75),
-                    rig("reverse", "Reverse wide", {0, 350, 150}, 75),
-                    rig("medium", "Subject medium", {100, -200, 140}, 50, "fixed", "actor_a"),
-                    rig("insert", "Insert/detail", {0, -100, 70}, 35)}}
+                    rig("camera-1", "Camera 1", {0, -250, 145}, 75, "follow", "player"),
+                    rig("camera-2", "Camera 2", {85, 165, 132}, 50, "follow", "actor_a")}}
             };
             return kBuiltins;
         }
@@ -360,8 +348,8 @@ namespace skyrim_cinema
               "Profile name must contain 1-128 safe UTF-8 bytes without control characters.");
         check(profile.notes.size() <= 4096 && has_only_safe_text(profile.notes, true),
               "Profile notes must be valid UTF-8 up to 4096 bytes without unsafe control characters.");
-        check(profile.rigs.size() >= 2 && profile.rigs.size() <= kMaxProfileRigs,
-              "A profile must contain two through four camera rigs.");
+        check(profile.rigs.size() >= 1 && profile.rigs.size() <= kMaxProfileRigs,
+              "A profile must contain one through four camera rigs.");
         const auto& builtins = cached_builtins();
         const auto builtin = std::find_if(builtins.begin(), builtins.end(), [&profile](const CameraProfile& item) {
             return item.id == profile.id;
@@ -374,7 +362,8 @@ namespace skyrim_cinema
             check(!item.role.empty() && item.role.size() <= 128 && has_only_safe_text(item.role, false),
                   "Invalid camera role.");
             check(item.anchor == "scene_origin" || item.anchor == "player" ||
-                      item.anchor == "actor_a" || item.anchor == "actor_b",
+                      item.anchor == "actor_a" || item.anchor == "actor_b" ||
+                      item.anchor == "midpoint",
                   "Unsupported camera anchor.");
             check(item.motion == "fixed" || item.motion == "follow" ||
                       item.motion == "dolly" || item.motion == "orbit",

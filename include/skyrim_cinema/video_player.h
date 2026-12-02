@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -100,6 +101,7 @@ namespace skyrim_cinema
         [[nodiscard]] int texture_width() const noexcept { return tex_width_; }
         [[nodiscard]] int texture_height() const noexcept { return tex_height_; }
         [[nodiscard]] bool has_valid_frame() const noexcept { return has_uploaded_frame_ && srv_ != nullptr; }
+        [[nodiscard]] bool copy_current_frame(RgbaFrame& out_frame) const;
         [[nodiscard]] std::string status_text() const;
 
     private:
@@ -115,8 +117,7 @@ namespace skyrim_cinema
         PreviewFrameRequest pending_req_{};
         PreviewFrameRequest last_dispatched_{};
         bool has_last_dispatched_{false};
-        std::filesystem::path invalidate_path_;
-        bool invalidate_pending_{false};
+        std::vector<std::filesystem::path> invalidate_queue_;
         std::uint64_t invalidate_generation_{0};
         std::uint64_t invalidate_completed_generation_{0};
 

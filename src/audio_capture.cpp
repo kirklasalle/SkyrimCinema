@@ -232,7 +232,11 @@ namespace skyrim_cinema
             return;
         }
 
-        WaitForSingleObject(ready_event, 5000);
+        const DWORD wait_rc = WaitForSingleObject(ready_event, 5000);
+        if (wait_rc != WAIT_OBJECT_0) {
+            fail_init("Process loopback activation timed out.");
+            return;
+        }
 
         if (FAILED(handler->activate_hr()) || !handler->audio_client()) {
             fail_init("Process loopback activation failed (" + format_hr(handler->activate_hr()) + ").");

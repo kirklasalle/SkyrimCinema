@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -46,19 +47,28 @@ std::atomic<int> g_pending_wheel_x{0};
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_shutdown_done{false};
 std::atomic<bool> g_panel_open{false};
+std::atomic<bool> g_operator_mode{false};
+std::atomic<bool> g_skyrim_kbm_blocked{false};
 std::atomic<bool> g_logged_first_wndproc{false};
 std::atomic<bool> g_logged_first_present{false};
 std::atomic<bool> g_logged_first_panel_render{false};
 std::atomic<bool> g_logged_first_mouse_click{false};
 std::atomic<bool> g_logged_first_text_char{false};
 std::atomic<std::int64_t> g_last_toggle_ms{0};
+std::atomic<std::int64_t> g_last_op_toggle_ms{0};
 
 HWND g_hwnd{nullptr};
 bool g_hwnd_is_unicode{false};
-WNDPROC g_orig_wndproc{nullptr};
-PresentFn g_orig_present{nullptr};
-Present1Fn g_orig_present1{nullptr};
-ResizeBuffersFn g_orig_resize_buffers{nullptr};
+std::atomic<WNDPROC> g_orig_wndproc{nullptr};
+std::atomic<PresentFn> g_orig_present{nullptr};
+std::atomic<Present1Fn> g_orig_present1{nullptr};
+std::atomic<ResizeBuffersFn> g_orig_resize_buffers{nullptr};
+
+POINT g_prev_op_cursor{};
+bool g_have_op_cursor{false};
+
+void **g_swapchain_vtable{nullptr};
+void **g_swapchain1_vtable{nullptr};
 
 ID3D11Device *g_device{nullptr};
 ID3D11DeviceContext *g_context{nullptr};
@@ -67,7 +77,6 @@ UINT g_backbuffer_width{0};
 UINT g_backbuffer_height{0};
 bool g_imgui_initialized{false};
 bool g_imgui_focused{false};
-bool g_saved_ignore_km{false};
 
 std::array<bool, 256> g_prev_vk_down{};
 std::array<bool, 3> g_prev_mouse_down{};
@@ -77,8 +86,8 @@ std::array<double, 256> g_key_repeat_accum{};
 std::chrono::steady_clock::time_point g_last_frame{};
 std::chrono::steady_clock::time_point g_imgui_start{};
 
-DirectorUI g_director_ui;
-SkyrimSceneBridge g_scene_bridge;
+std::unique_ptr<DirectorUI> g_director_ui;
+std::unique_ptr<SkyrimSceneBridge> g_scene_bridge;
 
 struct VkToImGuiKey {
   std::uint8_t vk;
@@ -135,44 +144,17 @@ constexpr VkToImGuiKey kNavKeys[] = {
     {VK_OEM_7, ImGuiKey_Apostrophe},
 };
 
-std::vector<GameKeyBinding> collect_live_skyrim_control_map() {
-  std::vector<GameKeyBinding> bindings;
-  try {
-    if (const auto *control_map = RE::ControlMap::GetSingleton();
-        control_map != nullptr) {
-      static constexpr std::array<
-          std::pair<RE::ControlMap::InputContextID, const char *>, 4>
-          kContexts = {{
-              {RE::ControlMap::InputContextID::kGameplay, "Gameplay"},
-              {RE::ControlMap::InputContextID::kMenuMode, "MenuMode"},
-              {RE::ControlMap::InputContextID::kTFCMode, "TFCMode"},
-              {RE::ControlMap::InputContextID::kConsole, "Console"},
-          }};
-      for (const auto &[ctx_id, ctx_name] : kContexts) {
-        if (const auto *ctx = control_map->GetInputContext(ctx_id);
-            ctx != nullptr) {
-          const auto &kbd = ctx->deviceMappings[RE::INPUT_DEVICE::kKeyboard];
-          for (const auto &mapping : kbd) {
-            if (mapping.inputKey == RE::ControlMap::kInvalid) {
-              continue;
-            }
-            const std::uint32_t vk = dinput_scancode_to_vk(mapping.inputKey);
-            if (vk != 0 && !mapping.eventID.empty()) {
-              bindings.push_back(
-                  GameKeyBinding{vk, ctx_name, mapping.eventID.c_str()});
-            }
+std::vector<GameKeyBinding> request_async_skyrim_control_map() {
+  if (g_scene_bridge) {
+    g_scene_bridge->request_controlmap_rescan(
+        [](std::vector<GameKeyBinding> bindings) {
+          std::lock_guard<std::mutex> lock(g_overlay_mutex);
+          if (g_director_ui && !g_shutdown_done.load()) {
+            g_director_ui->set_game_key_bindings(std::move(bindings));
           }
-        }
-      }
-    }
-  } catch (const std::exception &error) {
-    SKSE::log::warn("ControlMap introspection fallback: {}", error.what());
-  } catch (...) {
+        });
   }
-  if (bindings.empty()) {
-    bindings = default_skyrim_control_map();
-  }
-  return bindings;
+  return {};
 }
 
 void apply_charcoal_style() {
@@ -206,11 +188,22 @@ void release_render_target() noexcept {
 void shutdown_overlay_resources(bool unsubclass_hwnd) noexcept {
   const bool first_shutdown = !g_shutdown_done.exchange(true);
   g_panel_open.store(false);
+  g_operator_mode.store(false);
+  g_skyrim_kbm_blocked.store(false);
+  g_have_op_cursor = false;
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
     if (first_shutdown) {
-      g_scene_bridge.release_camera_now();
-      g_director_ui.shutdown();
+      if (g_scene_bridge) {
+        g_scene_bridge->release_camera_now();
+        g_scene_bridge->set_ignore_keyboard_mouse_async(false);
+      }
+      if (g_director_ui) {
+        g_director_ui->exit_operator_mode();
+        g_director_ui->shutdown();
+        g_director_ui.reset();
+      }
+      g_scene_bridge.reset();
       if (g_imgui_initialized) {
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
@@ -228,13 +221,14 @@ void shutdown_overlay_resources(bool unsubclass_hwnd) noexcept {
       }
       SKSE::log::info("Director overlay & capture threads shut down cleanly before exit.");
     }
-    if (unsubclass_hwnd && g_hwnd != nullptr && g_orig_wndproc != nullptr) {
+    WNDPROC orig_wp = g_orig_wndproc.load(std::memory_order_acquire);
+    if (unsubclass_hwnd && g_hwnd != nullptr && orig_wp != nullptr) {
       if (g_hwnd_is_unicode) {
         SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC,
-                          reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+                          reinterpret_cast<LONG_PTR>(orig_wp));
       } else {
         SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC,
-                          reinterpret_cast<LONG_PTR>(g_orig_wndproc));
+                          reinterpret_cast<LONG_PTR>(orig_wp));
       }
       g_hwnd = nullptr;
     }
@@ -271,39 +265,48 @@ void ensure_render_target(IDXGISwapChain *swap_chain) noexcept {
   }
 }
 
+void sync_skyrim_input_block() noexcept {
+  const bool want_block =
+      g_panel_open.load(std::memory_order_acquire) ||
+      g_operator_mode.load(std::memory_order_acquire) ||
+      (g_director_ui && g_director_ui->is_live_camera_blocking_enabled());
+  const bool was_blocked = g_skyrim_kbm_blocked.exchange(want_block);
+  if (was_blocked != want_block && g_scene_bridge) {
+    g_scene_bridge->set_ignore_keyboard_mouse_async(want_block);
+  }
+}
+
 void set_panel_open(bool open, const char *source) noexcept {
   const bool was_open = g_panel_open.exchange(open);
   if (was_open == open) {
     return;
   }
-  g_director_ui.sync_panel_flag(open);
+  if (g_director_ui) {
+    g_director_ui->sync_panel_flag(open);
+  }
   if (open) {
     ClipCursor(nullptr);
-  } else {
-    std::lock_guard<std::mutex> char_lock(g_char_mutex);
-    g_pending_chars.clear();
-  }
-  bool saved_km = g_saved_ignore_km;
-  try {
-    if (auto *control_map = RE::ControlMap::GetSingleton();
-        control_map != nullptr) {
-      auto &data = control_map->GetRuntimeData();
-      if (open) {
-        g_saved_ignore_km = data.ignoreKeyboardMouse;
-        saved_km = g_saved_ignore_km;
-        data.ignoreKeyboardMouse = true;
-      } else {
-        data.ignoreKeyboardMouse = g_saved_ignore_km;
-      }
+    if (g_director_ui && g_director_ui->is_operator_mode_active()) {
+      g_director_ui->exit_operator_mode();
     }
-  } catch (const std::exception &error) {
-    SKSE::log::error("set_panel_open ControlMap error: {}", error.what());
-  } catch (...) {
-    SKSE::log::error("set_panel_open ControlMap unknown error.");
+    g_operator_mode.store(false, std::memory_order_release);
+    g_have_op_cursor = false;
+  } else {
+    {
+      std::lock_guard<std::mutex> char_lock(g_char_mutex);
+      g_pending_chars.clear();
+    }
+    if (g_director_ui && g_director_ui->is_live_camera_active_any()) {
+      g_director_ui->enter_live_cam_operator_from_panel();
+      g_operator_mode.store(true, std::memory_order_release);
+    } else {
+      g_operator_mode.store(false, std::memory_order_release);
+      g_have_op_cursor = false;
+    }
   }
-  SKSE::log::trace(
-      "Panel state changed: {} -> {} (source={}, saved_ignore_km={}).",
-      was_open, open, source, saved_km);
+  sync_skyrim_input_block();
+  SKSE::log::trace("Panel state changed: {} -> {} (source={}).", was_open, open,
+                   source);
 }
 
 void try_toggle_panel(const char *source) noexcept {
@@ -321,27 +324,31 @@ void try_toggle_panel(const char *source) noexcept {
   }
 }
 
-bool is_skyrim_typing_active(std::int8_t *out_text_entry = nullptr,
-                             bool *out_console = nullptr) noexcept {
-  std::int8_t text_entry = 0;
-  bool console_open = false;
-  try {
-    if (const auto *control_map = RE::ControlMap::GetSingleton();
-        control_map != nullptr) {
-      text_entry = control_map->GetRuntimeData().textEntryCount;
+void try_toggle_operator_mode() noexcept {
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  auto prev_ms = g_last_op_toggle_ms.load(std::memory_order_relaxed);
+  if (now_ms - prev_ms < 250) {
+    return;
+  }
+  if (g_last_op_toggle_ms.compare_exchange_strong(prev_ms, now_ms) &&
+      g_director_ui) {
+    g_director_ui->toggle_operator_mode();
+    const bool now_op = g_director_ui->is_operator_mode_active();
+    g_operator_mode.store(now_op, std::memory_order_release);
+    if (now_op) {
+      set_panel_open(false, "OperatorMode");
+      ClipCursor(nullptr);
+    } else {
+      g_have_op_cursor = false;
     }
-    if (auto *ui = RE::UI::GetSingleton(); ui != nullptr) {
-      console_open = ui->IsMenuOpen("Console");
-    }
-  } catch (...) {
+    sync_skyrim_input_block();
   }
-  if (out_text_entry != nullptr) {
-    *out_text_entry = text_entry;
-  }
-  if (out_console != nullptr) {
-    *out_console = console_open;
-  }
-  return text_entry > 0 || console_open;
+}
+
+bool is_skyrim_typing_active() noexcept {
+  return g_scene_bridge ? g_scene_bridge->is_typing_active() : false;
 }
 
 bool is_key_down_vk(int vk) noexcept {
@@ -349,13 +356,14 @@ bool is_key_down_vk(int vk) noexcept {
 }
 
 void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
-                                    bool panel_open, double dt) noexcept {
+                                    bool imgui_active, int wheel_x, int wheel_y,
+                                    double dt) noexcept {
   if (!g_imgui_initialized || g_hwnd == nullptr) {
     return;
   }
   ImGuiIO &io = ImGui::GetIO();
 
-  const bool focused = (panel_open && GetForegroundWindow() == g_hwnd);
+  const bool focused = (imgui_active && GetForegroundWindow() == g_hwnd);
   if (focused != g_imgui_focused) {
     g_imgui_focused = focused;
     io.AddFocusEvent(focused);
@@ -407,12 +415,10 @@ void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
     }
   }
 
-  const int wy = g_pending_wheel_y.exchange(0, std::memory_order_relaxed);
-  const int wx = g_pending_wheel_x.exchange(0, std::memory_order_relaxed);
-  if (wx != 0 || wy != 0) {
+  if (wheel_x != 0 || wheel_y != 0) {
     io.AddMouseWheelEvent(
-        static_cast<float>(wx) / static_cast<float>(WHEEL_DELTA),
-        static_cast<float>(wy) / static_cast<float>(WHEEL_DELTA));
+        static_cast<float>(wheel_x) / static_cast<float>(WHEEL_DELTA),
+        static_cast<float>(wheel_y) / static_cast<float>(WHEEL_DELTA));
   }
 
   bool had_wm_chars = false;
@@ -515,9 +521,12 @@ void inject_imgui_inputs_from_win32(const std::array<bool, 256> &cur_vk_down,
   }
 }
 
-void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
-  if (g_hwnd == nullptr || GetForegroundWindow() != g_hwnd) {
+void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down,
+                            int frame_wheel_y, bool want_capture_mouse,
+                            double dt) noexcept {
+  if (!g_director_ui || g_hwnd == nullptr || GetForegroundWindow() != g_hwnd) {
     g_prev_vk_down.fill(false);
+    g_have_op_cursor = false;
     return;
   }
 
@@ -533,12 +542,13 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
   const bool alt = cur_vk_down[VK_MENU];
   const bool k_held = cur_vk_down['K'];
   const bool panel_open = g_panel_open.load();
+  const bool op_active = g_director_ui->is_operator_mode_active();
   const bool want_text_input =
       g_imgui_initialized ? ImGui::GetIO().WantTextInput : false;
 
-  if (panel_open && g_director_ui.is_rebinding_hotkey()) {
+  if (panel_open && g_director_ui->is_rebinding_hotkey()) {
     if (rising_edge(VK_ESCAPE)) {
-      g_director_ui.handle_hotkey_rebind(VK_ESCAPE, shift, ctrl, alt);
+      g_director_ui->handle_hotkey_rebind(VK_ESCAPE, shift, ctrl, alt);
       g_prev_vk_down = cur_vk_down;
       return;
     }
@@ -549,7 +559,7 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
         continue;
       }
       if (is_supported_hotkey_vk(vk) && rising_edge(vk)) {
-        g_director_ui.handle_hotkey_rebind(vk, shift, ctrl, alt);
+        g_director_ui->handle_hotkey_rebind(vk, shift, ctrl, alt);
         break;
       }
     }
@@ -557,12 +567,9 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
     return;
   }
 
-  std::int8_t text_entry = 0;
-  bool console_open = false;
-  const bool typing_active =
-      is_skyrim_typing_active(&text_entry, &console_open);
+  const bool typing_active = is_skyrim_typing_active();
 
-  const auto &settings = g_director_ui.settings();
+  const auto &settings = g_director_ui->settings();
   const auto &toggle_hk = settings.toggle_hotkey;
   if (toggle_hk.enabled && is_supported_hotkey_vk(toggle_hk.vk_code) &&
       rising_edge(toggle_hk.vk_code) &&
@@ -570,14 +577,20 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
     if (panel_open || !typing_active) {
       try_toggle_panel("PresentPoll");
     } else {
-      SKSE::log::trace("Present poll toggle ignored: typing active "
-                       "(textEntryCount={}, console={}).",
-                       static_cast<int>(text_entry), console_open);
+      SKSE::log::trace("Present poll toggle ignored: typing active.");
     }
+  }
+
+  // Global Shift+F11 hotkey to enter/exit Camera Operator Mode (avoids F9 Quickload)
+  if (shift && !ctrl && !alt && rising_edge(VK_F11) &&
+      !(panel_open && want_text_input) && !typing_active) {
+    try_toggle_operator_mode();
   }
 
   if (panel_open && !want_text_input && rising_edge(VK_ESCAPE)) {
     set_panel_open(false, "PresentPollEsc");
+  } else if (!panel_open && op_active && rising_edge(VK_ESCAPE)) {
+    set_panel_open(true, "BlockingEscPanel");
   }
 
   // Global Shift+Key recording transport hotkeys (work during gameplay OR in
@@ -587,39 +600,115 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
         rising_edge(settings.rec_start_hotkey.vk_code) &&
         matches_hotkey(settings.rec_start_hotkey,
                        settings.rec_start_hotkey.vk_code, shift, ctrl, alt)) {
-      (void)g_director_ui.start_recording({});
+      (void)g_director_ui->start_recording({});
     } else if (settings.rec_stop_hotkey.enabled &&
                rising_edge(settings.rec_stop_hotkey.vk_code) &&
                matches_hotkey(settings.rec_stop_hotkey,
                               settings.rec_stop_hotkey.vk_code, shift, ctrl,
                               alt)) {
-      (void)g_director_ui.stop_recording(false);
+      (void)g_director_ui->stop_recording(false);
     } else if (settings.rec_pause_hotkey.enabled &&
                rising_edge(settings.rec_pause_hotkey.vk_code) &&
                matches_hotkey(settings.rec_pause_hotkey,
                               settings.rec_pause_hotkey.vk_code, shift, ctrl,
                               alt)) {
-      (void)g_director_ui.toggle_recording_pause();
+      (void)g_director_ui->toggle_recording_pause();
     }
   }
 
-  // In-panel Scope B NLE shortcuts when user is not typing into a text box.
-  if (panel_open && !want_text_input) {
+  // In-panel Scope B NLE shortcuts when user is not typing and NOT in Record Live Camera mode.
+  const bool in_record_tab = g_director_ui->is_record_tab_active();
+  const bool live_cam_blocking =
+      !typing_active && !want_text_input &&
+      (op_active || g_director_ui->is_live_camera_blocking_enabled());
+
+  if (panel_open && !want_text_input && !in_record_tab) {
     static constexpr std::array<std::uint32_t, 21> kNleVks = {
         'J',    'K',      'L',      VK_SPACE, VK_LEFT,   VK_RIGHT, VK_HOME,
         VK_END, VK_OEM_4, VK_OEM_6, 'I',      'O',       'A',      'C',
         '1',    '2',      '3',      '4',      VK_DELETE, 'Z',      'Y'};
     for (const auto vk : kNleVks) {
       if (rising_edge(vk)) {
-        g_director_ui.handle_nle_keydown(vk, ctrl, k_held, false);
+        g_director_ui->handle_nle_keydown(vk, ctrl, k_held, false);
       }
     }
-    if (ctrl && rising_edge('D')) {
-      g_director_ui.handle_nle_keydown('D', true, k_held, false);
+    if (ctrl) {
+      for (const std::uint32_t ctrl_vk :
+           {static_cast<std::uint32_t>('D'), static_cast<std::uint32_t>('S'),
+            static_cast<std::uint32_t>(VK_OEM_PLUS),
+            static_cast<std::uint32_t>(VK_ADD),
+            static_cast<std::uint32_t>(VK_OEM_MINUS),
+            static_cast<std::uint32_t>(VK_SUBTRACT)}) {
+        if (rising_edge(ctrl_vk)) {
+          g_director_ui->handle_nle_keydown(ctrl_vk, true, k_held, false);
+        }
+      }
     }
-    if (ctrl && rising_edge('S')) {
-      g_director_ui.handle_nle_keydown('S', true, k_held, false);
+  } else if (live_cam_blocking) {
+    for (int r = 0; r < 4; ++r) {
+      if (rising_edge(static_cast<std::uint32_t>('1' + r))) {
+        g_director_ui->select_operator_camera(r);
+      }
     }
+
+    CameraOperatorInput op_in{};
+    op_in.move_forward =
+        (cur_vk_down['W'] ? 1.0F : 0.0F) - (cur_vk_down['S'] ? 1.0F : 0.0F);
+    op_in.move_right =
+        (cur_vk_down['D'] ? 1.0F : 0.0F) - (cur_vk_down['A'] ? 1.0F : 0.0F);
+    op_in.move_up =
+        ((cur_vk_down[VK_SPACE] || cur_vk_down['E']) ? 1.0F : 0.0F) -
+        ((cur_vk_down['C'] || cur_vk_down['Q']) ? 1.0F : 0.0F);
+    const bool lens_chord = shift && ctrl && !alt;
+    op_in.shift_held = shift;
+    op_in.ctrl_held = ctrl;
+    op_in.alt_held = alt;
+    op_in.focus_chord_held = lens_chord && cur_vk_down['F'];
+    op_in.stops_chord_held = lens_chord && cur_vk_down['V'];
+    op_in.zoom_chord_held = lens_chord && cur_vk_down['Z'];
+    op_in.select_focus_mode_pressed = lens_chord && rising_edge('F');
+    op_in.select_stops_mode_pressed = lens_chord && rising_edge('V');
+    op_in.select_zoom_mode_pressed = lens_chord && rising_edge('Z');
+    op_in.toggle_view_pressed = !shift && !ctrl && !alt && rising_edge('F');
+    op_in.toggle_lock_pressed = !shift && !ctrl && !alt && rising_edge('L');
+    op_in.focus_near_pressed = rising_edge(VK_OEM_4);
+    op_in.focus_far_pressed = rising_edge(VK_OEM_6);
+    op_in.stop_down_pressed = rising_edge(VK_OEM_MINUS) || rising_edge(VK_SUBTRACT);
+    op_in.stop_up_pressed = rising_edge(VK_OEM_PLUS) || rising_edge(VK_ADD);
+    op_in.reset_rig_pressed = !shift && !ctrl && !alt && rising_edge('R');
+
+    if (!want_capture_mouse && frame_wheel_y != 0) {
+      op_in.wheel_steps =
+          static_cast<float>(frame_wheel_y) / static_cast<float>(WHEEL_DELTA);
+    }
+
+    // RMB drag aim/orbit OR arrow keys fallback
+    if (cur_vk_down[VK_RBUTTON] && !want_capture_mouse) {
+      POINT cur_pt{};
+      if (GetCursorPos(&cur_pt)) {
+        if (!g_have_op_cursor) {
+          g_prev_op_cursor = cur_pt;
+          g_have_op_cursor = true;
+        } else {
+          op_in.look_dx_px = static_cast<float>(cur_pt.x - g_prev_op_cursor.x);
+          op_in.look_dy_px = static_cast<float>(cur_pt.y - g_prev_op_cursor.y);
+          SetCursorPos(g_prev_op_cursor.x, g_prev_op_cursor.y);
+        }
+      }
+    } else {
+      g_have_op_cursor = false;
+    }
+    const float key_look = 450.0F * static_cast<float>(dt);
+    op_in.look_dx_px += ((cur_vk_down[VK_RIGHT] ? 1.0F : 0.0F) -
+                         (cur_vk_down[VK_LEFT] ? 1.0F : 0.0F)) *
+                        key_look;
+    op_in.look_dy_px += ((cur_vk_down[VK_DOWN] ? 1.0F : 0.0F) -
+                         (cur_vk_down[VK_UP] ? 1.0F : 0.0F)) *
+                        key_look;
+
+    g_director_ui->step_operator_controls(op_in, dt);
+  } else {
+    g_have_op_cursor = false;
   }
 
   g_prev_vk_down = cur_vk_down;
@@ -627,9 +716,13 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down) noexcept {
 
 LRESULT call_original_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                               LPARAM lparam) {
-  return g_hwnd_is_unicode
-             ? CallWindowProcW(g_orig_wndproc, hwnd, msg, wparam, lparam)
-             : CallWindowProcA(g_orig_wndproc, hwnd, msg, wparam, lparam);
+  WNDPROC orig = g_orig_wndproc.load(std::memory_order_acquire);
+  if (orig == nullptr) {
+    return g_hwnd_is_unicode ? DefWindowProcW(hwnd, msg, wparam, lparam)
+                             : DefWindowProcA(hwnd, msg, wparam, lparam);
+  }
+  return g_hwnd_is_unicode ? CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+                           : CallWindowProcA(orig, hwnd, msg, wparam, lparam);
 }
 
 LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
@@ -641,20 +734,27 @@ LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
     }
 
     if (msg == WM_CLOSE || msg == WM_DESTROY) {
-      WNDPROC saved_orig = g_orig_wndproc;
+      WNDPROC saved_orig = g_orig_wndproc.load(std::memory_order_acquire);
       const bool unicode = g_hwnd_is_unicode;
       shutdown_overlay_resources(msg == WM_DESTROY);
+      if (saved_orig == nullptr) {
+        return unicode ? DefWindowProcW(hwnd, msg, wparam, lparam)
+                       : DefWindowProcA(hwnd, msg, wparam, lparam);
+      }
       return unicode ? CallWindowProcW(saved_orig, hwnd, msg, wparam, lparam)
                      : CallWindowProcA(saved_orig, hwnd, msg, wparam, lparam);
     }
 
     if (msg == WM_KILLFOCUS ||
         (msg == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE)) {
-      set_panel_open(false, "WindowFocusLost");
+      // Pause operator/panel inputs cleanly while unfocused without dropping
+      // the user's framing session or closing the studio panel.
+      g_have_op_cursor = false;
+      g_prev_vk_down.fill(false);
       return call_original_wndproc(hwnd, msg, wparam, lparam);
     }
 
-    if (g_panel_open.load()) {
+    if (g_panel_open.load() || g_operator_mode.load()) {
       if (msg == WM_MOUSEWHEEL) {
         g_pending_wheel_y.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam),
                                     std::memory_order_relaxed);
@@ -665,7 +765,7 @@ LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                                     std::memory_order_relaxed);
         return 0;
       }
-      if (msg == WM_CHAR) {
+      if (msg == WM_CHAR && g_panel_open.load()) {
         std::lock_guard<std::mutex> char_lock(g_char_mutex);
         if (g_pending_chars.size() < 64) {
           if (g_hwnd_is_unicode) {
@@ -761,12 +861,16 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
     }
 
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
+    if (!g_director_ui || !g_scene_bridge) {
+      in_render = false;
+      return;
+    }
     ensure_imgui_initialized(swap_chain);
     ensure_render_target(swap_chain);
 
     bool req_open = false;
-    if (g_director_ui.consume_requested_panel_open(req_open)) {
-      set_panel_open(req_open, "ConsoleScc");
+    if (g_director_ui->consume_requested_panel_open(req_open)) {
+      set_panel_open(req_open, "DirectorUI");
     }
 
     std::array<bool, 256> cur_vk_down{};
@@ -784,22 +888,33 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
         std::chrono::duration<double>(now - g_imgui_start).count();
     g_last_frame = now;
 
+    int frame_wheel_y = 0;
+    int frame_wheel_x = 0;
+    bool want_capture_mouse = false;
+
     if (g_imgui_initialized && g_main_rtv != nullptr) {
-      // Capture clean Skyrim backbuffer BEFORE drawing ImGui HUD / Director Panel!
-      g_director_ui.capture_backbuffer_if_recording(
+      // Capture clean Skyrim backbuffer BEFORE drawing ImGui HUD / 3D Props / Panel!
+      g_director_ui->capture_backbuffer_if_recording(
           g_device, g_context, swap_chain, g_backbuffer_width, g_backbuffer_height);
-      g_director_ui.tick_recording(dt);
-      g_director_ui.tick_scene_bridge(g_scene_bridge);
+      g_director_ui->tick_recording(dt);
+      g_director_ui->tick_scene_bridge(*g_scene_bridge);
 
       const bool panel_open = g_panel_open.load();
-      const bool show_startup_toast =
-          (!panel_open && since_start >= 0.0 && since_start <= 8.0);
-      const bool hud_needs_frame =
-          g_director_ui.storage_status().health != StorageHealth::ok;
+      const bool op_active = g_director_ui->is_operator_mode_active();
+      g_operator_mode.store(op_active, std::memory_order_release);
+      sync_skyrim_input_block();
 
-      if (panel_open) {
-        g_director_ui.upload_preview_texture(g_device, g_context);
+      const bool show_startup_toast =
+          (!panel_open && !op_active && since_start >= 0.0 && since_start <= 8.0);
+      const bool hud_needs_frame =
+          g_director_ui->storage_status().health != StorageHealth::ok;
+
+      if (panel_open || op_active || g_director_ui->is_live_camera_active_any()) {
+        g_director_ui->upload_preview_texture(g_device, g_context);
       }
+
+      frame_wheel_y = g_pending_wheel_y.exchange(0, std::memory_order_relaxed);
+      frame_wheel_x = g_pending_wheel_x.exchange(0, std::memory_order_relaxed);
 
       ImGui_ImplDX11_NewFrame();
       ImGui_ImplWin32_NewFrame();
@@ -809,20 +924,36 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
             static_cast<float>(std::max<UINT>(g_backbuffer_width, 1280U)),
             static_cast<float>(std::max<UINT>(g_backbuffer_height, 720U)));
       }
-      inject_imgui_inputs_from_win32(cur_vk_down, panel_open, dt);
-      io.MouseDrawCursor = panel_open;
+      inject_imgui_inputs_from_win32(cur_vk_down, panel_open || op_active,
+                                     frame_wheel_x, frame_wheel_y, dt);
+      if (panel_open && g_director_ui->is_live_camera_blocking_enabled() &&
+          !io.WantTextInput) {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+      } else {
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+      }
+      io.MouseDrawCursor =
+          panel_open || (op_active && !cur_vk_down[VK_RBUTTON]);
       ImGui::NewFrame();
 
-      g_director_ui.render_hud_strip();
+      g_director_ui->render_live_cam_edge_glow();
+      g_director_ui->render_3d_camera_props_overlay();
+      g_director_ui->render_hud_strip();
+      if (op_active) {
+        g_director_ui->render_operator_preview_monitor();
+      }
 
       if (panel_open) {
         bool open = true;
-        g_director_ui.render(open, dt);
-        g_director_ui.render_popout_monitor();
+        g_director_ui->render(open, dt);
+        g_director_ui->render_popout_monitor();
         if (!open) {
           set_panel_open(false, "ImGuiCloseButton");
         }
-      } else if (show_startup_toast && !hud_needs_frame) {
+      } else {
+        g_director_ui->render_popout_monitor();
+      }
+      if (!panel_open && show_startup_toast && !hud_needs_frame) {
         ImGui::SetNextWindowPos(ImVec2(16.0F, 64.0F), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.75F);
         constexpr ImGuiWindowFlags kToastFlags =
@@ -832,14 +963,15 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
         if (ImGui::Begin("##SkyrimCinemaReadyToast", nullptr, kToastFlags)) {
           ImGui::Text(
-              "Skyrim Cinema Ready  |  Panel: %s  |  Rec: %s  |  Console: "
-              "scchelp",
-              format_hotkey(g_director_ui.settings().toggle_hotkey).c_str(),
-              format_hotkey(g_director_ui.settings().rec_start_hotkey).c_str());
+              "Skyrim Cinema Ready  |  Panel: %s  |  Blocking: Shift+F11  |  "
+              "Rec: %s",
+              format_hotkey(g_director_ui->settings().toggle_hotkey).c_str(),
+              format_hotkey(g_director_ui->settings().rec_start_hotkey).c_str());
         }
         ImGui::End();
       }
 
+      want_capture_mouse = io.WantCaptureMouse;
       ImGui::Render();
       ImDrawData *draw_data = ImGui::GetDrawData();
       if (panel_open && !g_logged_first_panel_render.exchange(true)) {
@@ -866,7 +998,7 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
       }
     }
 
-    poll_inputs_in_present(cur_vk_down);
+    poll_inputs_in_present(cur_vk_down, frame_wheel_y, want_capture_mouse, dt);
   } catch (const std::exception &error) {
     SKSE::log::error("Exception in render_overlay_frame ({}): {}", entry_point,
                      error.what());
@@ -880,14 +1012,17 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
 HRESULT STDMETHODCALLTYPE hooked_present(IDXGISwapChain *swap_chain,
                                          UINT sync_interval, UINT flags) {
   render_overlay_frame(swap_chain, "Present");
-  return g_orig_present(swap_chain, sync_interval, flags);
+  PresentFn orig = g_orig_present.load(std::memory_order_acquire);
+  return orig != nullptr ? orig(swap_chain, sync_interval, flags) : S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE
 hooked_present1(IDXGISwapChain1 *swap_chain, UINT sync_interval, UINT flags,
                 const DXGI_PRESENT_PARAMETERS *present_params) {
   render_overlay_frame(swap_chain, "Present1");
-  return g_orig_present1(swap_chain, sync_interval, flags, present_params);
+  Present1Fn orig = g_orig_present1.load(std::memory_order_acquire);
+  return orig != nullptr ? orig(swap_chain, sync_interval, flags, present_params)
+                         : S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE hooked_resize_buffers(IDXGISwapChain *swap_chain,
@@ -895,42 +1030,76 @@ HRESULT STDMETHODCALLTYPE hooked_resize_buffers(IDXGISwapChain *swap_chain,
                                                 UINT height,
                                                 DXGI_FORMAT new_format,
                                                 UINT swap_chain_flags) {
+  ResizeBuffersFn orig =
+      g_orig_resize_buffers.load(std::memory_order_acquire);
   if (g_shutdown_done.load()) {
-    return g_orig_resize_buffers(swap_chain, buffer_count, width, height,
-                                 new_format, swap_chain_flags);
+    return orig != nullptr ? orig(swap_chain, buffer_count, width, height,
+                                  new_format, swap_chain_flags)
+                           : S_OK;
   }
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
     SKSE::log::trace("ResizeBuffers called: {}x{}.", width, height);
-    g_director_ui.on_resize_buffers();
+    if (g_director_ui) {
+      g_director_ui->on_resize_buffers();
+    }
     release_render_target();
   } catch (const std::exception &error) {
     SKSE::log::error("Exception in hooked_resize_buffers: {}", error.what());
   } catch (...) {
   }
-  return g_orig_resize_buffers(swap_chain, buffer_count, width, height,
-                               new_format, swap_chain_flags);
+  return orig != nullptr ? orig(swap_chain, buffer_count, width, height,
+                                new_format, swap_chain_flags)
+                         : S_OK;
 }
 
+template <typename FnPtr>
 bool patch_vtable_slot(void **vtable, std::size_t slot, void *replacement,
-                       void **original) noexcept {
+                       std::atomic<FnPtr> &original_slot) noexcept {
   DWORD old_protect = 0;
-  if (!VirtualProtect(&vtable[slot], sizeof(void *), PAGE_EXECUTE_READWRITE,
+  if (!VirtualProtect(&vtable[slot], sizeof(void *), PAGE_READWRITE,
                       &old_protect)) {
     return false;
   }
-  *original = vtable[slot];
+  original_slot.store(reinterpret_cast<FnPtr>(vtable[slot]),
+                      std::memory_order_release);
   vtable[slot] = replacement;
   DWORD dummy = 0;
   VirtualProtect(&vtable[slot], sizeof(void *), old_protect, &dummy);
   return true;
+}
+
+template <typename FnPtr>
+void unpatch_vtable_slot(void **vtable, std::size_t slot,
+                         std::atomic<FnPtr> &original_slot) noexcept {
+  if (vtable == nullptr) {
+    return;
+  }
+  FnPtr orig = original_slot.exchange(nullptr, std::memory_order_acq_rel);
+  if (orig == nullptr) {
+    return;
+  }
+  DWORD old_protect = 0;
+  if (VirtualProtect(&vtable[slot], sizeof(void *), PAGE_READWRITE,
+                      &old_protect)) {
+    vtable[slot] = reinterpret_cast<void *>(orig);
+    DWORD dummy = 0;
+    VirtualProtect(&vtable[slot], sizeof(void *), old_protect, &dummy);
+  }
 }
 } // namespace
 
 SccResult dispatch_scc_from_console(std::string_view command_line) {
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
-    return execute_scc_command(command_line, g_director_ui);
+    if (!g_director_ui) {
+      SccResult res;
+      res.recognized = true;
+      res.ok = false;
+      res.lines.push_back("[scc] Director UI is not initialized yet.");
+      return res;
+    }
+    return execute_scc_command(command_line, *g_director_ui);
   } catch (const std::exception &error) {
     SccResult res;
     res.recognized = true;
@@ -949,22 +1118,29 @@ bool install_dx11_overlay(const std::filesystem::path &ini_path,
   }
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
-    g_director_ui.initialize(ini_path, profiles_dir, default_export_dir,
-                             default_takes_dir);
-    g_director_ui.set_controlmap_rescan_callback(
-        &collect_live_skyrim_control_map);
-    auto live_bindings = collect_live_skyrim_control_map();
+    if (!g_scene_bridge) {
+      g_scene_bridge = std::make_unique<SkyrimSceneBridge>();
+    }
+    if (!g_director_ui) {
+      g_director_ui = std::make_unique<DirectorUI>();
+    }
+    g_director_ui->initialize(ini_path, profiles_dir, default_export_dir,
+                              default_takes_dir);
+    g_director_ui->set_controlmap_rescan_callback(
+        &request_async_skyrim_control_map);
+    auto live_bindings =
+        SkyrimSceneBridge::collect_live_control_map_on_game_thread();
     SKSE::log::info(
         "Scanned {} Skyrim ControlMap keyboard bindings for conflict checks.",
         live_bindings.size());
-    g_director_ui.set_game_key_bindings(std::move(live_bindings));
+    g_director_ui->set_game_key_bindings(std::move(live_bindings));
 
     if (auto logger = spdlog::default_logger()) {
-      const auto level = g_director_ui.settings().trace_logging
+      const auto level = g_director_ui->settings().trace_logging
                              ? spdlog::level::trace
                              : spdlog::level::info;
       logger->set_level(level);
-      logger->flush_on(level);
+      logger->flush_on(spdlog::level::warn);
     }
 
     auto *renderer_data = RE::BSGraphics::Renderer::GetRendererData();
@@ -1026,22 +1202,26 @@ bool install_dx11_overlay(const std::filesystem::path &ini_path,
     g_backbuffer_height = desc.BufferDesc.Height;
 
     void **vtable = *reinterpret_cast<void ***>(swap_chain);
-    void *orig_present_ptr = nullptr;
-    void *orig_resize_ptr = nullptr;
+    g_swapchain_vtable = vtable;
     if (!patch_vtable_slot(vtable, 8, reinterpret_cast<void *>(&hooked_present),
-                           &orig_present_ptr) ||
-        !patch_vtable_slot(vtable, 13,
-                           reinterpret_cast<void *>(&hooked_resize_buffers),
-                           &orig_resize_ptr)) {
+                           g_orig_present)) {
       SKSE::log::error(
-          "Failed to patch IDXGISwapChain vtable for Director overlay.");
+          "Failed to patch IDXGISwapChain::Present vtable for Director overlay.");
       return false;
     }
-    g_orig_present = reinterpret_cast<PresentFn>(orig_present_ptr);
-    g_orig_resize_buffers = reinterpret_cast<ResizeBuffersFn>(orig_resize_ptr);
+    if (!patch_vtable_slot(vtable, 13,
+                           reinterpret_cast<void *>(&hooked_resize_buffers),
+                           g_orig_resize_buffers)) {
+      unpatch_vtable_slot(vtable, 8, g_orig_present);
+      SKSE::log::error(
+          "Failed to patch IDXGISwapChain::ResizeBuffers vtable for Director overlay.");
+      return false;
+    }
     SKSE::log::trace(
         "Patched IDXGISwapChain vtable {:p}: Present={}, ResizeBuffers={}.",
-        static_cast<const void *>(vtable), orig_present_ptr, orig_resize_ptr);
+        static_cast<const void *>(vtable),
+        reinterpret_cast<const void *>(g_orig_present.load()),
+        reinterpret_cast<const void *>(g_orig_resize_buffers.load()));
 
     IDXGISwapChain1 *swap_chain1 = nullptr;
     if (SUCCEEDED(swap_chain->QueryInterface(
@@ -1049,16 +1229,22 @@ bool install_dx11_overlay(const std::filesystem::path &ini_path,
             reinterpret_cast<void **>(&swap_chain1))) &&
         swap_chain1 != nullptr) {
       void **vtable1 = *reinterpret_cast<void ***>(swap_chain1);
-      void *orig_present1_ptr = nullptr;
       if (patch_vtable_slot(vtable1, 22,
                             reinterpret_cast<void *>(&hooked_present1),
-                            &orig_present1_ptr)) {
-        g_orig_present1 = reinterpret_cast<Present1Fn>(orig_present1_ptr);
+                            g_orig_present1)) {
+        g_swapchain1_vtable = vtable1;
         SKSE::log::trace("Patched IDXGISwapChain1::Present1={}.",
-                         orig_present1_ptr);
+                         reinterpret_cast<const void *>(g_orig_present1.load()));
       }
       swap_chain1->Release();
     }
+
+    // Store existing WndProc before subclassing so concurrent messages never see null.
+    const LONG_PTR existing_proc =
+        g_hwnd_is_unicode ? GetWindowLongPtrW(g_hwnd, GWLP_WNDPROC)
+                          : GetWindowLongPtrA(g_hwnd, GWLP_WNDPROC);
+    g_orig_wndproc.store(reinterpret_cast<WNDPROC>(existing_proc),
+                         std::memory_order_release);
 
     SetLastError(0);
     const LONG_PTR prev =
@@ -1068,24 +1254,31 @@ bool install_dx11_overlay(const std::filesystem::path &ini_path,
             : SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC,
                                 reinterpret_cast<LONG_PTR>(&hooked_wndproc));
     if (prev == 0 && GetLastError() != 0) {
+      unpatch_vtable_slot(g_swapchain1_vtable, 22, g_orig_present1);
+      unpatch_vtable_slot(vtable, 13, g_orig_resize_buffers);
+      unpatch_vtable_slot(vtable, 8, g_orig_present);
+      g_orig_wndproc.store(nullptr, std::memory_order_release);
       SKSE::log::error(
           "Failed to subclass Skyrim HWND for input (Win32 error {}).",
           GetLastError());
       return false;
     }
-    g_orig_wndproc = reinterpret_cast<WNDPROC>(prev);
+    if (prev != 0) {
+      g_orig_wndproc.store(reinterpret_cast<WNDPROC>(prev),
+                           std::memory_order_release);
+    }
     SKSE::log::trace("Subclassed HWND {:p} (unicode={}, orig WndProc={:p}).",
                      static_cast<const void *>(g_hwnd), g_hwnd_is_unicode,
-                     reinterpret_cast<const void *>(g_orig_wndproc));
+                     reinterpret_cast<const void *>(g_orig_wndproc.load()));
 
     g_installed.store(true);
     SKSE::log::info("Director overlay installed. Toggle: {}, RecStart: {}, "
                     "RecPause: {}, RecStop: {}, TraceLogging: {}.",
-                    format_hotkey(g_director_ui.settings().toggle_hotkey),
-                    format_hotkey(g_director_ui.settings().rec_start_hotkey),
-                    format_hotkey(g_director_ui.settings().rec_pause_hotkey),
-                    format_hotkey(g_director_ui.settings().rec_stop_hotkey),
-                    g_director_ui.settings().trace_logging);
+                    format_hotkey(g_director_ui->settings().toggle_hotkey),
+                    format_hotkey(g_director_ui->settings().rec_start_hotkey),
+                    format_hotkey(g_director_ui->settings().rec_pause_hotkey),
+                    format_hotkey(g_director_ui->settings().rec_stop_hotkey),
+                    g_director_ui->settings().trace_logging);
     return true;
   } catch (const std::exception &error) {
     SKSE::log::error("Director overlay setup failed: {}", error.what());

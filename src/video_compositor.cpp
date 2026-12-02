@@ -22,6 +22,24 @@ namespace skyrim_cinema
 {
     namespace
     {
+        struct ScopedCom
+        {
+            bool com_init{false};
+
+            ScopedCom() noexcept
+            {
+                const HRESULT chr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                com_init = (chr == S_OK || chr == S_FALSE);
+            }
+
+            ~ScopedCom()
+            {
+                if (com_init) {
+                    CoUninitialize();
+                }
+            }
+        };
+
         struct ScopedComMf
         {
             bool com_init{false};
@@ -134,53 +152,56 @@ namespace skyrim_cinema
         int dst_h,
         std::uint8_t* dst_bgra) noexcept
     {
-        if (src_pixels == nullptr || dst_bgra == nullptr ||
-            src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 || src_pitch < src_w * 4) {
-            return;
-        }
+        try {
+            if (src_pixels == nullptr || dst_bgra == nullptr ||
+                src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 || src_pitch < src_w * 4) {
+                return;
+            }
 
-        const int dst_pitch = dst_w * 4;
-        if (src_w == dst_w && src_h == dst_h && src_is_bgra) {
+            const int dst_pitch = dst_w * 4;
+            if (src_w == dst_w && src_h == dst_h && src_is_bgra) {
+                for (int y = 0; y < dst_h; ++y) {
+                    std::memcpy(
+                        dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch),
+                        src_pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(src_pitch),
+                        static_cast<std::size_t>(dst_pitch));
+                }
+                return;
+            }
+
+            std::vector<int> x_map(static_cast<std::size_t>(dst_w));
+            for (int x = 0; x < dst_w; ++x) {
+                x_map[static_cast<std::size_t>(x)] =
+                    std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
+            }
+
             for (int y = 0; y < dst_h; ++y) {
-                std::memcpy(
-                    dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch),
-                    src_pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(src_pitch),
-                    static_cast<std::size_t>(dst_pitch));
-            }
-            return;
-        }
+                const int sy = std::clamp(
+                    static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
+                const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(src_pitch);
+                std::uint8_t* drow = dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
 
-        std::vector<int> x_map(static_cast<std::size_t>(dst_w));
-        for (int x = 0; x < dst_w; ++x) {
-            x_map[static_cast<std::size_t>(x)] =
-                std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
-        }
-
-        for (int y = 0; y < dst_h; ++y) {
-            const int sy = std::clamp(
-                static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
-            const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(src_pitch);
-            std::uint8_t* drow = dst_bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
-
-            if (src_is_bgra) {
-                for (int x = 0; x < dst_w; ++x) {
-                    const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
-                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
-                    dp[0] = sp[0];
-                    dp[1] = sp[1];
-                    dp[2] = sp[2];
-                    dp[3] = 255;
-                }
-            } else {
-                for (int x = 0; x < dst_w; ++x) {
-                    const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
-                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
-                    dp[0] = sp[2]; // R -> B
-                    dp[1] = sp[1]; // G -> G
-                    dp[2] = sp[0]; // B -> R
-                    dp[3] = 255;
+                if (src_is_bgra) {
+                    for (int x = 0; x < dst_w; ++x) {
+                        const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                        std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                        dp[0] = sp[0];
+                        dp[1] = sp[1];
+                        dp[2] = sp[2];
+                        dp[3] = 255;
+                    }
+                } else {
+                    for (int x = 0; x < dst_w; ++x) {
+                        const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                        std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                        dp[0] = sp[2]; // R -> B
+                        dp[1] = sp[1]; // G -> G
+                        dp[2] = sp[0]; // B -> R
+                        dp[3] = 255;
+                    }
                 }
             }
+        } catch (...) {
         }
     }
 
@@ -193,38 +214,44 @@ namespace skyrim_cinema
         int dst_h,
         RgbaFrame& out) noexcept
     {
-        if (src_pixels == nullptr || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
-            return;
-        }
-        const bool bottom_up = (src_stride < 0);
-        const int abs_stride = std::max<int>(src_w * 4, std::abs(src_stride));
-
-        out.width = dst_w;
-        out.height = dst_h;
-        out.pixels.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h) * 4ULL);
-
-        std::vector<int> x_map(static_cast<std::size_t>(dst_w));
-        for (int x = 0; x < dst_w; ++x) {
-            x_map[static_cast<std::size_t>(x)] =
-                std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
-        }
-
-        const int dst_pitch = dst_w * 4;
-        for (int y = 0; y < dst_h; ++y) {
-            const int mapped_y = std::clamp(
-                static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
-            const int sy = bottom_up ? (src_h - 1 - mapped_y) : mapped_y;
-            const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(abs_stride);
-            std::uint8_t* drow = out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
-
-            for (int x = 0; x < dst_w; ++x) {
-                const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
-                std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
-                dp[0] = sp[2]; // R
-                dp[1] = sp[1]; // G
-                dp[2] = sp[0]; // B
-                dp[3] = 255;
+        try {
+            if (src_pixels == nullptr || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+                return;
             }
+            const bool bottom_up = (src_stride < 0);
+            const int abs_stride = static_cast<int>(std::max<std::int64_t>(
+                static_cast<std::int64_t>(src_w) * 4LL,
+                std::llabs(static_cast<std::int64_t>(src_stride))));
+
+            out.width = dst_w;
+            out.height = dst_h;
+            out.pixels.resize(static_cast<std::size_t>(dst_w) * static_cast<std::size_t>(dst_h) * 4ULL);
+
+            std::vector<int> x_map(static_cast<std::size_t>(dst_w));
+            for (int x = 0; x < dst_w; ++x) {
+                x_map[static_cast<std::size_t>(x)] =
+                    std::clamp(static_cast<int>((static_cast<std::int64_t>(x) * src_w) / dst_w), 0, src_w - 1) * 4;
+            }
+
+            const int dst_pitch = dst_w * 4;
+            for (int y = 0; y < dst_h; ++y) {
+                const int mapped_y = std::clamp(
+                    static_cast<int>((static_cast<std::int64_t>(y) * src_h) / dst_h), 0, src_h - 1);
+                const int sy = bottom_up ? (src_h - 1 - mapped_y) : mapped_y;
+                const std::uint8_t* srow = src_pixels + static_cast<std::size_t>(sy) * static_cast<std::size_t>(abs_stride);
+                std::uint8_t* drow = out.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(dst_pitch);
+
+                for (int x = 0; x < dst_w; ++x) {
+                    const std::uint8_t* sp = srow + x_map[static_cast<std::size_t>(x)];
+                    std::uint8_t* dp = drow + static_cast<std::size_t>(x) * 4ULL;
+                    dp[0] = sp[2]; // R
+                    dp[1] = sp[1]; // G
+                    dp[2] = sp[0]; // B
+                    dp[3] = 255;
+                }
+            }
+        } catch (...) {
+            out = RgbaFrame{};
         }
     }
 
@@ -716,11 +743,12 @@ namespace skyrim_cinema
             return false;
         }
 
-        ScopedComMf com_mf;
-        if (png_path.has_parent_path()) {
-            std::error_code ec;
-            std::filesystem::create_directories(png_path.parent_path(), ec);
-        }
+        try {
+            ScopedCom com_only;
+            if (png_path.has_parent_path()) {
+                std::error_code ec;
+                std::filesystem::create_directories(png_path.parent_path(), ec);
+            }
 
         ComPtr<IWICImagingFactory> factory;
         HRESULT hr = CoCreateInstance(
@@ -804,39 +832,217 @@ namespace skyrim_cinema
         }
         hr = encoder->Commit();
         return SUCCEEDED(hr);
+        } catch (...) {
+            if (out_error) {
+                *out_error = "Unexpected exception while writing PNG.";
+            }
+            return false;
+        }
+    }
+
+    bool write_png_rgba_atomic(
+        const RgbaFrame& frame,
+        const std::filesystem::path& png_path,
+        std::string* out_error) noexcept
+    {
+        if (png_path.empty()) {
+            if (out_error) {
+                *out_error = "Empty PNG destination path.";
+            }
+            return false;
+        }
+        std::filesystem::path tmp_path = png_path;
+        tmp_path += L".tmp";
+        if (!write_png_rgba(frame, tmp_path, out_error)) {
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
+            return false;
+        }
+        if (!MoveFileExW(tmp_path.c_str(), png_path.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            if (out_error) {
+                *out_error = "Failed moving PNG into final destination (Windows error " +
+                             std::to_string(GetLastError()) + ").";
+            }
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
+            return false;
+        }
+        return true;
+    }
+
+    PngMetadata probe_png_metadata(const std::filesystem::path& png_path) noexcept
+    {
+        PngMetadata meta{};
+        try {
+            std::error_code ec;
+            if (png_path.empty() || !std::filesystem::is_regular_file(png_path, ec) || ec) {
+                return meta;
+            }
+            meta.byte_size = static_cast<std::uint64_t>(std::filesystem::file_size(png_path, ec));
+            if (ec || meta.byte_size == 0ULL) {
+                return meta;
+            }
+            ScopedCom com_only;
+            ComPtr<IWICImagingFactory> factory;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&factory))) || !factory) {
+                return meta;
+            }
+            ComPtr<IWICBitmapDecoder> decoder;
+            if (FAILED(factory->CreateDecoderFromFilename(
+                    png_path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+                !decoder) {
+                return meta;
+            }
+            ComPtr<IWICBitmapFrameDecode> frame;
+            if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+                return meta;
+            }
+            UINT w = 0;
+            UINT h = 0;
+            if (FAILED(frame->GetSize(&w, &h)) || w < 16 || h < 16 || w > 16384 || h > 16384) {
+                return meta;
+            }
+            meta.width = static_cast<int>(w);
+            meta.height = static_cast<int>(h);
+            meta.valid = true;
+        } catch (...) {
+            meta = PngMetadata{};
+        }
+        return meta;
+    }
+
+    bool read_png_rgba(
+        const std::filesystem::path& png_path,
+        int max_w,
+        int max_h,
+        RgbaFrame& out_frame,
+        std::string* out_error) noexcept
+    {
+        try {
+            std::error_code ec;
+            if (png_path.empty() || !std::filesystem::is_regular_file(png_path, ec) || ec) {
+                if (out_error) {
+                    *out_error = "PNG file does not exist.";
+                }
+                return false;
+            }
+            ScopedCom com_only;
+            ComPtr<IWICImagingFactory> factory;
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_PPV_ARGS(&factory))) || !factory) {
+                if (out_error) {
+                    *out_error = "Failed to initialize WIC factory.";
+                }
+                return false;
+            }
+            ComPtr<IWICBitmapDecoder> decoder;
+            if (FAILED(factory->CreateDecoderFromFilename(
+                    png_path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+                !decoder) {
+                if (out_error) {
+                    *out_error = "Failed to decode PNG image.";
+                }
+                return false;
+            }
+            ComPtr<IWICBitmapFrameDecode> frame;
+            if (FAILED(decoder->GetFrame(0, &frame)) || !frame) {
+                return false;
+            }
+            UINT src_w = 0;
+            UINT src_h = 0;
+            if (FAILED(frame->GetSize(&src_w, &src_h)) ||
+                src_w < 16 || src_h < 16 || src_w > 16384 || src_h > 16384) {
+                return false;
+            }
+
+            ComPtr<IWICBitmapSource> source = frame;
+            UINT dst_w = src_w;
+            UINT dst_h = src_h;
+            const int safe_mw = std::clamp(max_w, 16, 16384);
+            const int safe_mh = std::clamp(max_h, 16, 16384);
+            if (static_cast<int>(dst_w) > safe_mw || static_cast<int>(dst_h) > safe_mh) {
+                const double scale = std::min(
+                    static_cast<double>(safe_mw) / static_cast<double>(src_w),
+                    static_cast<double>(safe_mh) / static_cast<double>(src_h));
+                dst_w = static_cast<UINT>(std::max(16, static_cast<int>(std::llround(static_cast<double>(src_w) * scale)) & ~1));
+                dst_h = static_cast<UINT>(std::max(16, static_cast<int>(std::llround(static_cast<double>(src_h) * scale)) & ~1));
+                ComPtr<IWICBitmapScaler> scaler;
+                if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) && scaler &&
+                    SUCCEEDED(scaler->Initialize(source.Get(), dst_w, dst_h, WICBitmapInterpolationModeFant))) {
+                    source = scaler;
+                } else {
+                    dst_w = src_w;
+                    dst_h = src_h;
+                }
+            }
+
+            ComPtr<IWICFormatConverter> conv;
+            if (FAILED(factory->CreateFormatConverter(&conv)) || !conv) {
+                return false;
+            }
+            if (FAILED(conv->Initialize(source.Get(), GUID_WICPixelFormat32bppRGBA,
+                                        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                return false;
+            }
+
+            const UINT stride = dst_w * 4U;
+            const UINT buf_bytes = stride * dst_h;
+            out_frame.width = static_cast<int>(dst_w);
+            out_frame.height = static_cast<int>(dst_h);
+            out_frame.pixels.resize(buf_bytes);
+            if (FAILED(conv->CopyPixels(nullptr, stride, buf_bytes, out_frame.pixels.data()))) {
+                out_frame = RgbaFrame{};
+                return false;
+            }
+            return out_frame.valid();
+        } catch (...) {
+            out_frame = RgbaFrame{};
+            if (out_error) {
+                *out_error = "Unexpected exception while reading PNG.";
+            }
+            return false;
+        }
     }
 
     std::filesystem::path resolve_unique_export_path(
         const std::filesystem::path& requested_path,
         bool overwrite_existing) noexcept
     {
-        if (overwrite_existing || requested_path.empty()) {
-            return requested_path;
-        }
-        std::error_code ec;
-        if (!std::filesystem::exists(requested_path, ec)) {
-            return requested_path;
-        }
-        const std::filesystem::path parent = requested_path.parent_path();
-        const std::filesystem::path stem = requested_path.stem();
-        const std::filesystem::path ext = requested_path.extension();
-        for (int index = 1; index <= 9999; ++index) {
-            std::filesystem::path candidate =
-                parent / std::filesystem::path{stem.native() + L" (" + std::to_wstring(index) + L")" + ext.native()};
-            if (!std::filesystem::exists(candidate, ec)) {
-                return candidate;
+        try {
+            if (overwrite_existing || requested_path.empty()) {
+                return requested_path;
             }
+            std::error_code ec;
+            if (!std::filesystem::exists(requested_path, ec)) {
+                return requested_path;
+            }
+            const std::filesystem::path parent = requested_path.parent_path();
+            const std::filesystem::path stem = requested_path.stem();
+            const std::filesystem::path ext = requested_path.extension();
+            for (int index = 1; index <= 9999; ++index) {
+                std::filesystem::path candidate =
+                    parent / std::filesystem::path{stem.native() + L" (" + std::to_wstring(index) + L")" + ext.native()};
+                if (!std::filesystem::exists(candidate, ec)) {
+                    return candidate;
+                }
+            }
+            return parent / std::filesystem::path{
+                stem.native() + L" (" + std::to_wstring(GetTickCount64()) + L")" + ext.native()};
+        } catch (...) {
+            return requested_path;
         }
-        return requested_path;
     }
 
     std::vector<float> extract_mp4_waveform_peaks(
         const std::filesystem::path& mp4_path,
         std::size_t bucket_count) noexcept
     {
-        if (bucket_count == 0) {
-            return {};
-        }
+        try {
+            if (bucket_count == 0) {
+                return {};
+            }
 
         ScopedComMf com_mf;
         if (!com_mf.mf_init) {
@@ -919,6 +1125,9 @@ namespace skyrim_cinema
             buckets[b] = peak;
         }
         return buckets;
+        } catch (...) {
+            return {};
+        }
     }
 
     bool decode_mp4_audio_segment(
@@ -927,10 +1136,11 @@ namespace skyrim_cinema
         Timestamp source_end,
         std::vector<std::int16_t>& out_pcm_48k_stereo) noexcept
     {
-        out_pcm_48k_stereo.clear();
-        if (source_end <= source_start) {
-            return true;
-        }
+        try {
+            out_pcm_48k_stereo.clear();
+            if (source_end <= source_start) {
+                return true;
+            }
 
         ScopedComMf com_mf;
         if (!com_mf.mf_init) {
@@ -1016,5 +1226,9 @@ namespace skyrim_cinema
             }
         }
         return true;
+        } catch (...) {
+            out_pcm_48k_stereo.clear();
+            return false;
+        }
     }
 } // namespace skyrim_cinema

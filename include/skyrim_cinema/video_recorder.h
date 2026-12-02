@@ -115,13 +115,14 @@ namespace skyrim_cinema
         std::condition_variable init_cv_;
         std::deque<QueuedFrame> queue_;
         std::deque<QueuedAudio> audio_queue_;
+        std::vector<std::vector<std::uint8_t>> free_frame_buffers_;
         std::thread worker_;
 
         bool worker_init_done_{false};
         bool worker_init_ok_{false};
         bool audio_stream_ready_{false};
         bool stop_requested_{false};
-        bool active_{false};
+        std::atomic<bool> active_{false};
 
         std::uint64_t frames_encoded_{0};
         std::uint64_t frames_dropped_{0};

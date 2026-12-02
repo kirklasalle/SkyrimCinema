@@ -635,9 +635,8 @@ target runtime. Verify synchronization, memory, gaps, and save isolation.
   markers and notes, HUD-free output, and optional in-world camera markers
   that are hidden from final recording.
 - Evaluate existing tools such as [FreeCameraFramework](https://github.com/staalo18/FreeCameraFramework)
-  and [Movie Maker](https://www.nexusmods.com/skyrimspecialedition/mods/176236)
   as references or possible integrations. Check runtime compatibility and
-  licenses/permissions; neither is assumed to provide full-world replay.
+  licenses/permissions; none are assumed to provide full-world replay.
 
 **Exit gate:** film the same replayed action from two independently authored
 cameras, save and reload the array and a custom profile, and produce a clean
@@ -775,10 +774,10 @@ The final protection check confirmed unchanged contents and file membership
 for all 502 original game/save/configuration/list files, and unchanged
 contents for all 33 copied game files.
 Therefore virtual save/INI isolation, an actual plugin load, a disposable
-save, and clean game shutdown remain unverified. Resume with the
-[isolated bootstrap instructions](README.md#isolated-bootstrap-test-prepared-launch-blocked)
-in an interactive desktop session. Do not add capture hooks or advance
-to the animation spike before this gate passes.
+save, and clean game shutdown remain unverified in that historical log; see
+[README.md](README.md#installation--live-testing-direct-steam--local-mo2)
+for current Direct Steam / MO2 installation and testing instructions.
+> **Current Status Note (`v0.2.0`):** The historical bootstrap note above predates Tracks A–E and Phases 2–3C (`SkyrimCinema.dll v0.2.0`), which now ship DX11 swapchain capture, game-only WASAPI audio capture & live monitor playback, `.screplay` v2 30 Hz actor replay, **Director's Blocking Mode** (`Live 3D Cam`, `Shift+F11`), 35mm optical lens physics (`8mm–200mm`, focus/T-stop pulls), 3rd-person Set Observer + wireframe props, Lock-Off (`L`), HUD-free & NLE PNG stills, rotatable framing guides, 3-pane ImGui NLE, and MP4/PNG export. See [CHANGELOG.md](CHANGELOG.md) and [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
 
 The standalone profile foundation added on 2026-11-10 now supplies six built-ins,
 custom copies, strict JSON import/validation, and file persistence. The profile
@@ -818,9 +817,11 @@ and audio envelopes, zero-dependency RGBA lower-third title burn-ins, `1920x1200
 acquisition on the verified legacy test rig: Windows 10 Pro x64, Core i5-4460 4C/4T,
 32 GB DDR3, GTX 1050 Ti 4 GB VRAM, HP Z24x `1920x1200`) are now implemented and
 verified offline. Forward Track E (Direct-Install/Local MO2 Packaging without Nexus Mods)
-is specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md).
+is specified in [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md). **Phases 2–3C (`v0.2.0`)** have since added **Director's Blocking Mode** (`Live 3D Cam`, `Shift+F11`), real 35mm prime lenses (`8mm–200mm`), focus & T-stop pulls, 3rd-person wireframe camera props, Camera Lock-Off (`L`), 2-camera defaults + editable labels, HUD-free & NLE PNG screenshots (`4.0s` V1 stills), `Safe`/`Thirds`/`Golden` + `Rot 90°` guides, and Browse Folder dialogs. **Phase 4 (Upcoming)** adds keyframed `A → B → C` camera & lens choreography saved inside custom rig profiles.
 
 Documentation:
+- [Changelog (`v0.1.0`–`v0.2.0`)](CHANGELOG.md)
+- [Operator-Editor Filmmaking Guide](documents/OPERATOR_EDITOR_GUIDE.md)
 - [User Guide](documents/USER_GUIDE.md)
 - [Developer Guide](documents/DEVELOPER_GUIDE.md)
 

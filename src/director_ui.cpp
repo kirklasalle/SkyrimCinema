@@ -4,13 +4,17 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -18,12 +22,112 @@
 #include <ctime>
 #include <exception>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace skyrim_cinema {
 namespace {
 constexpr std::uint64_t kEstimatedActiveBytesPerSec =
     65536ULL; // Staging telemetry rate
+
+void ui_tooltip(const char *text) {
+  if (text != nullptr && text[0] != '\0' &&
+      ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort |
+                           ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0F);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+  }
+}
+
+void draw_framing_guides(ImDrawList *dl, const ImVec2 &p0, const ImVec2 &p1,
+                         bool safe_guides, bool thirds, bool golden,
+                         int golden_rotation = 0) {
+  if (dl == nullptr) {
+    return;
+  }
+  const float w = p1.x - p0.x;
+  const float h = p1.y - p0.y;
+  if (!(w > 4.0F) || !(h > 4.0F)) {
+    return;
+  }
+
+  if (safe_guides) {
+    const float ax = w * 0.05F;
+    const float ay = h * 0.05F;
+    dl->AddRect(ImVec2(p0.x + ax, p0.y + ay), ImVec2(p1.x - ax, p1.y - ay),
+                IM_COL32(255, 255, 255, 55));
+    const float tx = w * 0.10F;
+    const float ty = h * 0.10F;
+    dl->AddRect(ImVec2(p0.x + tx, p0.y + ty), ImVec2(p1.x - tx, p1.y - ty),
+                IM_COL32(255, 255, 255, 32));
+  }
+
+  if (thirds) {
+    const ImU32 tcol = IM_COL32(125, 210, 255, 115);
+    const ImU32 tdot = IM_COL32(150, 225, 255, 175);
+    for (const float f : {1.0F / 3.0F, 2.0F / 3.0F}) {
+      dl->AddLine(ImVec2(p0.x + w * f, p0.y), ImVec2(p0.x + w * f, p1.y), tcol,
+                  1.0F);
+      dl->AddLine(ImVec2(p0.x, p0.y + h * f), ImVec2(p1.x, p0.y + h * f), tcol,
+                  1.0F);
+    }
+    for (const float fx : {1.0F / 3.0F, 2.0F / 3.0F}) {
+      for (const float fy : {1.0F / 3.0F, 2.0F / 3.0F}) {
+        dl->AddCircleFilled(ImVec2(p0.x + w * fx, p0.y + h * fy), 2.5F, tdot);
+      }
+    }
+  }
+
+  if (golden) {
+    constexpr float kInvPhi = 0.6180339887F;
+    constexpr float kSmallPhi = 1.0F - kInvPhi; // ~0.381966
+    const ImU32 gcol = IM_COL32(255, 208, 92, 125);
+    const ImU32 gscol = IM_COL32(255, 218, 120, 165);
+    for (const float f : {kSmallPhi, kInvPhi}) {
+      dl->AddLine(ImVec2(p0.x + w * f, p0.y), ImVec2(p0.x + w * f, p1.y), gcol,
+                  1.0F);
+      dl->AddLine(ImVec2(p0.x, p0.y + h * f), ImVec2(p1.x, p0.y + h * f), gcol,
+                  1.0F);
+    }
+    const int rot = ((golden_rotation % 4) + 4) % 4;
+    auto map_golden_uv = [rot](float u, float v) noexcept -> ImVec2 {
+      switch (rot) {
+      case 1: // 90 deg CW -> Bottom-Right
+        return ImVec2(1.0F - v, u);
+      case 2: // 180 deg CW -> Bottom-Left
+        return ImVec2(1.0F - u, 1.0F - v);
+      case 3: // 270 deg CW -> Top-Left
+        return ImVec2(v, 1.0F - u);
+      case 0:
+      default: // 0 deg -> Top-Right
+        return ImVec2(u, v);
+      }
+    };
+    // Delicate elliptical Golden Spiral inside [p0, p1] converging to the rotated focus eye
+    constexpr float kPiF = 3.14159265F;
+    constexpr int kSteps = 72;
+    ImVec2 prev{};
+    for (int i = 0; i <= kSteps; ++i) {
+      const float t = static_cast<float>(i) / static_cast<float>(kSteps);
+      const float ang = t * (2.5F * kPiF);
+      const float decay = std::pow(kInvPhi, t * 5.0F);
+      const float u = kInvPhi - kInvPhi * decay * std::cos(ang);
+      const float v = kSmallPhi + kInvPhi * decay * std::sin(ang);
+      const ImVec2 uv = map_golden_uv(u, v);
+      const ImVec2 pt(p0.x + uv.x * w, p0.y + uv.y * h);
+      if (i > 0) {
+        dl->AddLine(prev, pt, gscol, 1.4F);
+      }
+      prev = pt;
+    }
+    const ImVec2 eye_uv = map_golden_uv(kInvPhi, kSmallPhi);
+    dl->AddCircleFilled(ImVec2(p0.x + eye_uv.x * w, p0.y + eye_uv.y * h), 2.8F,
+                        IM_COL32(255, 228, 130, 225));
+  }
+}
 
 struct TransitionOption {
   TransitionType type;
@@ -114,18 +218,14 @@ std::string format_take_id(int number) {
 }
 
 bool try_parse_take_number(std::string_view id, int &out_number) {
-  if (id.rfind("take-", 0) != 0) {
+  if (id.rfind("take-", 0) != 0 || id.size() <= 5) {
     return false;
   }
+  const char *begin = id.data() + 5;
+  const char *end = id.data() + id.size();
   int value = 0;
-  for (std::size_t i = 5; i < id.size(); ++i) {
-    const char ch = id[i];
-    if (ch < '0' || ch > '9') {
-      return false;
-    }
-    value = value * 10 + (ch - '0');
-  }
-  if (value <= 0) {
+  const auto [ptr, ec] = std::from_chars(begin, end, value);
+  if (ec != std::errc{} || ptr != end || value <= 0) {
     return false;
   }
   out_number = value;
@@ -138,6 +238,214 @@ std::string to_lower_copy(std::string_view text) {
     return static_cast<char>(std::tolower(ch));
   });
   return out;
+}
+
+std::string strip_control_chars(std::string_view text) {
+  std::string clean;
+  clean.reserve(text.size());
+  for (const char ch : text) {
+    if (static_cast<unsigned char>(ch) >= 0x20U && ch != '\x7F') {
+      clean.push_back(ch);
+    }
+  }
+  return clean;
+}
+
+bool is_safe_child_filename(std::string_view name) noexcept {
+  if (name.empty() || name.size() > 200U || name == "." || name == "..") {
+    return false;
+  }
+  if (name.find("..") != std::string_view::npos) {
+    return false;
+  }
+  for (const unsigned char ch : name) {
+    if (ch < 0x20U || ch == 0x7FU || ch == '/' || ch == '\\' || ch == ':' ||
+        ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+        ch == '|') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool is_reparse_point(const std::filesystem::path &p) noexcept {
+  std::error_code ec;
+  const auto st = std::filesystem::symlink_status(p, ec);
+  if (ec) {
+    return true;
+  }
+  return st.type() == std::filesystem::file_type::symlink ||
+         st.type() == std::filesystem::file_type::junction;
+}
+
+bool is_contained_path(const std::filesystem::path &base_dir,
+                       const std::filesystem::path &candidate,
+                       bool require_regular_file,
+                       bool require_directory) noexcept {
+  if (base_dir.empty() || candidate.empty() || is_reparse_point(candidate)) {
+    return false;
+  }
+  std::error_code ec;
+  const auto canon_base = std::filesystem::weakly_canonical(base_dir, ec);
+  if (ec || canon_base.empty()) {
+    return false;
+  }
+  const auto canon_cand = std::filesystem::weakly_canonical(candidate, ec);
+  if (ec || canon_cand.empty()) {
+    return false;
+  }
+  auto b_it = canon_base.begin();
+  auto c_it = canon_cand.begin();
+  for (; b_it != canon_base.end(); ++b_it, ++c_it) {
+    if (c_it == canon_cand.end() ||
+        _wcsicmp(b_it->c_str(), c_it->c_str()) != 0) {
+      return false;
+    }
+  }
+  if (c_it == canon_cand.end()) {
+    return false;
+  }
+  if (require_regular_file) {
+    return std::filesystem::is_regular_file(canon_cand, ec) && !ec;
+  }
+  if (require_directory) {
+    return std::filesystem::is_directory(canon_cand, ec) && !ec;
+  }
+  return true;
+}
+
+bool is_safe_local_shell_path(const std::filesystem::path &p) noexcept {
+  if (p.empty()) {
+    return false;
+  }
+  const std::wstring &w = p.native();
+  if (w.rfind(L"\\\\", 0) == 0 || w.find(L"://") != std::wstring::npos) {
+    return false;
+  }
+  if (!p.has_root_name() && !p.is_relative()) {
+    return false;
+  }
+  if (p.has_root_name()) {
+    const std::wstring rn = p.root_name().native();
+    if (rn.size() != 2 || rn[1] != L':' || !iswalpha(rn[0])) {
+      return false;
+    }
+  }
+  return !is_reparse_point(p);
+}
+
+std::string sanitize_export_filename(std::string_view raw,
+                                     bool force_mp4_ext) {
+  std::filesystem::path p = utf8_to_path(raw);
+  std::string fname = strip_control_chars(path_to_utf8(p.filename()));
+  while (!fname.empty() && (fname.front() == '.' || fname.front() == ' ')) {
+    fname.erase(fname.begin());
+  }
+  if (!is_safe_child_filename(fname)) {
+    fname = "SkyrimCinemaExport.mp4";
+  }
+  if (force_mp4_ext && to_lower_copy(std::filesystem::path{fname}.extension().string()) != ".mp4") {
+    fname += ".mp4";
+  }
+  return fname;
+}
+
+bool parse_bounded_json_file(const std::filesystem::path &path,
+                             std::size_t max_bytes, int max_depth,
+                             nlohmann::json &out_doc) noexcept {
+  try {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      return false;
+    }
+    std::string raw(max_bytes + 1U, '\0');
+    in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    if (in.bad()) {
+      return false;
+    }
+    raw.resize(static_cast<std::size_t>(in.gcount()));
+    if (raw.size() > max_bytes) {
+      return false;
+    }
+    out_doc = nlohmann::json::parse(
+        raw,
+        [max_depth](int depth, nlohmann::json::parse_event_t,
+                    nlohmann::json &) {
+          if (depth > max_depth) {
+            throw std::runtime_error("JSON nesting depth exceeded.");
+          }
+          return true;
+        });
+    return out_doc.is_object();
+  } catch (...) {
+    return false;
+  }
+}
+
+bool atomic_write_text_file(const std::filesystem::path &path,
+                            std::string_view contents) noexcept {
+  try {
+    if (path.has_parent_path()) {
+      std::error_code ec;
+      std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    static std::atomic<std::uint64_t> tmp_seq{1ULL};
+    const std::string pid = std::to_string(GetCurrentProcessId());
+    std::filesystem::path tmp;
+    HANDLE hfile = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+      tmp = path;
+      tmp += ".tmp-" + pid + "-" +
+             std::to_string(tmp_seq.fetch_add(1ULL, std::memory_order_relaxed));
+      hfile = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hfile != INVALID_HANDLE_VALUE) {
+        break;
+      }
+      if (GetLastError() != ERROR_FILE_EXISTS) {
+        return false;
+      }
+    }
+    if (hfile == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+
+    DWORD err = ERROR_SUCCESS;
+    std::size_t written_total = 0;
+    while (written_total < contents.size()) {
+      const DWORD chunk = static_cast<DWORD>(
+          std::min<std::size_t>(contents.size() - written_total, 1U << 20U));
+      DWORD written = 0;
+      if (!WriteFile(hfile, contents.data() + written_total, chunk, &written,
+                     nullptr)) {
+        err = GetLastError();
+        break;
+      }
+      if (written == 0) {
+        err = ERROR_WRITE_FAULT;
+        break;
+      }
+      written_total += written;
+    }
+    if (err == ERROR_SUCCESS && !FlushFileBuffers(hfile)) {
+      err = GetLastError();
+    }
+    if (!CloseHandle(hfile) && err == ERROR_SUCCESS) {
+      err = GetLastError();
+    }
+    if (err == ERROR_SUCCESS &&
+        !MoveFileExW(tmp.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      err = GetLastError();
+    }
+    if (err != ERROR_SUCCESS) {
+      DeleteFileW(tmp.c_str());
+      return false;
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
 }
 
 SccResult make_scc_result(bool ok, std::vector<std::string> lines) {
@@ -190,6 +498,7 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
   profiles_dir_ = profiles_dir;
   default_export_dir_ = default_export_dir;
   default_takes_dir_ = default_takes_dir;
+  default_screenshots_dir_ = default_takes_dir_.parent_path() / "Screenshots";
 
   settings_ = load_director_settings(ini_path_);
   if (settings_.export_config.output_folder.empty()) {
@@ -197,6 +506,10 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
   }
   if (settings_.storage_config.takes_folder.empty()) {
     settings_.storage_config.takes_folder = path_to_utf8(default_takes_dir_);
+  }
+  if (settings_.storage_config.screenshots_folder.empty()) {
+    settings_.storage_config.screenshots_folder =
+        path_to_utf8(default_screenshots_dir_);
   }
   sync_text_buffers_from_settings();
 
@@ -228,9 +541,18 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
   preflight_conditions_.storage_budget_available =
       (storage_status_.health != StorageHealth::full);
   preflight_conditions_.buffer_ready = true;
-  preflight_conditions_.camera_motion_supported = false;
+  preflight_conditions_.camera_motion_supported = true;
   preflight_conditions_.limitations_acknowledged = true;
   preflight_conditions_.actors = {1, 2};
+
+  {
+    std::lock_guard<std::mutex> lock(bg_mutex_);
+    if (!bg_started_) {
+      bg_stop_ = false;
+      bg_started_ = true;
+      bg_worker_ = std::thread(&DirectorUI::bg_worker_loop, this);
+    }
+  }
 
   select_source_take(takes_.empty() ? -1 : static_cast<int>(takes_.size()) - 1);
   sync_sequence_transport();
@@ -238,20 +560,473 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
 
 void DirectorUI::shutdown() noexcept {
   try {
+    {
+      std::thread to_join;
+      {
+        std::lock_guard<std::mutex> lock(bg_mutex_);
+        if (bg_started_) {
+          bg_stop_ = true;
+          bg_cv_.notify_all();
+          to_join = std::move(bg_worker_);
+          bg_started_ = false;
+        }
+      }
+      if (to_join.joinable()) {
+        to_join.join();
+      }
+    }
     if (capture_clock_.state() == CaptureState::recording ||
         capture_clock_.state() == CaptureState::interrupted_partial) {
       std::string stop_msg;
       (void)stop_recording(false, &stop_msg);
+    }
+    {
+      const DWORD tid = picker_tid_.load(std::memory_order_acquire);
+      if (tid != 0) {
+        EnumThreadWindows(
+            tid,
+            [](HWND h, LPARAM) -> BOOL {
+              PostMessageW(h, WM_CLOSE, 0, 0);
+              return TRUE;
+            },
+            0);
+      }
+      if (picker_thread_.joinable()) {
+        picker_thread_.join();
+      }
     }
     audio_capture_.stop();
     audio_playback_.shutdown();
     replay_session_.shutdown();
     video_exporter_.shutdown();
     video_player_.shutdown();
+    release_cam_thumb_gpu();
     std::uint64_t dummy_bytes = 0;
     std::string dummy_err;
     (void)video_recorder_.stop(&dummy_bytes, &dummy_err);
   } catch (...) {
+  }
+}
+
+void DirectorUI::launch_path_picker(PickerTarget target,
+                                    const std::filesystem::path &initial_dir) {
+  if (target == PickerTarget::none ||
+      picker_open_.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (picker_thread_.joinable()) {
+    picker_thread_.join();
+  }
+
+  std::filesystem::path seed_dir = initial_dir;
+  if (target == PickerTarget::project_file && seed_dir.has_extension()) {
+    seed_dir = seed_dir.parent_path();
+  }
+  std::error_code ec;
+  if (!seed_dir.empty()) {
+    std::filesystem::create_directories(seed_dir, ec);
+  }
+
+  picker_open_.store(true, std::memory_order_release);
+  picker_thread_ = std::thread([this, target, seed_dir]() {
+    picker_tid_.store(GetCurrentThreadId(), std::memory_order_release);
+    struct PickerGuard {
+      std::atomic<bool> &open_flag;
+      std::atomic<unsigned long> &tid_ref;
+      ~PickerGuard() {
+        tid_ref.store(0, std::memory_order_release);
+        open_flag.store(false, std::memory_order_release);
+      }
+    } guard{picker_open_, picker_tid_};
+
+    const HRESULT hr_co = CoInitializeEx(
+        nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::string chosen_utf8;
+
+    auto run_dialog = [&]() {
+      if (target == PickerTarget::project_file) {
+        IFileSaveDialog *pfd = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr,
+                                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pfd))) ||
+            pfd == nullptr) {
+          return;
+        }
+        DWORD opts = 0;
+        if (SUCCEEDED(pfd->GetOptions(&opts))) {
+          pfd->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                          FOS_OVERWRITEPROMPT);
+        }
+        static constexpr COMDLG_FILTERSPEC kFilters[] = {
+            {L"Skyrim Cinema Project (*.scproj.json)", L"*.scproj.json"},
+            {L"JSON Files (*.json)", L"*.json"},
+        };
+        pfd->SetFileTypes(2, kFilters);
+        pfd->SetDefaultExtension(L"scproj.json");
+        pfd->SetFileName(L"SkyrimCinemaProject.scproj.json");
+        pfd->SetTitle(L"Select Project / EDL File");
+        if (!seed_dir.empty()) {
+          IShellItem *folder = nullptr;
+          if (SUCCEEDED(SHCreateItemFromParsingName(
+                  seed_dir.c_str(), nullptr, IID_PPV_ARGS(&folder))) &&
+              folder != nullptr) {
+            pfd->SetFolder(folder);
+            folder->Release();
+          }
+        }
+        if (SUCCEEDED(pfd->Show(nullptr))) {
+          IShellItem *item = nullptr;
+          if (SUCCEEDED(pfd->GetResult(&item)) && item != nullptr) {
+            PWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) &&
+                psz != nullptr) {
+              chosen_utf8 = path_to_utf8(std::filesystem::path(psz));
+              CoTaskMemFree(psz);
+            }
+            item->Release();
+          }
+        }
+        pfd->Release();
+      } else {
+        IFileOpenDialog *pfd = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pfd))) ||
+            pfd == nullptr) {
+          return;
+        }
+        DWORD opts = 0;
+        if (SUCCEEDED(pfd->GetOptions(&opts))) {
+          pfd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                          FOS_PATHMUSTEXIST);
+        }
+        pfd->SetTitle(target == PickerTarget::takes_folder
+                          ? L"Select Recorded Takes Folder"
+                          : (target == PickerTarget::screenshots_folder
+                                 ? L"Select Screenshots Folder"
+                                 : L"Select Export Output Folder"));
+        if (!seed_dir.empty()) {
+          IShellItem *folder = nullptr;
+          if (SUCCEEDED(SHCreateItemFromParsingName(
+                  seed_dir.c_str(), nullptr, IID_PPV_ARGS(&folder))) &&
+              folder != nullptr) {
+            pfd->SetFolder(folder);
+            folder->Release();
+          }
+        }
+        if (SUCCEEDED(pfd->Show(nullptr))) {
+          IShellItem *item = nullptr;
+          if (SUCCEEDED(pfd->GetResult(&item)) && item != nullptr) {
+            PWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) &&
+                psz != nullptr) {
+              chosen_utf8 = path_to_utf8(std::filesystem::path(psz));
+              CoTaskMemFree(psz);
+            }
+            item->Release();
+          }
+        }
+        pfd->Release();
+      }
+    };
+
+    if (SUCCEEDED(hr_co) || hr_co == RPC_E_CHANGED_MODE) {
+      run_dialog();
+      if (SUCCEEDED(hr_co)) {
+        CoUninitialize();
+      }
+    }
+
+    if (!chosen_utf8.empty()) {
+      std::lock_guard<std::mutex> lock(picker_mutex_);
+      picker_done_target_ = target;
+      picker_done_path_ = std::move(chosen_utf8);
+    }
+  });
+}
+
+void DirectorUI::drain_picker_result() {
+  PickerTarget target = PickerTarget::none;
+  std::string chosen;
+  {
+    std::lock_guard<std::mutex> lock(picker_mutex_);
+    if (picker_done_target_ != PickerTarget::none) {
+      target = picker_done_target_;
+      chosen = std::move(picker_done_path_);
+      picker_done_target_ = PickerTarget::none;
+      picker_done_path_.clear();
+    }
+  }
+  if (target == PickerTarget::none || chosen.empty()) {
+    return;
+  }
+
+  auto copy_buf = [](char *dst, std::size_t dst_cap, const std::string &src) {
+    std::memset(dst, 0, dst_cap);
+    const auto n = std::min<std::size_t>(src.size(), dst_cap - 1);
+    std::memcpy(dst, src.data(), n);
+  };
+
+  if (target == PickerTarget::export_folder) {
+    settings_.export_config.output_folder = chosen;
+    copy_buf(export_folder_buf_, sizeof(export_folder_buf_), chosen);
+    save_settings_safe("Updated Export folder from folder browser.");
+    scan_exports_directory();
+  } else if (target == PickerTarget::takes_folder) {
+    settings_.storage_config.takes_folder = chosen;
+    copy_buf(takes_folder_buf_, sizeof(takes_folder_buf_), chosen);
+    save_settings_safe("Updated Takes folder from folder browser.");
+    scan_takes_directory();
+    refresh_storage_status();
+  } else if (target == PickerTarget::screenshots_folder) {
+    settings_.storage_config.screenshots_folder = chosen;
+    copy_buf(screenshots_folder_buf_, sizeof(screenshots_folder_buf_), chosen);
+    save_settings_safe("Updated Screenshots folder from folder browser.");
+    scan_takes_directory();
+  } else if (target == PickerTarget::project_file) {
+    copy_buf(project_path_buf_, sizeof(project_path_buf_), chosen);
+    status_banner_ = "Selected project path: " + chosen;
+  }
+}
+
+const CameraProfile *DirectorUI::active_profile() const noexcept {
+  if (profiles_.empty()) {
+    return nullptr;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  return &profiles_[static_cast<std::size_t>(p_idx)];
+}
+
+CameraProfile DirectorUI::preflight_profile_snapshot(
+    const CameraProfile &source) {
+  if (!source.builtin) {
+    return source;
+  }
+  CameraProfile session = source;
+  session.id = "session-" + source.id;
+  session.builtin = false;
+  return session;
+}
+
+const CameraRig *DirectorUI::active_rig() const noexcept {
+  const CameraProfile *prof = active_profile();
+  if (prof == nullptr || prof->rigs.empty()) {
+    return nullptr;
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(prof->rigs.size()) - 1);
+  return &prof->rigs[static_cast<std::size_t>(r_idx)];
+}
+
+void DirectorUI::enqueue_waveform_extraction(std::string take_id,
+                                             std::filesystem::path mp4_path) {
+  if (take_id.empty() || mp4_path.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(bg_mutex_);
+  if (!bg_started_ || bg_stop_) {
+    return;
+  }
+  bg_waveform_queue_.push_back(
+      WaveformJob{std::move(take_id), std::move(mp4_path)});
+  bg_cv_.notify_one();
+}
+
+void DirectorUI::invalidate_bg_waveform(const std::filesystem::path &mp4_path) {
+  if (mp4_path.empty()) {
+    return;
+  }
+  std::unique_lock<std::mutex> lock(bg_mutex_);
+  if (!bg_started_ || bg_stop_) {
+    bg_waveform_queue_.clear();
+    return;
+  }
+  std::error_code ec;
+  const auto target_canon = std::filesystem::weakly_canonical(mp4_path, ec);
+  auto matches = [&](const std::filesystem::path &p) {
+    if (p == mp4_path) {
+      return true;
+    }
+    if (!ec && !p.empty()) {
+      std::error_code e2;
+      return std::filesystem::weakly_canonical(p, e2) == target_canon;
+    }
+    return false;
+  };
+  bg_waveform_queue_.erase(
+      std::remove_if(bg_waveform_queue_.begin(), bg_waveform_queue_.end(),
+                     [&](const WaveformJob &j) { return matches(j.mp4_path); }),
+      bg_waveform_queue_.end());
+  bg_cv_.wait(lock, [&]() {
+    return bg_stop_ || !matches(bg_active_waveform_path_);
+  });
+}
+
+void DirectorUI::drain_bg_results() {
+  std::vector<WaveformResult> wres;
+  std::vector<ScreenshotResult> sres;
+  bool have_storage = false;
+  StorageStatus live_storage{};
+  {
+    std::lock_guard<std::mutex> lock(bg_mutex_);
+    if (!bg_waveform_results_.empty()) {
+      wres.swap(bg_waveform_results_);
+    }
+    if (!bg_screenshot_results_.empty()) {
+      sres.swap(bg_screenshot_results_);
+    }
+    if (bg_storage_ready_) {
+      live_storage = std::move(bg_storage_result_);
+      bg_storage_ready_ = false;
+      have_storage = true;
+    }
+  }
+  for (auto &wr : wres) {
+    for (auto &t : takes_) {
+      if (t.id == wr.take_id && t.mp4_path == wr.mp4_path) {
+        t.waveform_peaks = std::move(wr.peaks);
+        break;
+      }
+    }
+  }
+  if (!sres.empty()) {
+    for (const auto &sr : sres) {
+      if (sr.ok) {
+        status_banner_ =
+            "Saved screenshot '" + path_to_utf8(sr.path.filename()) + "'.";
+        show_hud_toast(status_banner_, 3.5);
+      } else {
+        status_banner_ =
+            "Screenshot failed" +
+            (sr.error.empty() ? std::string{"."} : (": " + sr.error));
+        show_hud_toast(status_banner_, 3.5);
+      }
+    }
+    scan_takes_directory();
+  }
+  if (have_storage) {
+    if (capture_clock_.state() == CaptureState::recording &&
+        active_take_bytes_ > 0) {
+      const std::uint64_t effective_used =
+          live_storage.used_by_takes_bytes + active_take_bytes_;
+      const std::uint64_t effective_free =
+          (live_storage.free_disk_bytes > active_take_bytes_)
+              ? (live_storage.free_disk_bytes - active_take_bytes_)
+              : 0ULL;
+      live_storage = evaluate_storage_budget(
+          effective_used, live_storage.take_count,
+          settings_.storage_config.max_storage_gb, effective_free,
+          settings_.storage_config.min_free_disk_gb,
+          live_storage.disk_query_ok);
+    }
+    storage_status_ = std::move(live_storage);
+    preflight_conditions_.storage_budget_available =
+        (storage_status_.health != StorageHealth::full);
+    if (storage_status_.health != StorageHealth::full) {
+      full_alert_latched_ = false;
+    }
+  }
+}
+
+void DirectorUI::bg_worker_loop() {
+  for (;;) {
+    bool do_storage = false;
+    std::filesystem::path st_dir;
+    double st_max = 10.0;
+    double st_min = 2.0;
+
+    bool do_wave = false;
+    WaveformJob wave_job;
+    bool do_shot = false;
+    ScreenshotJob shot_job;
+
+    {
+      std::unique_lock<std::mutex> lock(bg_mutex_);
+      bg_cv_.wait(lock, [this]() {
+        return bg_stop_ || bg_storage_req_ || !bg_screenshot_queue_.empty() ||
+               !bg_waveform_queue_.empty();
+      });
+      if (bg_stop_) {
+        bg_active_waveform_path_.clear();
+        bg_cv_.notify_all();
+        break;
+      }
+      if (bg_storage_req_) {
+        do_storage = true;
+        st_dir = bg_storage_takes_dir_;
+        st_max = bg_max_storage_gb_;
+        st_min = bg_min_free_gb_;
+        bg_storage_req_ = false;
+      } else if (!bg_screenshot_queue_.empty()) {
+        do_shot = true;
+        shot_job = std::move(bg_screenshot_queue_.front());
+        bg_screenshot_queue_.pop_front();
+      } else if (!bg_waveform_queue_.empty()) {
+        do_wave = true;
+        wave_job = std::move(bg_waveform_queue_.front());
+        bg_waveform_queue_.pop_front();
+        bg_active_waveform_path_ = wave_job.mp4_path;
+      }
+    }
+
+    if (do_shot) {
+      ScreenshotResult res{};
+      try {
+        std::error_code ec;
+        if (!shot_job.output_dir.empty()) {
+          std::filesystem::create_directories(shot_job.output_dir, ec);
+        }
+        if (shot_job.output_dir.empty() || ec ||
+            is_reparse_point(shot_job.output_dir)) {
+          res.error = "Invalid or inaccessible Screenshots folder.";
+        } else {
+          std::filesystem::path chosen;
+          for (int idx = 0; idx < 10000; ++idx) {
+            char name[32]{};
+            std::snprintf(name, sizeof(name), "screencapture-%03d.png", idx);
+            const auto cand = shot_job.output_dir / name;
+            if (!std::filesystem::exists(cand, ec) && !ec) {
+              chosen = cand;
+              break;
+            }
+          }
+          if (chosen.empty()) {
+            res.error = "No free screencapture-NNN slot available.";
+          } else {
+            res.path = chosen;
+            res.ok =
+                write_png_rgba_atomic(shot_job.frame, chosen, &res.error);
+          }
+        }
+      } catch (const std::exception &err) {
+        res.error = err.what();
+      } catch (...) {
+        res.error = "Unknown screenshot write error.";
+      }
+      std::lock_guard<std::mutex> lock(bg_mutex_);
+      if (!bg_stop_) {
+        bg_screenshot_results_.push_back(std::move(res));
+      }
+    }
+
+    if (do_storage) {
+      StorageStatus res = query_live_storage_status(st_dir, st_max, st_min);
+      std::lock_guard<std::mutex> lock(bg_mutex_);
+      bg_storage_result_ = std::move(res);
+      bg_storage_ready_ = true;
+    }
+
+    if (do_wave) {
+      std::vector<float> peaks =
+          extract_mp4_waveform_peaks(wave_job.mp4_path, 96ULL);
+      std::lock_guard<std::mutex> lock(bg_mutex_);
+      bg_active_waveform_path_.clear();
+      if (!bg_stop_ && !peaks.empty()) {
+        bg_waveform_results_.push_back(WaveformResult{
+            std::move(wave_job.take_id), std::move(wave_job.mp4_path),
+            std::move(peaks)});
+      }
+      bg_cv_.notify_all();
+    }
   }
 }
 
@@ -294,6 +1069,11 @@ void DirectorUI::load_profiles() {
       }
     }
   }
+  baseline_profiles_ = profiles_;
+  for (auto &thumb : cam_thumb_rgba_) {
+    thumb.clear();
+  }
+  cam_thumb_uploaded_rig_ = -1;
   if (!profiles_.empty()) {
     selected_profile_ = std::clamp(selected_profile_, 0,
                                    static_cast<int>(profiles_.size()) - 1);
@@ -326,6 +1106,16 @@ std::filesystem::path DirectorUI::resolved_export_dir() const {
   return default_export_dir_;
 }
 
+std::filesystem::path DirectorUI::resolved_screenshots_dir() const {
+  if (!settings_.storage_config.screenshots_folder.empty()) {
+    auto p = utf8_to_path(settings_.storage_config.screenshots_folder);
+    if (!p.empty()) {
+      return p;
+    }
+  }
+  return default_screenshots_dir_;
+}
+
 std::filesystem::path
 DirectorUI::find_mp4_for_take(std::string_view take_id) const {
   for (const auto &t : takes_) {
@@ -347,6 +1137,279 @@ DirectorUI::build_take_mp4_map() const {
   return out;
 }
 
+void DirectorUI::release_cam_thumb_gpu() noexcept {
+  if (live_view_srv_ != nullptr) {
+    live_view_srv_->Release();
+    live_view_srv_ = nullptr;
+  }
+  if (live_view_tex_ != nullptr) {
+    live_view_tex_->Release();
+    live_view_tex_ = nullptr;
+  }
+  live_view_w_ = 0;
+  live_view_h_ = 0;
+  live_view_fmt_ = 0;
+  if (cam_thumb_srv_ != nullptr) {
+    cam_thumb_srv_->Release();
+    cam_thumb_srv_ = nullptr;
+  }
+  if (cam_thumb_tex_ != nullptr) {
+    cam_thumb_tex_->Release();
+    cam_thumb_tex_ = nullptr;
+  }
+  if (cam_thumb_staging_ != nullptr) {
+    cam_thumb_staging_->Release();
+    cam_thumb_staging_ = nullptr;
+  }
+  cam_thumb_staging_w_ = 0;
+  cam_thumb_staging_h_ = 0;
+  cam_thumb_staging_fmt_ = 0;
+  cam_thumb_uploaded_rig_ = -1;
+}
+
+void DirectorUI::capture_cam_thumb_from_backbuffer(
+    ID3D11Device *device, ID3D11DeviceContext *context,
+    IDXGISwapChain *swap_chain) noexcept {
+  const bool need_live_mirror =
+      (panel_open_ref_ &&
+       (show_record_live_monitor_ || popout_record_monitor_)) ||
+      (op_state_.active && op_state_.view_mode == CameraViewMode::first_person);
+  const bool need_staging =
+      pending_cam_thumb_capture_ || pending_screenshot_capture_;
+  if ((!need_live_mirror && !need_staging) || device == nullptr ||
+      context == nullptr || swap_chain == nullptr) {
+    return;
+  }
+  const bool do_thumb = pending_cam_thumb_capture_;
+  const int r_idx = pending_cam_thumb_rig_;
+  pending_cam_thumb_capture_ = false;
+  pending_cam_thumb_rig_ = -1;
+  const bool do_shot = pending_screenshot_capture_;
+  pending_screenshot_capture_ = false;
+  try {
+    ID3D11Texture2D *bb = nullptr;
+    if (FAILED(swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                     reinterpret_cast<void **>(&bb))) ||
+        bb == nullptr) {
+      return;
+    }
+    D3D11_TEXTURE2D_DESC bb_desc{};
+    bb->GetDesc(&bb_desc);
+    const bool is_bgra =
+        (bb_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+         bb_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    const bool is_rgba =
+        (bb_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+         bb_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+    if ((!is_bgra && !is_rgba) || bb_desc.SampleDesc.Count > 1 ||
+        bb_desc.Width == 0 || bb_desc.Height == 0) {
+      bb->Release();
+      return;
+    }
+
+    // 1. Zero-stall GPU-to-GPU mirror for live Record Monitor / 1P Viewfinder
+    if (need_live_mirror) {
+      const DXGI_FORMAT srv_fmt =
+          is_bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+      if (live_view_tex_ == nullptr || live_view_w_ != bb_desc.Width ||
+          live_view_h_ != bb_desc.Height ||
+          live_view_fmt_ != static_cast<unsigned int>(srv_fmt)) {
+        if (live_view_srv_ != nullptr) {
+          live_view_srv_->Release();
+          live_view_srv_ = nullptr;
+        }
+        if (live_view_tex_ != nullptr) {
+          live_view_tex_->Release();
+          live_view_tex_ = nullptr;
+        }
+        D3D11_TEXTURE2D_DESC lv_desc{};
+        lv_desc.Width = bb_desc.Width;
+        lv_desc.Height = bb_desc.Height;
+        lv_desc.MipLevels = 1;
+        lv_desc.ArraySize = 1;
+        lv_desc.Format = srv_fmt;
+        lv_desc.SampleDesc.Count = 1;
+        lv_desc.Usage = D3D11_USAGE_DEFAULT;
+        lv_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(device->CreateTexture2D(&lv_desc, nullptr,
+                                            &live_view_tex_)) &&
+            live_view_tex_ != nullptr &&
+            SUCCEEDED(device->CreateShaderResourceView(live_view_tex_, nullptr,
+                                                       &live_view_srv_)) &&
+            live_view_srv_ != nullptr) {
+          live_view_w_ = bb_desc.Width;
+          live_view_h_ = bb_desc.Height;
+          live_view_fmt_ = static_cast<unsigned int>(srv_fmt);
+        } else {
+          if (live_view_srv_ != nullptr) {
+            live_view_srv_->Release();
+            live_view_srv_ = nullptr;
+          }
+          if (live_view_tex_ != nullptr) {
+            live_view_tex_->Release();
+            live_view_tex_ = nullptr;
+          }
+          live_view_w_ = 0;
+          live_view_h_ = 0;
+          live_view_fmt_ = 0;
+        }
+      }
+      if (live_view_tex_ != nullptr) {
+        context->CopyResource(live_view_tex_, bb);
+      }
+    }
+
+    const bool valid_thumb_rig =
+        do_thumb && r_idx >= 0 && r_idx < static_cast<int>(kMaxProfileRigs);
+    if (!valid_thumb_rig && !do_shot) {
+      bb->Release();
+      return;
+    }
+
+    if (cam_thumb_staging_ == nullptr ||
+        cam_thumb_staging_w_ != bb_desc.Width ||
+        cam_thumb_staging_h_ != bb_desc.Height ||
+        cam_thumb_staging_fmt_ != static_cast<unsigned int>(bb_desc.Format)) {
+      if (cam_thumb_staging_ != nullptr) {
+        cam_thumb_staging_->Release();
+        cam_thumb_staging_ = nullptr;
+      }
+      D3D11_TEXTURE2D_DESC st_desc = bb_desc;
+      st_desc.MipLevels = 1;
+      st_desc.ArraySize = 1;
+      st_desc.Usage = D3D11_USAGE_STAGING;
+      st_desc.BindFlags = 0;
+      st_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      st_desc.MiscFlags = 0;
+      if (FAILED(device->CreateTexture2D(&st_desc, nullptr,
+                                         &cam_thumb_staging_)) ||
+          cam_thumb_staging_ == nullptr) {
+        bb->Release();
+        return;
+      }
+      cam_thumb_staging_w_ = bb_desc.Width;
+      cam_thumb_staging_h_ = bb_desc.Height;
+      cam_thumb_staging_fmt_ = static_cast<unsigned int>(bb_desc.Format);
+    }
+
+    context->CopyResource(cam_thumb_staging_, bb);
+    bb->Release();
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(context->Map(cam_thumb_staging_, 0, D3D11_MAP_READ, 0,
+                               &mapped)) &&
+        mapped.pData != nullptr) {
+      if (valid_thumb_rig) {
+        auto &dst = cam_thumb_rgba_[static_cast<std::size_t>(r_idx)];
+        dst.resize(static_cast<std::size_t>(cam_thumb_w_) *
+                   static_cast<std::size_t>(cam_thumb_h_) * 4ULL);
+        convert_backbuffer_to_bgra32(
+            static_cast<const std::uint8_t *>(mapped.pData),
+            static_cast<int>(bb_desc.Width), static_cast<int>(bb_desc.Height),
+            static_cast<int>(mapped.RowPitch), is_bgra, cam_thumb_w_,
+            cam_thumb_h_, dst.data());
+        if (r_idx == selected_rig_) {
+          cam_thumb_uploaded_rig_ = -1;
+        }
+      }
+      if (do_shot) {
+        RgbaFrame shot;
+        shot.width = static_cast<int>(bb_desc.Width);
+        shot.height = static_cast<int>(bb_desc.Height);
+        shot.pixels.resize(static_cast<std::size_t>(shot.width) *
+                           static_cast<std::size_t>(shot.height) * 4ULL);
+        const auto *src_base = static_cast<const std::uint8_t *>(mapped.pData);
+        for (int y = 0; y < shot.height; ++y) {
+          const std::uint8_t *srow =
+              src_base + static_cast<std::size_t>(y) * mapped.RowPitch;
+          std::uint8_t *drow =
+              shot.pixels.data() +
+              static_cast<std::size_t>(y) * static_cast<std::size_t>(shot.width) *
+                  4ULL;
+          if (is_bgra) {
+            for (int x = 0; x < shot.width; ++x) {
+              drow[x * 4 + 0] = srow[x * 4 + 2];
+              drow[x * 4 + 1] = srow[x * 4 + 1];
+              drow[x * 4 + 2] = srow[x * 4 + 0];
+              drow[x * 4 + 3] = 255U;
+            }
+          } else {
+            for (int x = 0; x < shot.width; ++x) {
+              drow[x * 4 + 0] = srow[x * 4 + 0];
+              drow[x * 4 + 1] = srow[x * 4 + 1];
+              drow[x * 4 + 2] = srow[x * 4 + 2];
+              drow[x * 4 + 3] = 255U;
+            }
+          }
+        }
+        std::lock_guard<std::mutex> lock(bg_mutex_);
+        if (bg_started_ && !bg_stop_) {
+          bg_screenshot_queue_.push_back(
+              ScreenshotJob{std::move(shot), resolved_screenshots_dir()});
+          bg_cv_.notify_one();
+        }
+      }
+      context->Unmap(cam_thumb_staging_, 0);
+    }
+  } catch (...) {
+  }
+}
+
+void DirectorUI::upload_cam_thumb_texture(ID3D11Device *device,
+                                          ID3D11DeviceContext *context) noexcept {
+  if (device == nullptr || context == nullptr || selected_rig_ < 0 ||
+      selected_rig_ >= static_cast<int>(kMaxProfileRigs)) {
+    return;
+  }
+  const auto &buf = cam_thumb_rgba_[static_cast<std::size_t>(selected_rig_)];
+  const std::size_t expected = static_cast<std::size_t>(cam_thumb_w_) *
+                               static_cast<std::size_t>(cam_thumb_h_) * 4ULL;
+  if (buf.size() != expected || cam_thumb_uploaded_rig_ == selected_rig_) {
+    return;
+  }
+  try {
+    if (cam_thumb_tex_ == nullptr) {
+      D3D11_TEXTURE2D_DESC td{};
+      td.Width = static_cast<UINT>(cam_thumb_w_);
+      td.Height = static_cast<UINT>(cam_thumb_h_);
+      td.MipLevels = 1;
+      td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DYNAMIC;
+      td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(device->CreateTexture2D(&td, nullptr, &cam_thumb_tex_)) ||
+          cam_thumb_tex_ == nullptr) {
+        return;
+      }
+      if (FAILED(device->CreateShaderResourceView(cam_thumb_tex_, nullptr,
+                                                &cam_thumb_srv_)) ||
+          cam_thumb_srv_ == nullptr) {
+        cam_thumb_tex_->Release();
+        cam_thumb_tex_ = nullptr;
+        return;
+      }
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(context->Map(cam_thumb_tex_, 0, D3D11_MAP_WRITE_DISCARD, 0,
+                               &mapped)) &&
+        mapped.pData != nullptr) {
+      const std::size_t row_bytes =
+          static_cast<std::size_t>(cam_thumb_w_) * 4ULL;
+      for (int y = 0; y < cam_thumb_h_; ++y) {
+        std::memcpy(static_cast<std::uint8_t *>(mapped.pData) +
+                        static_cast<std::size_t>(y) * mapped.RowPitch,
+                    buf.data() + static_cast<std::size_t>(y) * row_bytes,
+                    row_bytes);
+      }
+      context->Unmap(cam_thumb_tex_, 0);
+      cam_thumb_uploaded_rig_ = selected_rig_;
+    }
+  } catch (...) {
+  }
+}
+
 void DirectorUI::capture_backbuffer_if_recording(ID3D11Device *device,
                                                  ID3D11DeviceContext *context,
                                                  IDXGISwapChain *swap_chain,
@@ -356,6 +1419,7 @@ void DirectorUI::capture_backbuffer_if_recording(ID3D11Device *device,
     last_backbuffer_w_ = backbuffer_w;
     last_backbuffer_h_ = backbuffer_h;
   }
+  capture_cam_thumb_from_backbuffer(device, context, swap_chain);
   if (capture_clock_.state() == CaptureState::recording && !recording_paused_) {
     video_recorder_.capture_dx11_backbuffer(device, context, swap_chain,
                                             capture_clock_.elapsed().count());
@@ -364,6 +1428,12 @@ void DirectorUI::capture_backbuffer_if_recording(ID3D11Device *device,
 
 void DirectorUI::upload_preview_texture(ID3D11Device *device,
                                         ID3D11DeviceContext *context) {
+  if (op_state_.active) {
+    upload_cam_thumb_texture(device, context);
+  }
+  if (!panel_open_ref_) {
+    return;
+  }
   PreviewFrameRequest req;
   if (!preview_sequence_mode_) {
     if (selected_source_take_ >= 0 &&
@@ -415,16 +1485,58 @@ void DirectorUI::upload_preview_texture(ID3D11Device *device,
 void DirectorUI::on_resize_buffers() noexcept {
   video_recorder_.on_resize_buffers();
   video_player_.release_dx11_resources();
+  release_cam_thumb_gpu();
 }
 
 void DirectorUI::scan_takes_directory() {
   takes_.clear();
+  ++takes_gen_;
   next_take_number_ = 1;
+  {
+    std::lock_guard<std::mutex> lock(bg_mutex_);
+    bg_waveform_queue_.clear();
+    bg_waveform_results_.clear();
+  }
 
   const auto takes_dir = resolved_takes_dir();
   std::error_code ec;
-  if (!std::filesystem::exists(takes_dir, ec) || ec) {
+  if (!std::filesystem::is_directory(takes_dir, ec) || ec) {
     return;
+  }
+
+  // Single-pass directory enumeration (avoids O(N^2) nested scans).
+  std::vector<std::filesystem::path> manifest_paths;
+  std::vector<std::filesystem::path> mp4_paths;
+  std::unordered_map<std::string, std::vector<std::pair<std::string, std::filesystem::path>>>
+      sibling_angles;
+
+  for (const auto &entry : std::filesystem::directory_iterator(takes_dir, ec)) {
+    if (ec) {
+      break;
+    }
+    if (is_reparse_point(entry.path()) || !entry.is_regular_file(ec) || ec) {
+      continue;
+    }
+    const std::string fname = path_to_utf8(entry.path().filename());
+    static constexpr std::string_view kManifestSuffix = ".sctake.json";
+    if (fname.size() > kManifestSuffix.size() &&
+        fname.compare(fname.size() - kManifestSuffix.size(),
+                      kManifestSuffix.size(), kManifestSuffix) == 0) {
+      manifest_paths.push_back(entry.path());
+      continue;
+    }
+    if (to_lower_copy(entry.path().extension().string()) == ".mp4") {
+      mp4_paths.push_back(entry.path());
+      const std::string stem = path_to_utf8(entry.path().stem());
+      const std::size_t sep = stem.find("__");
+      if (sep != std::string::npos && sep > 0 && sep + 2 < stem.size()) {
+        const std::string parent_id = stem.substr(0, sep);
+        const std::string cam_id = stem.substr(sep + 2);
+        if (is_valid_identifier(parent_id) && is_valid_identifier(cam_id)) {
+          sibling_angles[parent_id].emplace_back(cam_id, entry.path());
+        }
+      }
+    }
   }
 
   std::vector<std::string> seen_ids;
@@ -432,54 +1544,66 @@ void DirectorUI::scan_takes_directory() {
     return std::find(seen_ids.begin(), seen_ids.end(), id) != seen_ids.end();
   };
 
-  for (const auto &entry : std::filesystem::directory_iterator(takes_dir, ec)) {
-    if (ec) {
-      break;
-    }
-    if (!entry.is_regular_file(ec) || ec) {
-      continue;
-    }
-    const std::string fname = entry.path().filename().string();
-    static constexpr std::string_view kSuffix = ".sctake.json";
-    if (fname.size() <= kSuffix.size() ||
-        fname.compare(fname.size() - kSuffix.size(), kSuffix.size(), kSuffix) !=
-            0) {
-      continue;
-    }
+  for (const auto &mpath : manifest_paths) {
     try {
-      std::ifstream in(entry.path(), std::ios::binary);
-      if (!in) {
+      nlohmann::json doc;
+      if (!parse_bounded_json_file(mpath, 1U * 1024U * 1024U, 16, doc)) {
         continue;
       }
-      const nlohmann::json doc = nlohmann::json::parse(in);
+      const std::string fname = path_to_utf8(mpath.filename());
+      static constexpr std::string_view kSuffix = ".sctake.json";
+      std::string fallback_id = fname.substr(0, fname.size() - kSuffix.size());
+      std::string rec_id = doc.value("id", fallback_id);
+      if (!is_valid_identifier(rec_id)) {
+        if (!is_valid_identifier(fallback_id)) {
+          continue;
+        }
+        rec_id = fallback_id;
+      }
+      if (has_seen(rec_id)) {
+        continue;
+      }
+
       TakeRecord rec;
-      rec.id = doc.value("id", fname.substr(0, fname.size() - kSuffix.size()));
-      rec.label = doc.value("label", "");
-      rec.profile_name = doc.value("profile", "Dialogue coverage");
+      rec.id = rec_id;
+      rec.label = strip_control_chars(doc.value("label", ""));
+      rec.profile_name = strip_control_chars(doc.value("profile", "Dialogue coverage"));
       rec.profile_id = doc.value("profile_id", "");
       rec.primary_camera_id = doc.value("primary_camera_id", "wide");
+      if (!is_valid_identifier(rec.primary_camera_id)) {
+        rec.primary_camera_id = "wide";
+      }
       rec.mode = doc.value("mode", "timed");
-      rec.status = doc.value("status", "COMPLETE");
+      rec.status = strip_control_chars(doc.value("status", "COMPLETE"));
       rec.created_utc = doc.value("created_utc", "");
-      rec.duration_seconds = doc.value("duration_seconds", 0.0);
+      const double raw_dur = doc.value("duration_seconds", 0.0);
+      rec.duration_seconds =
+          std::isfinite(raw_dur) ? std::clamp(raw_dur, 0.0, 86400.0) : 0.0;
       rec.byte_size = doc.value(
-          "byte_size", static_cast<std::uint64_t>(entry.file_size(ec)));
-      rec.manifest_path = entry.path();
+          "byte_size",
+          static_cast<std::uint64_t>(std::filesystem::file_size(mpath, ec)));
+      rec.manifest_path = mpath;
 
       if (doc.contains("angle_mp4s") && doc["angle_mp4s"].is_object()) {
-        for (const auto &[cam_id, rel_name] : doc["angle_mp4s"].items()) {
-          if (rel_name.is_string()) {
-            const auto ang_path = takes_dir / rel_name.get<std::string>();
-            if (std::filesystem::exists(ang_path, ec) && !ec) {
-              rec.angle_mp4s.emplace(cam_id, ang_path);
-            }
+        for (const auto &[cam_id, rel_val] : doc["angle_mp4s"].items()) {
+          if (!is_valid_identifier(cam_id) || !rel_val.is_string()) {
+            continue;
+          }
+          const std::string rel_name = rel_val.get<std::string>();
+          if (!is_safe_child_filename(rel_name) ||
+              to_lower_copy(utf8_to_path(rel_name).extension().string()) != ".mp4") {
+            continue;
+          }
+          const auto ang_path = takes_dir / utf8_to_path(rel_name);
+          if (is_contained_path(takes_dir, ang_path, true, false)) {
+            rec.angle_mp4s.emplace(cam_id, ang_path);
           }
         }
       }
 
       const std::filesystem::path candidate_replay =
-          takes_dir / (rec.id + ".screplay");
-      if (std::filesystem::exists(candidate_replay, ec) && !ec) {
+          takes_dir / utf8_to_path(rec.id + ".screplay");
+      if (is_contained_path(takes_dir, candidate_replay, true, false)) {
         rec.replay_path = candidate_replay;
         ReplayFileHeader rhdr;
         if (probe_screplay_header(candidate_replay, rhdr) ==
@@ -489,59 +1613,51 @@ void DirectorUI::scan_takes_directory() {
           if (rec.profile_id.empty()) {
             rec.profile_id = rhdr.profile_id;
           }
-          if (!rhdr.primary_camera_id.empty()) {
+          if (!rhdr.primary_camera_id.empty() &&
+              is_valid_identifier(rhdr.primary_camera_id)) {
             rec.primary_camera_id = rhdr.primary_camera_id;
           }
         }
       }
 
       const std::string mp4_name = doc.value("mp4_file", rec.id + ".mp4");
-      const std::filesystem::path candidate_mp4 = takes_dir / mp4_name;
-      if (std::filesystem::exists(candidate_mp4, ec) && !ec) {
-        const Mp4Metadata meta = probe_mp4_metadata(candidate_mp4);
-        if (meta.valid) {
-          rec.has_video = true;
-          rec.has_audio = meta.has_audio;
-          rec.mp4_path = candidate_mp4;
-          rec.video_width = meta.width;
-          rec.video_height = meta.height;
-          rec.video_fps = meta.fps;
-          rec.duration_seconds =
-              std::max(rec.duration_seconds, meta.duration_seconds);
-          rec.byte_size = std::max(rec.byte_size, meta.byte_size);
-          if (rec.has_audio) {
-            rec.waveform_peaks =
-                extract_mp4_waveform_peaks(candidate_mp4, 96ULL);
-          }
-          if (!rec.primary_camera_id.empty()) {
-            rec.angle_mp4s.try_emplace(rec.primary_camera_id, candidate_mp4);
+      if (is_safe_child_filename(mp4_name) &&
+          to_lower_copy(utf8_to_path(mp4_name).extension().string()) == ".mp4") {
+        const std::filesystem::path candidate_mp4 =
+            takes_dir / utf8_to_path(mp4_name);
+        if (is_contained_path(takes_dir, candidate_mp4, true, false)) {
+          const Mp4Metadata meta = probe_mp4_metadata(candidate_mp4);
+          if (meta.valid) {
+            rec.has_video = true;
+            rec.has_audio = meta.has_audio;
+            rec.mp4_path = candidate_mp4;
+            rec.video_width = meta.width;
+            rec.video_height = meta.height;
+            rec.video_fps = meta.fps;
+            rec.duration_seconds =
+                std::max(rec.duration_seconds, meta.duration_seconds);
+            rec.byte_size = std::max(rec.byte_size, meta.byte_size);
+            if (rec.has_audio) {
+              enqueue_waveform_extraction(rec.id, candidate_mp4);
+            }
+            if (!rec.primary_camera_id.empty()) {
+              rec.angle_mp4s.try_emplace(rec.primary_camera_id, candidate_mp4);
+            }
           }
         }
       }
 
-      // Auto-discover sibling angle files `<take-id>__<cam-id>.mp4`
-      const std::string angle_prefix = rec.id + "__";
-      for (const auto &ang_entry :
-           std::filesystem::directory_iterator(takes_dir, ec)) {
-        if (ec || !ang_entry.is_regular_file(ec)) {
-          continue;
-        }
-        if (to_lower_copy(ang_entry.path().extension().string()) != ".mp4") {
-          continue;
-        }
-        const std::string stem = ang_entry.path().stem().string();
-        if (stem.rfind(angle_prefix, 0) == 0 &&
-            stem.size() > angle_prefix.size()) {
-          const std::string cam_id = stem.substr(angle_prefix.size());
-          if (is_valid_identifier(cam_id)) {
-            rec.angle_mp4s.try_emplace(cam_id, ang_entry.path());
-          }
+      if (const auto sit = sibling_angles.find(rec.id);
+          sit != sibling_angles.end()) {
+        for (const auto &[cam_id, ang_path] : sit->second) {
+          rec.angle_mp4s.try_emplace(cam_id, ang_path);
         }
       }
 
       int parsed_num = 0;
       if (try_parse_take_number(rec.id, parsed_num) &&
-          parsed_num >= next_take_number_) {
+          parsed_num >= next_take_number_ &&
+          parsed_num < std::numeric_limits<int>::max()) {
         next_take_number_ = parsed_num + 1;
       }
       seen_ids.push_back(rec.id);
@@ -551,25 +1667,15 @@ void DirectorUI::scan_takes_directory() {
   }
 
   // Also discover standalone `.mp4` files dropped directly into TakesFolder.
-  for (const auto &entry : std::filesystem::directory_iterator(takes_dir, ec)) {
-    if (ec) {
-      break;
-    }
-    if (!entry.is_regular_file(ec) || ec) {
-      continue;
-    }
-    const auto ext = to_lower_copy(entry.path().extension().string());
-    if (ext != ".mp4") {
-      continue;
-    }
-    const std::string stem = entry.path().stem().string();
+  for (const auto &mp4_path : mp4_paths) {
+    const std::string stem = path_to_utf8(mp4_path.stem());
     if (stem.find("__") != std::string::npos) {
       continue;
     }
     if (!is_valid_identifier(stem) || has_seen(stem)) {
       continue;
     }
-    const Mp4Metadata meta = probe_mp4_metadata(entry.path());
+    const Mp4Metadata meta = probe_mp4_metadata(mp4_path);
     if (!meta.valid) {
       continue;
     }
@@ -581,17 +1687,65 @@ void DirectorUI::scan_takes_directory() {
     rec.status = "COMPLETE";
     rec.duration_seconds = std::max(1.0, meta.duration_seconds);
     rec.byte_size = meta.byte_size;
-    rec.mp4_path = entry.path();
+    rec.mp4_path = mp4_path;
     rec.video_width = meta.width;
     rec.video_height = meta.height;
     rec.video_fps = meta.fps;
     rec.has_video = true;
     rec.has_audio = meta.has_audio;
     if (rec.has_audio) {
-      rec.waveform_peaks = extract_mp4_waveform_peaks(entry.path(), 96ULL);
+      enqueue_waveform_extraction(rec.id, mp4_path);
     }
     seen_ids.push_back(rec.id);
     takes_.push_back(std::move(rec));
+  }
+
+  // Also discover clean PNG screenshots in ScreenshotsFolder (`screencapture-000.png`, etc.).
+  const auto shots_dir = resolved_screenshots_dir();
+  std::error_code sec;
+  if (std::filesystem::is_directory(shots_dir, sec) && !sec &&
+      !is_reparse_point(shots_dir)) {
+    for (const auto &entry :
+         std::filesystem::directory_iterator(shots_dir, sec)) {
+      if (sec) {
+        break;
+      }
+      if (is_reparse_point(entry.path()) || !entry.is_regular_file(sec) ||
+          sec) {
+        continue;
+      }
+      if (to_lower_copy(entry.path().extension().string()) != ".png") {
+        continue;
+      }
+      const std::string stem = path_to_utf8(entry.path().stem());
+      if (!is_valid_identifier(stem) || has_seen(stem)) {
+        continue;
+      }
+      if (!is_contained_path(shots_dir, entry.path(), true, false)) {
+        continue;
+      }
+      const PngMetadata pmeta = probe_png_metadata(entry.path());
+      if (!pmeta.valid) {
+        continue;
+      }
+      TakeRecord rec;
+      rec.id = stem;
+      rec.label = "Screenshot";
+      rec.profile_name = "Still Frame";
+      rec.mode = "still";
+      rec.status = "IMG";
+      rec.duration_seconds = 4.0;
+      rec.byte_size = pmeta.byte_size;
+      rec.mp4_path = entry.path();
+      rec.video_width = pmeta.width;
+      rec.video_height = pmeta.height;
+      rec.video_fps = 30.0;
+      rec.has_video = true;
+      rec.has_audio = false;
+      rec.is_still_image = true;
+      seen_ids.push_back(rec.id);
+      takes_.push_back(std::move(rec));
+    }
   }
 
   std::sort(
@@ -665,7 +1819,8 @@ bool DirectorUI::start_recording(std::string_view label,
     return false;
   }
 
-  if (profiles_.empty()) {
+  const CameraProfile *prof_ptr = active_profile();
+  if (prof_ptr == nullptr) {
     std::string msg = "Cannot start recording: no camera profiles loaded.";
     status_banner_ = msg;
     if (out_message) {
@@ -674,8 +1829,7 @@ bool DirectorUI::start_recording(std::string_view label,
     return false;
   }
 
-  const auto &current_profile =
-      profiles_[static_cast<std::size_t>(selected_profile_)];
+  const auto &current_profile = *prof_ptr;
   const auto takes_dir = resolved_takes_dir();
   std::error_code ec;
   std::filesystem::create_directories(takes_dir, ec);
@@ -684,7 +1838,9 @@ bool DirectorUI::start_recording(std::string_view label,
   preflight_conditions_.storage_budget_available =
       (storage_status_.health != StorageHealth::full);
 
-  const auto report = run_preflight(current_profile, preflight_conditions_);
+  const auto report =
+      run_preflight(preflight_profile_snapshot(current_profile),
+                    preflight_conditions_);
   if (!report.ready()) {
     std::string msg =
         report.errors.empty() ? "Preflight failed." : report.errors.front();
@@ -708,12 +1864,20 @@ bool DirectorUI::start_recording(std::string_view label,
   }
 
   recording_paused_ = false;
+  pending_replay_discontinuity_ = false;
   reshoot_angle_active_ = false;
   reshoot_replay_actors_ = false;
+  reshoot_master_take_id_.clear();
+  reshoot_target_camera_id_.clear();
+  reshoot_target_duration_sec_ = 0.0;
+  ++capture_session_gen_;
   active_take_id_ = format_take_id(next_take_number_++);
-  active_take_label_ =
-      label.empty() ? std::string{take_label_buf_} : std::string{label};
+  active_take_label_ = strip_control_chars(
+      label.empty() ? std::string_view{take_label_buf_} : label);
   active_take_mp4_ = takes_dir / (active_take_id_ + ".mp4");
+  invalidate_bg_waveform(active_take_mp4_);
+  video_player_.invalidate_file(active_take_mp4_);
+  audio_playback_.invalidate_file(active_take_mp4_);
   active_take_bytes_ = 2048ULL;
   active_take_partial_sec_ = 0.0;
   preflight_conditions_.operation_in_progress = true;
@@ -814,6 +1978,9 @@ bool DirectorUI::toggle_recording_pause(std::string *out_message) {
     return false;
   }
   recording_paused_ = !recording_paused_;
+  if (!recording_paused_) {
+    pending_replay_discontinuity_ = true;
+  }
   audio_capture_.set_paused(recording_paused_);
   std::string msg =
       (recording_paused_ ? "Recording PAUSED: " : "Recording RESUMED: ") +
@@ -867,14 +2034,11 @@ bool DirectorUI::stop_recording(bool interrupted_full,
        interrupted_full)
           ? "PARTIAL (STORAGE FULL)"
           : "COMPLETE";
+  const CameraProfile *prof_ptr = active_profile();
   const std::string profile_name =
-      profiles_.empty()
-          ? std::string{"Unknown"}
-          : profiles_[static_cast<std::size_t>(selected_profile_)].name;
+      prof_ptr != nullptr ? prof_ptr->name : std::string{"Unknown"};
   const std::string profile_id =
-      profiles_.empty()
-          ? std::string{}
-          : profiles_[static_cast<std::size_t>(selected_profile_)].id;
+      prof_ptr != nullptr ? prof_ptr->id : std::string{};
   const std::string primary_cam_id = active_monitor_camera_id();
   const std::string mode_str =
       (recording_mode_ == RecordingMode::rolling) ? "rolling" : "timed";
@@ -931,6 +2095,7 @@ bool DirectorUI::stop_recording(bool interrupted_full,
         std::filesystem::exists(pass_mp4, ec)) {
       takes_[static_cast<std::size_t>(master_idx)]
           .angle_mp4s[cam_id] = pass_mp4;
+      ++takes_gen_;
       (void)persist_take_manifest(master_idx);
     }
 
@@ -967,63 +2132,56 @@ bool DirectorUI::stop_recording(bool interrupted_full,
 
   std::uint64_t total_written_bytes = 0;
   std::uint64_t replay_frame_count = 0;
+  bool has_replay_v2 = false;
   bool write_ok = true;
 
   try {
     std::string replay_err;
-    if (!replay_session_.stop_and_write(replay_path, &replay_frame_count,
-                                         &replay_err)) {
-      spdlog::warn("Replay v2 write failed for {}: {}", active_take_id_,
-                   replay_err);
-      write_ok = false;
+    if (replay_session_.stop_and_write(replay_path, &replay_frame_count,
+                                       &replay_err)) {
+      has_replay_v2 = true;
+    } else {
+      spdlog::warn("Replay v2 write failed for {}: {} (saving MP4 manifest anyway)",
+                   active_take_id_, replay_err);
+      replay_frame_count = 0;
     }
 
-    if (write_ok) {
-      std::uint64_t replay_size = 0;
-      if (std::filesystem::exists(replay_path, ec)) {
-        replay_size = static_cast<std::uint64_t>(
-            std::filesystem::file_size(replay_path, ec));
-      }
+    std::uint64_t replay_size = 0;
+    if (has_replay_v2 && std::filesystem::exists(replay_path, ec)) {
+      replay_size = static_cast<std::uint64_t>(
+          std::filesystem::file_size(replay_path, ec));
+    }
 
-      nlohmann::json angle_obj = nlohmann::json::object();
-      if (!active_take_mp4_.empty() && !primary_cam_id.empty()) {
-        angle_obj[primary_cam_id] = active_take_mp4_.filename().string();
-      }
+    nlohmann::json angle_obj = nlohmann::json::object();
+    if (!active_take_mp4_.empty() && !primary_cam_id.empty()) {
+      angle_obj[primary_cam_id] = path_to_utf8(active_take_mp4_.filename());
+    }
 
-      nlohmann::json doc = {
-          {"id", active_take_id_},
-          {"label", active_take_label_},
-          {"profile", profile_name},
-          {"profile_id", profile_id},
-          {"primary_camera_id", primary_cam_id},
-          {"mode", mode_str},
-          {"status", status_str},
-          {"created_utc", current_utc_iso8601()},
-          {"duration_seconds", final_dur},
-          {"mp4_file", active_take_mp4_.filename().string()},
-          {"video_width", mp4_meta.width},
-          {"video_height", mp4_meta.height},
-          {"video_fps", mp4_meta.fps},
-          {"has_audio", mp4_meta.has_audio},
-          {"replay_frame_count", replay_frame_count},
-          {"angle_mp4s", angle_obj},
-          {"byte_size", replay_size + mp4_bytes},
-      };
-      const std::string serialized = doc.dump(2) + "\n";
-      std::ofstream json_out(manifest_path, std::ios::binary | std::ios::trunc);
-      if (!json_out) {
-        write_ok = false;
-      } else {
-        json_out.write(serialized.data(),
-                       static_cast<std::streamsize>(serialized.size()));
-        json_out.flush();
-        if (!json_out) {
-          write_ok = false;
-        } else {
-          total_written_bytes = replay_size + mp4_bytes +
-                                static_cast<std::uint64_t>(serialized.size());
-        }
-      }
+    nlohmann::json doc = {
+        {"id", active_take_id_},
+        {"label", active_take_label_},
+        {"profile", profile_name},
+        {"profile_id", profile_id},
+        {"primary_camera_id", primary_cam_id},
+        {"mode", mode_str},
+        {"status", status_str},
+        {"created_utc", current_utc_iso8601()},
+        {"duration_seconds", final_dur},
+        {"mp4_file", path_to_utf8(active_take_mp4_.filename())},
+        {"video_width", mp4_meta.width},
+        {"video_height", mp4_meta.height},
+        {"video_fps", mp4_meta.fps},
+        {"has_audio", mp4_meta.has_audio},
+        {"replay_frame_count", replay_frame_count},
+        {"angle_mp4s", angle_obj},
+        {"byte_size", replay_size + mp4_bytes},
+    };
+    const std::string serialized = doc.dump(2) + "\n";
+    if (!atomic_write_text_file(manifest_path, serialized)) {
+      write_ok = false;
+    } else {
+      total_written_bytes = replay_size + mp4_bytes +
+                            static_cast<std::uint64_t>(serialized.size());
     }
   } catch (const std::exception &) {
     write_ok = false;
@@ -1045,8 +2203,8 @@ bool DirectorUI::stop_recording(bool interrupted_full,
     rec.byte_size = total_written_bytes;
     rec.manifest_path = manifest_path;
     rec.mp4_path = active_take_mp4_;
-    rec.replay_path = replay_path;
-    rec.has_screplay_v2 = true;
+    rec.replay_path = has_replay_v2 ? replay_path : std::filesystem::path{};
+    rec.has_screplay_v2 = has_replay_v2;
     rec.replay_frame_count = replay_frame_count;
     rec.video_width = mp4_meta.width;
     rec.video_height = mp4_meta.height;
@@ -1057,9 +2215,10 @@ bool DirectorUI::stop_recording(bool interrupted_full,
       rec.angle_mp4s[primary_cam_id] = active_take_mp4_;
     }
     if (rec.has_audio) {
-      rec.waveform_peaks = extract_mp4_waveform_peaks(active_take_mp4_, 96ULL);
+      enqueue_waveform_extraction(rec.id, active_take_mp4_);
     }
     takes_.push_back(std::move(rec));
+    ++takes_gen_;
     select_source_take(static_cast<int>(takes_.size()) - 1);
   } else {
     capture_clock_.fail_finalization();
@@ -1129,19 +2288,13 @@ bool DirectorUI::persist_take_manifest(int take_index) {
       target.manifest_path.empty() ? (takes_dir / (target.id + ".sctake.json"))
                                    : target.manifest_path;
   try {
-    nlohmann::json doc;
+    nlohmann::json doc = nlohmann::json::object();
     std::error_code ec;
     if (std::filesystem::exists(manifest_path, ec) && !ec) {
-      std::ifstream in(manifest_path, std::ios::binary);
-      if (in) {
-        doc = nlohmann::json::parse(in, nullptr, false);
-        if (doc.is_discarded()) {
-          doc = nlohmann::json::object();
-        }
+      nlohmann::json parsed;
+      if (parse_bounded_json_file(manifest_path, 1U * 1024U * 1024U, 16, parsed)) {
+        doc = std::move(parsed);
       }
-    }
-    if (!doc.is_object()) {
-      doc = nlohmann::json::object();
     }
     doc["id"] = target.id;
     doc["label"] = target.label;
@@ -1155,7 +2308,7 @@ bool DirectorUI::persist_take_manifest(int take_index) {
     doc["duration_seconds"] = target.duration_seconds;
     doc["byte_size"] = target.byte_size;
     if (!target.mp4_path.empty()) {
-      doc["mp4_file"] = target.mp4_path.filename().string();
+      doc["mp4_file"] = path_to_utf8(target.mp4_path.filename());
     }
     doc["video_width"] = target.video_width;
     doc["video_height"] = target.video_height;
@@ -1164,21 +2317,14 @@ bool DirectorUI::persist_take_manifest(int take_index) {
     doc["replay_frame_count"] = target.replay_frame_count;
     nlohmann::json angle_obj = nlohmann::json::object();
     for (const auto &[cid, apath] : target.angle_mp4s) {
-      if (!cid.empty() && !apath.empty()) {
-        angle_obj[cid] = apath.filename().string();
+      if (is_valid_identifier(cid) && !apath.empty()) {
+        angle_obj[cid] = path_to_utf8(apath.filename());
       }
     }
     doc["angle_mp4s"] = angle_obj;
 
-    std::filesystem::create_directories(manifest_path.parent_path(), ec);
-    std::ofstream out(manifest_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return false;
-    }
     const std::string serialized = doc.dump(2) + "\n";
-    out.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
-    out.flush();
-    if (!out) {
+    if (!atomic_write_text_file(manifest_path, serialized)) {
       return false;
     }
     target.manifest_path = manifest_path;
@@ -1212,14 +2358,20 @@ void DirectorUI::link_take_to_camera_angle(
     const std::filesystem::path &mp4_path) {
   if (master_take_index < 0 ||
       master_take_index >= static_cast<int>(takes_.size()) ||
-      camera_id.empty() || mp4_path.empty()) {
+      !is_valid_identifier(camera_id) || mp4_path.empty()) {
+    return;
+  }
+  const auto takes_dir = resolved_takes_dir();
+  if (!is_contained_path(takes_dir, mp4_path, true, false)) {
+    status_banner_ = "Cannot link angle outside Takes folder.";
     return;
   }
   auto &master = takes_[static_cast<std::size_t>(master_take_index)];
   master.angle_mp4s[std::string{camera_id}] = mp4_path;
+  ++takes_gen_;
   (void)persist_take_manifest(master_take_index);
   status_banner_ = "Linked camera '" + std::string{camera_id} + "' to '" +
-                   mp4_path.filename().string() + "'.";
+                   path_to_utf8(mp4_path.filename()) + "'.";
 }
 
 bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
@@ -1230,7 +2382,12 @@ bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
     status_banner_ = "Finish or stop the current recording first.";
     return false;
   }
-  if (storage_status_.health == StorageHealth::full || profiles_.empty()) {
+  if (!is_valid_identifier(master_take_id) || !is_valid_identifier(camera_id)) {
+    status_banner_ = "Invalid take or camera identifier for 3D pass.";
+    return false;
+  }
+  const CameraProfile *prof_ptr = active_profile();
+  if (storage_status_.health == StorageHealth::full || prof_ptr == nullptr) {
     status_banner_ = "Cannot start 3D camera pass: storage full or no profile.";
     return false;
   }
@@ -1247,8 +2404,7 @@ bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
   }
   load_replay_for_take(master_idx);
 
-  const auto &current_profile =
-      profiles_[static_cast<std::size_t>(selected_profile_)];
+  const auto &current_profile = *prof_ptr;
   for (int r = 0; r < static_cast<int>(current_profile.rigs.size()); ++r) {
     if (current_profile.rigs[static_cast<std::size_t>(r)].id == camera_id) {
       selected_rig_ = r;
@@ -1261,7 +2417,9 @@ bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
   std::filesystem::create_directories(takes_dir, ec);
   preflight_conditions_.storage_writable = !ec;
   preflight_conditions_.operation_in_progress = false;
-  const auto report = run_preflight(current_profile, preflight_conditions_);
+  const auto report =
+      run_preflight(preflight_profile_snapshot(current_profile),
+                    preflight_conditions_);
   if (!report.ready()) {
     status_banner_ = "[BLOCKED] Preflight failed for 3D camera pass.";
     return false;
@@ -1288,6 +2446,9 @@ bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
       std::string{master_take_id} + "__" + std::string{camera_id};
   active_take_label_ = "Angle " + std::string{camera_id};
   active_take_mp4_ = takes_dir / (active_take_id_ + ".mp4");
+  invalidate_bg_waveform(active_take_mp4_);
+  video_player_.invalidate_file(active_take_mp4_);
+  audio_playback_.invalidate_file(active_take_mp4_);
   active_take_bytes_ = 2048ULL;
   active_take_partial_sec_ = 0.0;
   preflight_conditions_.operation_in_progress = true;
@@ -1305,7 +2466,12 @@ bool DirectorUI::start_angle_pass_recording(std::string_view master_take_id,
     capture_clock_.acknowledge_finalized();
     preflight_conditions_.operation_in_progress = false;
     reshoot_angle_active_ = false;
+    reshoot_replay_actors_ = false;
+    reshoot_master_take_id_.clear();
+    reshoot_target_camera_id_.clear();
+    reshoot_target_duration_sec_ = 0.0;
     active_take_id_.clear();
+    active_take_label_.clear();
     active_take_mp4_.clear();
     status_banner_ = "3D angle recorder failed: " + rec_err;
     return false;
@@ -1348,11 +2514,176 @@ bool DirectorUI::rename_take_label(int take_index, std::string_view new_label) {
 
 void DirectorUI::open_takes_folder() {
   const auto takes_dir = resolved_takes_dir();
+  if (!is_safe_local_shell_path(takes_dir)) {
+    status_banner_ = "Refused unsafe Takes folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
   std::error_code ec;
   std::filesystem::create_directories(takes_dir, ec);
-  ShellExecuteW(nullptr, L"open", takes_dir.c_str(), nullptr, nullptr,
-                SW_SHOWNORMAL);
+  if (ec || is_reparse_point(takes_dir)) {
+    status_banner_ = "Refused reparse/invalid Takes folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  const HINSTANCE rc = ShellExecuteW(nullptr, L"explore", takes_dir.c_str(),
+                                     nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+    status_banner_ = "Failed to open Takes folder.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
   status_banner_ = "Opened Takes folder: " + path_to_utf8(takes_dir);
+}
+
+void DirectorUI::open_screenshots_folder() {
+  const auto shots_dir = resolved_screenshots_dir();
+  if (!is_safe_local_shell_path(shots_dir)) {
+    status_banner_ = "Refused unsafe Screenshots folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(shots_dir, ec);
+  if (ec || is_reparse_point(shots_dir)) {
+    status_banner_ = "Refused reparse/invalid Screenshots folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  const HINSTANCE rc = ShellExecuteW(nullptr, L"explore", shots_dir.c_str(),
+                                     nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+    status_banner_ = "Failed to open Screenshots folder.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  status_banner_ = "Opened Screenshots folder: " + path_to_utf8(shots_dir);
+}
+
+void DirectorUI::request_screenshot_capture() noexcept {
+  pending_screenshot_capture_ = true;
+}
+
+void DirectorUI::add_camera_rig() {
+  if (profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.size() >= kMaxProfileRigs) {
+    status_banner_ = "Maximum of 4 cameras per setup reached.";
+    return;
+  }
+  const std::size_t next_num = rigs.size() + 1U;
+  std::string cand_id = "camera-" + std::to_string(next_num);
+  auto exists_id = [&](std::string_view id) {
+    for (const auto &r : rigs) {
+      if (r.id == id) {
+        return true;
+      }
+    }
+    return false;
+  };
+  int extra = static_cast<int>(next_num);
+  while (exists_id(cand_id) && extra < 20) {
+    cand_id = "camera-" + std::to_string(++extra);
+  }
+  CameraRig added;
+  if (!rigs.empty()) {
+    const int cur_idx = std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+    added = rigs[static_cast<std::size_t>(cur_idx)];
+    added.offset.x += 90.0F;
+  } else {
+    added.anchor = "player";
+    added.offset = Vector3{0.0F, -220.0F, 145.0F};
+    added.fov_degrees = 55.0F;
+    added.motion = "follow";
+  }
+  added.id = std::move(cand_id);
+  added.role = "Camera " + std::to_string(extra);
+  const int new_idx = static_cast<int>(rigs.size());
+  rigs.push_back(std::move(added));
+  if (new_idx >= 0 && new_idx < static_cast<int>(kMaxProfileRigs)) {
+    op_state_.slot_locks[static_cast<std::size_t>(new_idx)] = CameraSlotLockState{};
+  }
+  selected_rig_ = new_idx;
+  status_banner_ = "Added [" + std::to_string(new_idx + 1) + "] " +
+                   rigs[static_cast<std::size_t>(new_idx)].role + " (" +
+                   std::to_string(rigs.size()) + "/4 cameras).";
+}
+
+void DirectorUI::capture_nle_monitor_screenshot() {
+  RgbaFrame frame;
+  if (!video_player_.copy_current_frame(frame) || !frame.valid()) {
+    status_banner_ =
+        "No active decoded video/still frame in the NLE Video Monitor yet.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(bg_mutex_);
+  if (!bg_started_ || bg_stop_) {
+    return;
+  }
+  bg_screenshot_queue_.push_back(
+      ScreenshotJob{std::move(frame), resolved_screenshots_dir()});
+  bg_cv_.notify_one();
+}
+
+void DirectorUI::remove_active_camera_rig() {
+  if (profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.size() <= 1U) {
+    status_banner_ = "At least 1 camera is required in a setup.";
+    return;
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+  const std::string removed_id = rigs[static_cast<std::size_t>(r_idx)].id;
+  rigs.erase(rigs.begin() + r_idx);
+  for (std::size_t i = static_cast<std::size_t>(r_idx); i + 1U < kMaxProfileRigs;
+       ++i) {
+    op_state_.slot_locks[i] = op_state_.slot_locks[i + 1U];
+  }
+  op_state_.slot_locks[kMaxProfileRigs - 1U] = CameraSlotLockState{};
+  selected_rig_ = std::clamp(r_idx, 0, static_cast<int>(rigs.size()) - 1);
+  status_banner_ = "Removed camera '" + removed_id + "' (" +
+                   std::to_string(rigs.size()) + "/4 cameras remaining).";
+}
+
+void DirectorUI::toggle_selected_rig_lock() {
+  if (profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.empty()) {
+    return;
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+  auto &lk = op_state_.slot_locks[static_cast<std::size_t>(r_idx)];
+  lk.locked = !lk.locked;
+  if (lk.locked &&
+      static_cast<std::size_t>(r_idx) < live_telemetry_.rig_pose_count) {
+    const auto &pose = live_telemetry_.all_rig_poses[static_cast<std::size_t>(r_idx)];
+    lk.locked_world_pos = pose.position;
+    lk.locked_pitch_rad = pose.pitch_rad;
+    lk.locked_yaw_rad = pose.yaw_rad;
+  }
+  const std::string &cid = rigs[static_cast<std::size_t>(r_idx)].id;
+  status_banner_ = lk.locked
+                       ? ("Locked off [" + std::to_string(r_idx + 1) + "] " +
+                          cid +
+                          (lk.world_lock ? " (Tripod World Lock)."
+                                         : " (Follow Lock)."))
+                       : ("Unlocked [" + std::to_string(r_idx + 1) + "] " +
+                          cid + " for repositioning.");
 }
 
 void DirectorUI::delete_take_files(int take_index) {
@@ -1374,18 +2705,27 @@ void DirectorUI::delete_take_files(int take_index) {
   if (!target.mp4_path.empty()) {
     video_player_.invalidate_file(target.mp4_path);
     audio_playback_.invalidate_file(target.mp4_path);
+    invalidate_bg_waveform(target.mp4_path);
   }
   for (const auto &[cam_id, ang_path] : target.angle_mp4s) {
     (void)cam_id;
     if (!ang_path.empty() && ang_path != target.mp4_path) {
       video_player_.invalidate_file(ang_path);
       audio_playback_.invalidate_file(ang_path);
+      invalidate_bg_waveform(ang_path);
     }
   }
 
+  const auto takes_dir = resolved_takes_dir();
+  const auto shots_dir = resolved_screenshots_dir();
+  const auto &allowed_root = target.is_still_image ? shots_dir : takes_dir;
   std::vector<std::string> remove_errors;
   auto try_remove_file = [&](const std::filesystem::path &path) {
     if (path.empty()) {
+      return;
+    }
+    if (!is_contained_path(allowed_root, path, true, false)) {
+      remove_errors.push_back(path.filename().string() + " (outside folder)");
       return;
     }
     std::error_code ec;
@@ -1464,9 +2804,17 @@ void DirectorUI::delete_take_files(int take_index) {
 
 void DirectorUI::tick_recording(double delta_seconds) {
   const double clamped_dt = std::clamp(delta_seconds, 0.0, 0.25);
+  typing_poll_accum_ += clamped_dt;
+  if ((live_camera_preview_ || op_state_.active) &&
+      capture_clock_.state() != CaptureState::recording) {
+    live_cam_elapsed_sec_ += clamped_dt;
+  }
   if (hud_toast_timer_ > 0.0) {
     hud_toast_timer_ = std::max(0.0, hud_toast_timer_ - clamped_dt);
   }
+
+  drain_bg_results();
+  drain_picker_result();
 
   if (capture_clock_.state() == CaptureState::recording && !recording_paused_) {
     active_take_partial_sec_ += clamped_dt;
@@ -1497,7 +2845,16 @@ void DirectorUI::tick_recording(double delta_seconds) {
   storage_poll_accum_ += clamped_dt;
   if (storage_poll_accum_ >= 1.0) {
     storage_poll_accum_ = 0.0;
-    refresh_storage_status();
+    {
+      std::lock_guard<std::mutex> lock(bg_mutex_);
+      if (bg_started_ && !bg_stop_) {
+        bg_storage_takes_dir_ = resolved_takes_dir();
+        bg_max_storage_gb_ = settings_.storage_config.max_storage_gb;
+        bg_min_free_gb_ = settings_.storage_config.min_free_disk_gb;
+        bg_storage_req_ = true;
+        bg_cv_.notify_one();
+      }
+    }
 
     if (capture_clock_.state() == CaptureState::recording &&
         storage_status_.health == StorageHealth::full) {
@@ -1511,13 +2868,25 @@ void DirectorUI::tick_scene_bridge(SkyrimSceneBridge &bridge) {
       (capture_clock_.state() == CaptureState::recording) &&
       !recording_paused_ && !reshoot_angle_active_;
 
-  const CameraRig *live_rig_ptr = nullptr;
+  const CameraProfile *prof = active_profile();
   const bool want_live_cam =
-      live_camera_preview_ ||
+      live_camera_preview_ || op_state_.active ||
       (capture_clock_.state() == CaptureState::recording &&
-       reshoot_angle_active_);
-  if (want_live_cam) {
-    live_rig_ptr = find_rig_by_id(active_monitor_camera_id());
+       reshoot_angle_active_ && !recording_paused_);
+  int target_rig_idx = selected_rig_;
+  if (want_live_cam && prof != nullptr && !prof->rigs.empty()) {
+    const std::string target_cam =
+        (reshoot_angle_active_ && !reshoot_target_camera_id_.empty())
+            ? reshoot_target_camera_id_
+            : active_monitor_camera_id();
+    for (int r = 0; r < static_cast<int>(prof->rigs.size()); ++r) {
+      if (prof->rigs[static_cast<std::size_t>(r)].id == target_cam) {
+        target_rig_idx = r;
+        break;
+      }
+    }
+    target_rig_idx = std::clamp(
+        target_rig_idx, 0, static_cast<int>(prof->rigs.size()) - 1);
   }
 
   const SceneFrame *replay_frame_ptr = nullptr;
@@ -1525,7 +2894,7 @@ void DirectorUI::tick_scene_bridge(SkyrimSceneBridge &bridge) {
   bool apply_replay_actors = false;
   Vector3 scene_origin{};
 
-  if (reshoot_angle_active_ && reshoot_replay_actors_ &&
+  if (reshoot_angle_active_ && reshoot_replay_actors_ && !recording_paused_ &&
       loaded_replay_buffer_.frame_count() > 0) {
     const auto samp = loaded_replay_buffer_.sample(capture_clock_.elapsed());
     if (samp.frame.has_value()) {
@@ -1541,13 +2910,32 @@ void DirectorUI::tick_scene_bridge(SkyrimSceneBridge &bridge) {
     }
   }
 
-  const double elapsed_sec =
+  bool poll_typing = false;
+  if (typing_poll_accum_ >= 0.10) {
+    typing_poll_accum_ = 0.0;
+    poll_typing = true;
+  }
+
+  const bool send_disc = capturing && pending_replay_discontinuity_;
+  if (send_disc) {
+    pending_replay_discontinuity_ = false;
+  }
+
+  const double rec_elapsed_sec =
       static_cast<double>(capture_clock_.elapsed().count()) / 1'000'000.0;
+  const double elapsed_sec =
+      (capture_clock_.state() == CaptureState::recording)
+          ? rec_elapsed_sec
+          : live_cam_elapsed_sec_;
+  const std::vector<CameraRig> *rigs_ptr =
+      (prof != nullptr) ? &prof->rigs : nullptr;
   bridge.schedule_game_thread_tick(
-      capturing, capture_clock_.elapsed(),
-      capturing ? &replay_session_ : nullptr, live_rig_ptr,
-      !want_live_cam, replay_frame_ptr, apply_replay_actors, scene_origin,
-      elapsed_sec);
+      capturing, capture_session_gen_, send_disc, capture_clock_.elapsed(),
+      capturing ? &replay_session_ : nullptr, rigs_ptr, target_rig_idx,
+      op_state_.slot_locks, want_live_cam, op_state_.active,
+      op_state_.view_mode, op_state_.observer, op_state_.walkable_follow_mode,
+      op_state_.lens, !want_live_cam && !op_state_.active, replay_frame_ptr,
+      apply_replay_actors, scene_origin, elapsed_sec, poll_typing);
   live_telemetry_ = bridge.latest_snapshot();
 }
 
@@ -1557,7 +2945,8 @@ void DirectorUI::render_hud_strip() {
       (storage_status_.health != StorageHealth::ok) || full_alert_latched_;
   const bool show_toast = (hud_toast_timer_ > 0.0 && !hud_toast_.empty());
 
-  if (!is_recording && !storage_alert && !show_toast) {
+  if (!is_recording && !storage_alert && !show_toast && !op_state_.active &&
+      !live_camera_preview_) {
     return;
   }
 
@@ -1585,6 +2974,42 @@ void DirectorUI::render_hud_strip() {
                 recording_mode_ == RecordingMode::rolling ? "Rolling" : "Timed",
                 format_hotkey(settings_.rec_pause_hotkey).c_str(),
                 format_hotkey(settings_.rec_stop_hotkey).c_str());
+  } else if (op_state_.active) {
+    const CameraRig *rig = active_rig();
+    const float eff_focus = op_state_.lens.auto_focus
+                                ? live_telemetry_.active_subject_distance
+                                : op_state_.lens.focus_distance;
+    const float f_mm =
+        rig != nullptr ? fov_deg_to_focal_length_mm(rig->fov_degrees) : 35.0F;
+    const bool is_locked =
+        (selected_rig_ >= 0 &&
+         selected_rig_ < static_cast<int>(kMaxProfileRigs) &&
+         op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)].locked);
+    ImGui::TextColored(is_locked ? ImVec4(0.96F, 0.78F, 0.28F, 1.0F)
+                                 : ImVec4(0.55F, 0.86F, 1.0F, 1.0F),
+                       "[BLOCKING %s%s]",
+                       op_state_.view_mode == CameraViewMode::first_person
+                           ? "1ST-P"
+                           : "3RD-P",
+                       is_locked ? " LOCKED" : "");
+    ImGui::SameLine();
+    ImGui::Text(
+        "[%d] %s  |  %.0fmm %s  |  f/%.1f  |  Focus %.0fu (%s)  |  Wheel:%s  "
+        "|  F:View L:Lock | Esc/Shift+F8:Panel | Shift+F11:Exit",
+        selected_rig_ + 1, rig != nullptr ? rig->role.c_str() : "Camera",
+        static_cast<double>(f_mm), focal_length_class_label(f_mm),
+        static_cast<double>(op_state_.lens.f_stop),
+        static_cast<double>(eff_focus),
+        op_state_.lens.auto_focus ? "AUTO" : "MAN",
+        operator_wheel_mode_label(op_state_.wheel_mode));
+  } else if (live_camera_preview_) {
+    const CameraRig *rig = active_rig();
+    ImGui::TextColored(ImVec4(0.55F, 0.86F, 1.0F, 1.0F), "[DIRECTOR BLOCKING]");
+    ImGui::SameLine();
+    ImGui::Text(
+        "[%d] %s  |  Esc/Shift+F8:Fly Full-Screen  |  Uncheck Blocking Mode to return to game",
+        selected_rig_ + 1,
+        rig != nullptr ? rig->role.c_str() : "Camera");
   } else {
     ImGui::TextColored(ImVec4(0.75F, 0.85F, 0.96F, 1.0F), "[CINEMA]");
   }
@@ -1669,6 +3094,13 @@ void DirectorUI::sync_text_buffers_from_settings() {
   std::memcpy(takes_folder_buf_, settings_.storage_config.takes_folder.data(),
               take_count);
 
+  std::memset(screenshots_folder_buf_, 0, sizeof(screenshots_folder_buf_));
+  const auto shot_count =
+      std::min<std::size_t>(settings_.storage_config.screenshots_folder.size(),
+                            sizeof(screenshots_folder_buf_) - 1);
+  std::memcpy(screenshots_folder_buf_,
+              settings_.storage_config.screenshots_folder.data(), shot_count);
+
   const std::filesystem::path proj =
       resolved_export_dir() / "SkyrimCinemaProject.scproj.json";
   const std::string proj_utf8 = path_to_utf8(proj);
@@ -1715,6 +3147,9 @@ void DirectorUI::scan_exports_directory() {
       rec.has_audio = meta.has_audio;
       exports_.push_back(std::move(rec));
     } else if (entry.is_directory(ec) && !ec) {
+      if (is_reparse_point(entry.path())) {
+        continue;
+      }
       if (!std::filesystem::exists(entry.path() / "frame_000001.png", ec) ||
           ec) {
         continue;
@@ -1747,10 +3182,25 @@ void DirectorUI::scan_exports_directory() {
 
 void DirectorUI::open_exports_folder() {
   const auto exp_dir = resolved_export_dir();
+  if (!is_safe_local_shell_path(exp_dir)) {
+    status_banner_ = "Refused unsafe Exports folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
   std::error_code ec;
   std::filesystem::create_directories(exp_dir, ec);
-  ShellExecuteW(nullptr, L"open", exp_dir.c_str(), nullptr, nullptr,
-                SW_SHOWNORMAL);
+  if (ec || is_reparse_point(exp_dir)) {
+    status_banner_ = "Refused reparse/invalid Exports folder path.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
+  const HINSTANCE rc = ShellExecuteW(nullptr, L"explore", exp_dir.c_str(),
+                                     nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+    status_banner_ = "Failed to open Exports folder.";
+    show_hud_toast(status_banner_, 3.0);
+    return;
+  }
   status_banner_ = "Opened Exports folder: " + path_to_utf8(exp_dir);
 }
 
@@ -1764,10 +3214,16 @@ void DirectorUI::delete_export_entry(int export_index) {
     status_banner_ = "Cannot delete export while it is actively rendering.";
     return;
   }
+  if (!is_contained_path(resolved_export_dir(), target.path,
+                         !target.is_png_sequence, target.is_png_sequence)) {
+    status_banner_ = "Refused deleting export outside Exports directory.";
+    return;
+  }
 
   if (!target.is_png_sequence) {
     video_player_.invalidate_file(target.path);
     audio_playback_.invalidate_file(target.path);
+    invalidate_bg_waveform(target.path);
   }
 
   std::error_code ec;
@@ -1887,21 +3343,30 @@ void DirectorUI::redo_edit() {
 }
 
 void DirectorUI::sync_sequence_transport() {
+  ++sequence_gen_;
   sequence_transport_.set_duration(sequence_.duration());
 }
 
 void DirectorUI::select_source_take(int take_index) {
   if (take_index >= 0 && take_index < static_cast<int>(takes_.size())) {
     selected_source_take_ = take_index;
-    const auto &take = takes_[static_cast<std::size_t>(take_index)];
-    const auto us = std::max<std::int64_t>(
-        1'000'000LL, static_cast<std::int64_t>(
-                         std::llround(take.duration_seconds * 1'000'000.0)));
+    const auto &sel = takes_[static_cast<std::size_t>(take_index)];
+    const double clamped_sec =
+        sel.is_still_image
+            ? 60.0
+            : (std::isfinite(sel.duration_seconds)
+                   ? std::clamp(sel.duration_seconds, 1.0, 86400.0)
+                   : 60.0);
+    const auto us = static_cast<std::int64_t>(std::llround(clamped_sec * 1'000'000.0));
     const Timestamp dur{us};
+    const Timestamp def_out =
+        sel.is_still_image
+            ? Timestamp{std::chrono::seconds{4}}
+            : std::min(dur, Timestamp{std::chrono::seconds{10}});
     source_transport_.set_duration(dur);
     source_transport_.seek(Timestamp::zero());
     source_transport_.mark_in();
-    source_transport_.seek(std::min(dur, Timestamp{std::chrono::seconds{10}}));
+    source_transport_.seek(def_out);
     source_transport_.mark_out();
     source_transport_.seek(Timestamp::zero());
   } else {
@@ -1918,30 +3383,35 @@ void DirectorUI::select_source_take(int take_index) {
 
 void DirectorUI::insert_take_at(int take_index, std::size_t insert_pos,
                                 bool full_take) {
-  if (profiles_.empty()) {
+  const CameraRig *rig = active_rig();
+  if (rig == nullptr) {
     return;
   }
-  const auto &rigs =
-      profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
-  const auto rig_idx =
-      std::clamp<int>(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
-  const std::string camera_id = rigs[static_cast<std::size_t>(rig_idx)].id;
+  const std::string camera_id = rig->id;
 
   std::string take_id = "demo-take-01";
   std::string label = "Synthetic Scene";
   Timestamp take_dur{std::chrono::seconds{60}};
+  bool is_still = false;
   if (take_index >= 0 && take_index < static_cast<int>(takes_.size())) {
     const auto &t = takes_[static_cast<std::size_t>(take_index)];
     take_id = t.id;
     label = t.label.empty() ? t.id : t.label;
-    take_dur = Timestamp{std::max<std::int64_t>(
-        1'000'000LL, static_cast<std::int64_t>(
-                         std::llround(t.duration_seconds * 1'000'000.0)))};
+    is_still = t.is_still_image;
+    const double clamped_sec =
+        is_still ? 60.0
+                 : (std::isfinite(t.duration_seconds)
+                        ? std::clamp(t.duration_seconds, 1.0, 86400.0)
+                        : 60.0);
+    take_dur = Timestamp{
+        static_cast<std::int64_t>(std::llround(clamped_sec * 1'000'000.0))};
   }
 
   const Timestamp out =
-      full_take ? take_dur
-                : std::min(take_dur, Timestamp{std::chrono::seconds{10}});
+      is_still ? Timestamp{std::chrono::seconds{4}}
+               : (full_take
+                      ? take_dur
+                      : std::min(take_dur, Timestamp{std::chrono::seconds{10}}));
   try {
     push_undo_state();
     EditClip clip;
@@ -1975,14 +3445,11 @@ void DirectorUI::append_marked_cut() {
     status_banner_ = "Mark Out must be after Mark In before adding a cut.";
     return;
   }
-  if (profiles_.empty()) {
+  const CameraRig *rig = active_rig();
+  if (rig == nullptr) {
     return;
   }
-  const auto &rigs =
-      profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
-  const auto rig_idx =
-      std::clamp<int>(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
-  const std::string camera_id = rigs[static_cast<std::size_t>(rig_idx)].id;
+  const std::string camera_id = rig->id;
 
   std::string take_id = "demo-take-01";
   std::string label = "Synthetic Scene";
@@ -2078,14 +3545,11 @@ DirectorUI::resolve_camera_source(std::string_view take_id,
   if (!cam.empty()) {
     const auto it = take_rec->angle_mp4s.find(cam);
     if (it != take_rec->angle_mp4s.end() && !it->second.empty()) {
-      std::error_code ec;
-      if (std::filesystem::exists(it->second, ec) && !ec) {
-        result.mp4_path = it->second;
-        if (out_is_real_angle) {
-          *out_is_real_angle = true;
-        }
-        return result;
+      result.mp4_path = it->second;
+      if (out_is_real_angle) {
+        *out_is_real_angle = true;
       }
+      return result;
     }
   }
 
@@ -2115,12 +3579,11 @@ DirectorUI::resolve_camera_source(std::string_view take_id,
 }
 
 void DirectorUI::select_monitor_camera(int rig_index) {
-  if (profiles_.empty()) {
+  const CameraProfile *prof = active_profile();
+  if (prof == nullptr) {
     return;
   }
-  const int p_idx =
-      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
-  const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  const auto &rigs = prof->rigs;
   if (rig_index < 0 || rig_index >= static_cast<int>(rigs.size())) {
     return;
   }
@@ -2171,12 +3634,19 @@ void DirectorUI::select_monitor_camera(int rig_index) {
     const EditClip clip =
         sequence_.clips()[static_cast<std::size_t>(selected_clip_)];
     if (clip.camera_id != cam_id) {
-      push_undo_state();
-      sequence_.update_clip_properties(
-          clip.id, clip.speed, clip.opacity, clip.volume, clip.muted,
-          clip.transition_in, clip.transition_out, cam_id);
-      sync_sequence_transport();
-      status_banner_ = "Assigned camera '" + cam_id + "' to '" + clip.id + "'.";
+      try {
+        push_undo_state();
+        sequence_.update_clip_properties(
+            clip.id, clip.speed, clip.opacity, clip.volume, clip.muted,
+            clip.transition_in, clip.transition_out, cam_id);
+        sync_sequence_transport();
+        status_banner_ = "Assigned camera '" + cam_id + "' to '" + clip.id + "'.";
+      } catch (const std::exception &error) {
+        if (!undo_stack_.empty()) {
+          undo_stack_.pop_back();
+        }
+        status_banner_ = std::string{"Cannot assign camera: "} + error.what();
+      }
     }
   }
 }
@@ -2302,18 +3772,29 @@ void DirectorUI::delete_selected_clip() {
   }
   const std::string id =
       sequence_.clips()[static_cast<std::size_t>(selected_clip_)].id;
-  push_undo_state();
-  sequence_.remove(id);
-  if (selected_clip_ >= static_cast<int>(sequence_.clips().size())) {
-    selected_clip_ = static_cast<int>(sequence_.clips().size()) - 1;
+  try {
+    push_undo_state();
+    sequence_.remove(id);
+    if (selected_clip_ >= static_cast<int>(sequence_.clips().size())) {
+      selected_clip_ = static_cast<int>(sequence_.clips().size()) - 1;
+    }
+    sync_sequence_transport();
+    status_banner_ = "Removed '" + id + "' from timeline.";
+  } catch (const std::exception &error) {
+    if (!undo_stack_.empty()) {
+      undo_stack_.pop_back();
+    }
+    status_banner_ = std::string{"Cannot remove clip: "} + error.what();
   }
-  sync_sequence_transport();
-  status_banner_ = "Removed '" + id + "' from timeline.";
 }
 
 void DirectorUI::save_project_file() {
   try {
     const auto path = utf8_to_path(project_path_buf_);
+    if (!is_safe_local_shell_path(path)) {
+      status_banner_ = "Project save failed: unsafe or remote file path.";
+      return;
+    }
     save_sequence_project(sequence_, path);
     status_banner_ = "Saved sequence project (" +
                      std::to_string(sequence_.clips().size()) + " clips).";
@@ -2325,9 +3806,27 @@ void DirectorUI::save_project_file() {
 void DirectorUI::load_project_file() {
   try {
     const auto path = utf8_to_path(project_path_buf_);
+    if (!is_safe_local_shell_path(path)) {
+      status_banner_ = "Project load failed: unsafe or remote file path.";
+      return;
+    }
     EditSequence loaded = load_sequence_project(path);
     push_undo_state();
     sequence_ = std::move(loaded);
+    int max_cut_num = 0;
+    for (const auto &c : sequence_.clips()) {
+      if (c.id.size() > 4 && c.id.compare(0, 4, "cut-") == 0) {
+        int parsed_num = 0;
+        const char *begin = c.id.data() + 4;
+        const char *end = c.id.data() + c.id.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, parsed_num);
+        if (ec == std::errc{} && ptr == end && parsed_num > 0 &&
+            parsed_num < 100'000'000) {
+          max_cut_num = std::max(max_cut_num, parsed_num);
+        }
+      }
+    }
+    next_clip_number_ = std::max(next_clip_number_, max_cut_num + 1);
     selected_clip_ = sequence_.clips().empty() ? -1 : 0;
     preview_sequence_mode_ = !sequence_.clips().empty();
     sync_sequence_transport();
@@ -2362,6 +3861,7 @@ void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
       settings_.export_config.output_folder = export_folder_buf_;
       settings_.export_config.title_text = title_overlay_buf_;
       settings_.storage_config.takes_folder = takes_folder_buf_;
+      settings_.storage_config.screenshots_folder = screenshots_folder_buf_;
       save_settings_safe("Saved settings to SkyrimCinema.ini.");
       return;
     }
@@ -2461,15 +3961,21 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
         (active_tr.direction() == ShuttleDirection::forward) &&
         (std::abs(active_tr.rate() - 1.0) < 0.05);
     if (steady_1x_forward) {
-      std::vector<AudioPlaybackTake> ap_takes;
-      ap_takes.reserve(takes_.size());
-      for (const auto &t : takes_) {
-        if (!t.mp4_path.empty()) {
-          ap_takes.push_back(AudioPlaybackTake{t.id, t.mp4_path});
+      if (synced_audio_takes_gen_ != takes_gen_) {
+        std::vector<AudioPlaybackTake> ap_takes;
+        ap_takes.reserve(takes_.size());
+        for (const auto &t : takes_) {
+          if (!t.mp4_path.empty()) {
+            ap_takes.push_back(AudioPlaybackTake{t.id, t.mp4_path});
+          }
         }
+        audio_playback_.set_takes(std::move(ap_takes));
+        synced_audio_takes_gen_ = takes_gen_;
       }
-      audio_playback_.set_takes(std::move(ap_takes));
-      audio_playback_.set_sequence(sequence_);
+      if (synced_audio_sequence_gen_ != sequence_gen_) {
+        audio_playback_.set_sequence(sequence_);
+        synced_audio_sequence_gen_ = sequence_gen_;
+      }
       std::string src_id;
       if (!preview_sequence_mode_ && selected_source_take_ >= 0 &&
           selected_source_take_ < static_cast<int>(takes_.size())) {
@@ -2486,6 +3992,8 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
   const ImGuiIO &io = ImGui::GetIO();
   const float width = std::min(1260.0F, io.DisplaySize.x * 0.92F);
   const float height = std::min(780.0F, io.DisplaySize.y * 0.90F);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(460.0F, 360.0F),
+                                      ImVec2(FLT_MAX, FLT_MAX));
   ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
   ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - width) * 0.5F,
                                  (io.DisplaySize.y - height) * 0.5F),
@@ -2496,6 +4004,7 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
                     ImGuiWindowFlags_NoCollapse)) {
     ImGui::End();
     panel_open_ref_ = panel_open;
+    record_tab_active_ = false;
     return;
   }
   panel_open_ref_ = panel_open;
@@ -2519,8 +4028,10 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
   }
   ImGui::Separator();
 
+  record_tab_active_ = false;
   if (ImGui::BeginTabBar("DirectorTabs")) {
     if (ImGui::BeginTabItem("Record")) {
+      record_tab_active_ = true;
       render_record_tab();
       ImGui::EndTabItem();
     }
@@ -2543,15 +4054,749 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
 }
 
 void DirectorUI::render_popout_monitor() {
-  if (!popout_monitor_) {
+  if (popout_monitor_ && panel_open_ref_) {
+    ImGui::SetNextWindowSize(ImVec2(680.0F, 480.0F), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Skyrim Cinema - Video Monitor", &popout_monitor_,
+                     ImGuiWindowFlags_NoCollapse)) {
+      const ImVec2 avail = ImGui::GetContentRegionAvail();
+      render_video_monitor_pane(std::max(240.0F, avail.y), false);
+    }
+    ImGui::End();
+  }
+
+  if (popout_record_monitor_ && !profiles_.empty()) {
+    selected_profile_ =
+        std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+    auto &rigs = profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
+    if (!rigs.empty()) {
+      selected_rig_ =
+          std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+      auto &rig = rigs[static_cast<std::size_t>(selected_rig_)];
+      auto &lk = op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)];
+      ImGui::SetNextWindowSize(ImVec2(500.0F, 360.0F), ImGuiCond_FirstUseEver);
+      if (ImGui::Begin("Skyrim Cinema - Live Camera Monitor",
+                       &popout_record_monitor_, ImGuiWindowFlags_NoCollapse)) {
+        if (ImGui::SmallButton("Screenshot##PopLive")) {
+          request_screenshot_capture();
+        }
+        ui_tooltip("Capture an uncompressed HUD-free PNG still (screencapture-NNN.png) straight from Skyrim's video framebuffer.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(lk.locked ? "Unlock (L)##PopLive"
+                                         : "Lock Off (L)##PopLive")) {
+          toggle_selected_rig_lock();
+        }
+        ui_tooltip("Lock Off (L) or unlock this camera rig so bumps and movement cannot disturb your shot framing.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(
+                op_state_.view_mode == CameraViewMode::first_person
+                    ? "3rd-P (F)##PopLive"
+                    : "1st-P (F)##PopLive")) {
+          op_state_.view_mode =
+              (op_state_.view_mode == CameraViewMode::first_person)
+                  ? CameraViewMode::third_person
+                  : CameraViewMode::first_person;
+          live_camera_preview_ = true;
+        }
+        ui_tooltip("Toggle 1st-Person (through-the-lens) and 3rd-Person (Set Observer showing 3D camera props).");
+        ImGui::SameLine();
+        ImGui::Checkbox("Safe##PopLive", &show_safe_guides_);
+        ui_tooltip("Show 5% Action Safe and 10% Title Safe margin guides.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Thirds##PopLive", &show_thirds_guide_);
+        ui_tooltip("Show Rule-of-Thirds grid lines and intersection power points.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Golden##PopLive", &show_golden_guide_);
+        ui_tooltip("Show Golden Ratio (Phi 1.618) grid and spiral framing guide.");
+        ImGui::SameLine();
+        {
+          char rot_lbl[24]{};
+          std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##PopLive",
+                        (golden_guide_rotation_ % 4) * 90);
+          if (ImGui::SmallButton(rot_lbl)) {
+            show_golden_guide_ = true;
+            golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
+          }
+          ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
+        }
+
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float max_w = std::max(180.0F, avail.x);
+        const float max_h = std::max(100.0F, avail.y);
+        float vw = max_w;
+        float vh = vw * (9.0F / 16.0F);
+        if (vh > max_h) {
+          vh = max_h;
+          vw = vh * (16.0F / 9.0F);
+        }
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 p1(p0.x + vw, p0.y + vh);
+        ImGui::Dummy(ImVec2(max_w, vh));
+        if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+          dl->PushClipRect(p0, p1, true);
+          dl->AddRectFilled(p0, p1, IM_COL32(12, 14, 18, 250));
+          if (live_view_srv_ != nullptr) {
+            dl->AddImage(reinterpret_cast<ImTextureID>(live_view_srv_), p0, p1);
+          } else {
+            dl->AddText(ImVec2(p0.x + 12.0F, (p0.y + p1.y) * 0.5F),
+                        IM_COL32(180, 195, 215, 220),
+                        "Enable 'Director's Blocking Mode' or click a camera above to view live feed");
+          }
+          draw_framing_guides(dl, p0, p1, show_safe_guides_, show_thirds_guide_,
+                              show_golden_guide_, golden_guide_rotation_);
+          const float f_mm = fov_deg_to_focal_length_mm(rig.fov_degrees);
+          char hdr[128]{};
+          std::snprintf(hdr, sizeof(hdr), "[%d] %s | %.0fmm %s | f/%.1f%s",
+                        selected_rig_ + 1, rig.role.c_str(),
+                        static_cast<double>(f_mm),
+                        focal_length_class_label(f_mm),
+                        static_cast<double>(op_state_.lens.f_stop),
+                        lk.locked ? " | LOCKED" : "");
+          dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 20.0F),
+                            IM_COL32(10, 12, 16, 180));
+          dl->AddText(ImVec2(p0.x + 6.0F, p0.y + 3.0F),
+                      IM_COL32(255, 228, 130, 245), hdr);
+          dl->AddRect(p0, p1, IM_COL32(95, 115, 145, 220), 0.0F, 0, 1.5F);
+          dl->PopClipRect();
+        }
+      }
+      ImGui::End();
+    }
+  }
+}
+
+void DirectorUI::toggle_operator_mode() {
+  if (op_state_.active || live_camera_preview_) {
+    exit_live_cam_completely();
+    status_banner_ =
+        "Director's Blocking Mode OFF — Skyrim camera and controls restored.";
     return;
   }
-  ImGui::SetNextWindowSize(ImVec2(680.0F, 480.0F), ImGuiCond_FirstUseEver);
-  if (ImGui::Begin("Skyrim Cinema - Video Monitor", &popout_monitor_,
-                   ImGuiWindowFlags_NoCollapse)) {
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    render_video_monitor_pane(std::max(240.0F, avail.y), false);
+  if (profiles_.empty()) {
+    status_banner_ = "No camera profiles loaded.";
+    return;
   }
+  op_state_.active = true;
+  op_state_.view_mode = CameraViewMode::first_person;
+  op_state_.walkable_follow_mode = false;
+  live_camera_preview_ = true;
+  pending_cam_thumb_capture_ = true;
+  pending_cam_thumb_rig_ = selected_rig_;
+  if (panel_open_ref_) {
+    requested_panel_open_ = false;
+    panel_open_request_pending_ = true;
+  }
+  status_banner_ =
+      "Director's Blocking Mode ON — fly with WASD+Space/C & RMB, Esc or "
+      "Shift+F8 for Director NLE panel, Shift+F11 to exit.";
+}
+
+void DirectorUI::enter_live_cam_operator_from_panel() noexcept {
+  if (profiles_.empty()) {
+    return;
+  }
+  op_state_.active = true;
+  op_state_.walkable_follow_mode = false;
+  live_camera_preview_ = true;
+  pending_cam_thumb_capture_ = true;
+  pending_cam_thumb_rig_ = selected_rig_;
+  status_banner_ =
+      "Director's Blocking Mode (Full-Screen) — WASD+Space/C & RMB to frame, "
+      "Esc or Shift+F8 to return to Director NLE, Shift+F11 to exit.";
+}
+
+void DirectorUI::exit_operator_mode() noexcept {
+  op_state_.active = false;
+  pending_cam_thumb_capture_ = false;
+  pending_cam_thumb_rig_ = -1;
+}
+
+void DirectorUI::exit_live_cam_completely() noexcept {
+  exit_operator_mode();
+  live_camera_preview_ = false;
+}
+
+void DirectorUI::select_operator_camera(int rig_index) {
+  if ((!op_state_.active && !live_camera_preview_) || profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  const auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rig_index < 0 || rig_index >= static_cast<int>(rigs.size()) ||
+      rig_index == selected_rig_) {
+    return;
+  }
+  if (op_state_.view_mode == CameraViewMode::first_person) {
+    pending_cam_thumb_capture_ = true;
+    pending_cam_thumb_rig_ = selected_rig_;
+  }
+  selected_rig_ = rig_index;
+  const bool is_locked =
+      (rig_index < static_cast<int>(kMaxProfileRigs)) &&
+      op_state_.slot_locks[static_cast<std::size_t>(rig_index)].locked;
+  status_banner_ =
+      "Camera switched to [" + std::to_string(rig_index + 1) + "] " +
+      rigs[static_cast<std::size_t>(rig_index)].id +
+      (is_locked ? " [LOCKED]." : ".");
+}
+
+void DirectorUI::step_operator_controls(const CameraOperatorInput &input,
+                                        double dt_sec) {
+  if ((!op_state_.active && !live_camera_preview_) || profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.empty()) {
+    return;
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+
+  if (input.toggle_view_pressed &&
+      op_state_.view_mode == CameraViewMode::first_person) {
+    pending_cam_thumb_capture_ = true;
+    pending_cam_thumb_rig_ = r_idx;
+  }
+
+  CameraRig baseline = rigs[static_cast<std::size_t>(r_idx)];
+  if (p_idx < static_cast<int>(baseline_profiles_.size())) {
+    const auto &bp_rigs =
+        baseline_profiles_[static_cast<std::size_t>(p_idx)].rigs;
+    if (r_idx < static_cast<int>(bp_rigs.size())) {
+      baseline = bp_rigs[static_cast<std::size_t>(r_idx)];
+    }
+  }
+
+  SolvedCameraPose current_pose{};
+  if (static_cast<std::size_t>(r_idx) < live_telemetry_.rig_pose_count) {
+    current_pose =
+        live_telemetry_.all_rig_poses[static_cast<std::size_t>(r_idx)];
+  }
+  if (input.reset_rig_pressed && baseline_profiles_.empty()) {
+    baseline = rigs[static_cast<std::size_t>(r_idx)];
+  }
+
+  CameraSlotLockState *lock_ptr =
+      (r_idx >= 0 && r_idx < static_cast<int>(kMaxProfileRigs))
+          ? &op_state_.slot_locks[static_cast<std::size_t>(r_idx)]
+          : nullptr;
+  const bool was_locked = (lock_ptr != nullptr) && lock_ptr->locked;
+  step_camera_operator(op_state_, rigs[static_cast<std::size_t>(r_idx)],
+                       baseline, current_pose, input,
+                       static_cast<float>(dt_sec), lock_ptr);
+
+  if (input.toggle_lock_pressed && lock_ptr != nullptr &&
+      lock_ptr->locked != was_locked) {
+    const std::string &cid = rigs[static_cast<std::size_t>(r_idx)].id;
+    status_banner_ = lock_ptr->locked
+                         ? ("Locked off [" + std::to_string(r_idx + 1) + "] " +
+                            cid +
+                            (lock_ptr->world_lock ? " (Tripod World Lock)."
+                                                  : " (Follow Lock)."))
+                         : ("Unlocked [" + std::to_string(r_idx + 1) + "] " +
+                            cid + " for repositioning.");
+  } else if (input.reset_rig_pressed && !was_locked) {
+    status_banner_ = "Reset rig '" +
+                     rigs[static_cast<std::size_t>(r_idx)].id +
+                     "' to profile baseline.";
+  } else if (input.select_focus_mode_pressed) {
+    status_banner_ =
+        "Lens Wheel Mode: Pull Focus (Scroll to focus, Slider / [ ] supported).";
+  } else if (input.select_stops_mode_pressed) {
+    status_banner_ =
+        "Lens Wheel Mode: Pull Stops (Scroll for f/1.4 - f/16 aperture).";
+  } else if (input.select_zoom_mode_pressed) {
+    status_banner_ =
+        "Lens Wheel Mode: Optical Zoom (Scroll for 8mm wide - 200mm telephoto).";
+  }
+}
+
+bool DirectorUI::save_active_profile_as_custom() {
+  if (profiles_.empty()) {
+    return false;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  CameraProfile active = profiles_[static_cast<std::size_t>(p_idx)];
+
+  try {
+    std::error_code ec;
+    if (!profiles_dir_.empty()) {
+      std::filesystem::create_directories(profiles_dir_, ec);
+    }
+
+    const std::string user_name = strip_control_chars(custom_profile_name_buf_);
+    auto make_slug = [](std::string_view raw) {
+      std::string out;
+      bool prev_dash = false;
+      for (const char ch : raw) {
+        if (ch >= 'a' && ch <= 'z') {
+          out.push_back(ch);
+          prev_dash = false;
+        } else if (ch >= 'A' && ch <= 'Z') {
+          out.push_back(static_cast<char>(ch - 'A' + 'a'));
+          prev_dash = false;
+        } else if (ch >= '0' && ch <= '9') {
+          out.push_back(ch);
+          prev_dash = false;
+        } else if (!prev_dash && !out.empty()) {
+          out.push_back('-');
+          prev_dash = true;
+        }
+      }
+      while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+      }
+      if (out.size() > 48U) {
+        out.resize(48U);
+      }
+      return out;
+    };
+
+    if (active.builtin || !user_name.empty()) {
+      std::string slug = make_slug(user_name);
+      std::string base_id =
+          slug.empty() ? ("custom-" + active.id) : ("custom-" + slug);
+      std::string cand_id = base_id;
+      int suffix = 2;
+      auto id_taken = [&](std::string_view id) {
+        for (const auto &p : profiles_) {
+          if (p.id == id) {
+            return true;
+          }
+        }
+        return false;
+      };
+      while (id_taken(cand_id) && suffix < 100) {
+        cand_id = base_id + "-" + std::to_string(suffix++);
+      }
+      // Clone directly with builtin=false so edits made on a built-in template
+      // save cleanly without failing built-in immutability checks.
+      CameraProfile copy = active;
+      copy.id = cand_id;
+      copy.name =
+          user_name.empty() ? (active.name + " (Custom)") : user_name;
+      copy.builtin = false;
+      const auto out_path = profiles_dir_ / (cand_id + ".json");
+      save_profile(copy, out_path, SaveMode::replace_existing);
+      const int prev_rig = selected_rig_;
+      load_profiles();
+      for (int i = 0; i < static_cast<int>(profiles_.size()); ++i) {
+        if (profiles_[static_cast<std::size_t>(i)].id == cand_id) {
+          selected_profile_ = i;
+          selected_rig_ = std::clamp(
+              prev_rig, 0,
+              std::max(0, static_cast<int>(
+                              profiles_[static_cast<std::size_t>(i)].rigs.size()) -
+                              1));
+          break;
+        }
+      }
+      std::memset(custom_profile_name_buf_, 0, sizeof(custom_profile_name_buf_));
+      status_banner_ = "Saved custom setup '" + cand_id + ".json'.";
+    } else {
+      const auto out_path = profiles_dir_ / (active.id + ".json");
+      save_profile(active, out_path, SaveMode::replace_existing);
+      if (p_idx < static_cast<int>(baseline_profiles_.size())) {
+        baseline_profiles_[static_cast<std::size_t>(p_idx)] = active;
+      }
+      status_banner_ = "Updated custom setup '" + active.id + ".json'.";
+    }
+    show_hud_toast(status_banner_, 3.0);
+    return true;
+  } catch (const std::exception &error) {
+    status_banner_ = std::string{"Profile save failed: "} + error.what();
+    return false;
+  }
+}
+
+void DirectorUI::render_live_cam_edge_glow() {
+  if (!op_state_.active && !live_camera_preview_) {
+    return;
+  }
+  ImDrawList *dl = ImGui::GetBackgroundDrawList();
+  if (dl == nullptr) {
+    return;
+  }
+  const ImVec2 disp = ImGui::GetIO().DisplaySize;
+  if (!(disp.x > 64.0F) || !(disp.y > 64.0F)) {
+    return;
+  }
+
+  // Soft icy-blue/white ambient frame glow (never touches captured backbuffer)
+  constexpr float kBand = 22.0F;
+  const ImU32 c_outer = IM_COL32(125, 205, 255, 118);
+  const ImU32 c_zero = IM_COL32(125, 205, 255, 0);
+  const ImU32 c_rim = IM_COL32(225, 244, 255, 165);
+
+  // Top edge glow
+  dl->AddRectFilledMultiColor(ImVec2(0.0F, 0.0F), ImVec2(disp.x, kBand),
+                              c_outer, c_outer, c_zero, c_zero);
+  // Bottom edge glow
+  dl->AddRectFilledMultiColor(ImVec2(0.0F, disp.y - kBand), disp.y > kBand ? ImVec2(disp.x, disp.y) : disp,
+                              c_zero, c_zero, c_outer, c_outer);
+  // Left edge glow
+  dl->AddRectFilledMultiColor(ImVec2(0.0F, 0.0F), ImVec2(kBand, disp.y),
+                              c_outer, c_zero, c_zero, c_outer);
+  // Right edge glow
+  dl->AddRectFilledMultiColor(ImVec2(disp.x - kBand, 0.0F), disp,
+                              c_zero, c_outer, c_outer, c_zero);
+  // Crisp outer 2px hairline
+  dl->AddRect(ImVec2(1.0F, 1.0F), ImVec2(disp.x - 1.0F, disp.y - 1.0F), c_rim,
+              0.0F, 0, 2.0F);
+}
+
+void DirectorUI::render_3d_camera_props_overlay() {
+  if ((!op_state_.active && !live_camera_preview_) || !op_state_.show_3d_props ||
+      op_state_.view_mode != CameraViewMode::third_person ||
+      !live_telemetry_.projection.valid || live_telemetry_.rig_pose_count == 0) {
+    return;
+  }
+
+  ImDrawList *dl = ImGui::GetBackgroundDrawList();
+  if (dl == nullptr) {
+    return;
+  }
+  const ImVec2 disp = ImGui::GetIO().DisplaySize;
+  if (!(disp.x > 0.0F) || !(disp.y > 0.0F)) {
+    return;
+  }
+
+  const float eff_focus = op_state_.lens.auto_focus
+                              ? live_telemetry_.active_subject_distance
+                              : op_state_.lens.focus_distance;
+
+  const std::size_t count =
+      std::min<std::size_t>(live_telemetry_.rig_pose_count, kMaxProfileRigs);
+  for (std::size_t r = 0; r < count; ++r) {
+    const bool is_active = (static_cast<int>(r) == selected_rig_);
+    const SolvedCameraPose &pose = live_telemetry_.all_rig_poses[r];
+    const auto segs = build_camera_prop_wireframe(
+        pose, is_active ? eff_focus : 120.0F);
+
+    for (const auto &seg : segs) {
+      if (!is_active && seg.kind >= 3) {
+        continue; // Show frustum & focus plane only for active rig
+      }
+      const ProjectedScreenPoint pa =
+          project_world_point(live_telemetry_.projection, seg.a, disp.x, disp.y);
+      const ProjectedScreenPoint pb =
+          project_world_point(live_telemetry_.projection, seg.b, disp.x, disp.y);
+      if (!pa.visible || !pb.visible) {
+        continue;
+      }
+
+      ImU32 col = IM_COL32(115, 160, 220, 150);
+      float thickness = 1.4F;
+      if (is_active) {
+        thickness = 2.0F;
+        switch (seg.kind) {
+        case 0: // camera body
+          col = IM_COL32(255, 205, 65, 240);
+          break;
+        case 1: // matte box
+          col = IM_COL32(255, 130, 45, 245);
+          break;
+        case 2: // tripod legs
+          col = IM_COL32(185, 198, 214, 195);
+          thickness = 1.5F;
+          break;
+        case 3: // FOV frustum
+          col = IM_COL32(85, 220, 255, 165);
+          thickness = 1.25F;
+          break;
+        case 4: // live focus plane
+          col = IM_COL32(255, 105, 210, 215);
+          thickness = 1.75F;
+          break;
+        default:
+          break;
+        }
+      }
+      dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), col, thickness);
+    }
+
+    const ProjectedScreenPoint center = project_world_point(
+        live_telemetry_.projection,
+        Vector3{pose.position.x, pose.position.y, pose.position.z + 24.0F},
+        disp.x, disp.y);
+    if (center.visible) {
+      const bool rig_locked = op_state_.slot_locks[r].locked;
+      char lbl[128]{};
+      if (is_active) {
+        const float focal_mm = fov_deg_to_focal_length_mm(pose.fov_degrees);
+        std::snprintf(lbl, sizeof(lbl),
+                      "[%zu] %s%s  |  %.0fmm  f/%.1f  %.0fu", r + 1U,
+                      live_telemetry_.all_rig_ids[r].c_str(),
+                      rig_locked ? " [LOCKED]" : "",
+                      static_cast<double>(focal_mm),
+                      static_cast<double>(op_state_.lens.f_stop),
+                      static_cast<double>(eff_focus));
+      } else {
+        std::snprintf(lbl, sizeof(lbl), "[%zu] %s%s", r + 1U,
+                      live_telemetry_.all_rig_ids[r].c_str(),
+                      rig_locked ? " [LOCKED]" : "");
+      }
+      const ImVec2 tsz = ImGui::CalcTextSize(lbl);
+      const ImVec2 p0(center.x - tsz.x * 0.5F - 6.0F, center.y - tsz.y - 8.0F);
+      const ImVec2 p1(center.x + tsz.x * 0.5F + 6.0F, center.y - 2.0F);
+      dl->AddRectFilled(
+          p0, p1,
+          is_active ? IM_COL32(18, 22, 28, 215) : IM_COL32(18, 22, 28, 155),
+          4.0F);
+      dl->AddRect(
+          p0, p1,
+          is_active ? IM_COL32(255, 200, 60, 220) : IM_COL32(115, 160, 220, 140),
+          4.0F);
+      dl->AddText(ImVec2(p0.x + 6.0F, p0.y + 3.0F),
+                  is_active ? IM_COL32(255, 235, 160, 255)
+                            : IM_COL32(205, 225, 250, 210),
+                  lbl);
+    }
+  }
+}
+
+void DirectorUI::render_operator_preview_monitor() {
+  if (!op_state_.active || !op_state_.show_preview_monitor || profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
+  if (rigs.empty()) {
+    return;
+  }
+  selected_rig_ =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+
+  ImGui::SetNextWindowSize(ImVec2(410.0F, 345.0F), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.92F);
+  bool keep_open = op_state_.show_preview_monitor;
+  if (!ImGui::Begin("Skyrim Cinema - Camera Viewfinder", &keep_open,
+                    ImGuiWindowFlags_NoCollapse)) {
+    ImGui::End();
+    op_state_.show_preview_monitor = keep_open;
+    return;
+  }
+  op_state_.show_preview_monitor = keep_open;
+
+  for (int r = 0; r < static_cast<int>(rigs.size()); ++r) {
+    if (r > 0) {
+      ImGui::SameLine();
+    }
+    const bool is_sel = (r == selected_rig_);
+    ImGui::PushID(8000 + r);
+    ImGui::PushStyleColor(
+        ImGuiCol_Button,
+        is_sel ? ImVec4(0.78F, 0.56F, 0.16F, 1.0F)
+               : ImVec4(0.22F, 0.26F, 0.34F, 1.0F));
+    const std::string lbl = "[" + std::to_string(r + 1) + "] " + rigs[static_cast<std::size_t>(r)].id;
+    if (ImGui::SmallButton(lbl.c_str())) {
+      if (op_state_.view_mode == CameraViewMode::first_person) {
+        pending_cam_thumb_capture_ = true;
+        pending_cam_thumb_rig_ = selected_rig_;
+      }
+      selected_rig_ = r;
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton(op_state_.view_mode == CameraViewMode::first_person
+                             ? "3rd-P (F)"
+                             : "1st-P (F)")) {
+    if (op_state_.view_mode == CameraViewMode::first_person) {
+      pending_cam_thumb_capture_ = true;
+      pending_cam_thumb_rig_ = selected_rig_;
+      op_state_.view_mode = CameraViewMode::third_person;
+    } else {
+      op_state_.view_mode = CameraViewMode::first_person;
+    }
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Shot")) {
+    request_screenshot_capture();
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Capture clean framebuffer PNG (screencapture-NNN.png)");
+  }
+
+  auto &rig = rigs[static_cast<std::size_t>(selected_rig_)];
+  auto &rig_lock = op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)];
+  const float controls_reserve = 148.0F;
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float box_w = std::max(160.0F, avail.x);
+  const float box_h = std::max(90.0F, avail.y - controls_reserve);
+  float view_w = box_w;
+  float view_h = view_w * (9.0F / 16.0F);
+  if (view_h > box_h) {
+    view_h = box_h;
+    view_w = view_h * (16.0F / 9.0F);
+  }
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 p1(p0.x + view_w, p0.y + view_h);
+  ImGui::Dummy(ImVec2(box_w, view_h));
+
+  if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+    dl->PushClipRect(p0, p1, true);
+    dl->AddRectFilled(p0, p1, IM_COL32(14, 17, 22, 245));
+    const bool show_live_1p =
+        (op_state_.view_mode == CameraViewMode::first_person) &&
+        (live_view_srv_ != nullptr);
+    const bool have_snap =
+        (cam_thumb_srv_ != nullptr) &&
+        (cam_thumb_uploaded_rig_ == selected_rig_) &&
+        (selected_rig_ >= 0 &&
+         selected_rig_ < static_cast<int>(kMaxProfileRigs) &&
+         !cam_thumb_rgba_[static_cast<std::size_t>(selected_rig_)].empty());
+    if (show_live_1p) {
+      dl->AddImage(reinterpret_cast<ImTextureID>(live_view_srv_), p0, p1);
+    } else if (have_snap) {
+      dl->AddImage(reinterpret_cast<ImTextureID>(cam_thumb_srv_), p0, p1);
+    } else {
+      // Clean reticle grid viewfinder when rig hasn't been snapped in 1st-P yet
+      const float cx = (p0.x + p1.x) * 0.5F;
+      const float cy = (p0.y + p1.y) * 0.5F;
+      dl->AddLine(ImVec2(cx - 18.0F, cy), ImVec2(cx + 18.0F, cy),
+                  IM_COL32(140, 170, 210, 160), 1.2F);
+      dl->AddLine(ImVec2(cx, cy - 18.0F), ImVec2(cx, cy + 18.0F),
+                  IM_COL32(140, 170, 210, 160), 1.2F);
+      dl->AddText(ImVec2(p0.x + 10.0F, cy + 24.0F),
+                  IM_COL32(175, 190, 210, 200),
+                  "Switch to 1st-P (F) for live feed");
+    }
+
+    // Safe title guides, Thirds, Golden Ratio & live optical telemetry bar
+    draw_framing_guides(dl, p0, p1, show_safe_guides_, show_thirds_guide_,
+                        show_golden_guide_, golden_guide_rotation_);
+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 20.0F),
+                      IM_COL32(10, 12, 16, 175));
+    const float eff_focus = op_state_.lens.auto_focus
+                                ? live_telemetry_.active_subject_distance
+                                : op_state_.lens.focus_distance;
+    const float focal_mm = fov_deg_to_focal_length_mm(rig.fov_degrees);
+    char hud[192]{};
+    std::snprintf(
+        hud, sizeof(hud),
+        "[%d] %s | %s | %.0fmm %s | f/%.1f | %.0fu | %s%s",
+        selected_rig_ + 1, rig.id.c_str(),
+        op_state_.view_mode == CameraViewMode::first_person ? "1ST-P" : "3RD-P",
+        static_cast<double>(focal_mm), focal_length_class_label(focal_mm),
+        static_cast<double>(op_state_.lens.f_stop),
+        static_cast<double>(eff_focus),
+        operator_wheel_mode_label(op_state_.wheel_mode),
+        rig_lock.locked ? " | LOCKED" : "");
+    dl->AddText(ImVec2(p0.x + 6.0F, p0.y + 3.0F),
+                IM_COL32(255, 228, 130, 245), hud);
+    dl->AddRect(p0, p1, IM_COL32(95, 115, 145, 220), 0.0F, 0, 1.5F);
+    dl->PopClipRect();
+  }
+
+  // Lens Pull Focus / Pull Stops / 8-200mm Zoom Controls
+  ImGui::SetNextItemWidth(135.0F);
+  if (ImGui::SliderFloat("Focus##OpVF", &op_state_.lens.focus_distance, 35.0F,
+                         2500.0F, "%.0fu")) {
+    op_state_.lens.enabled = true;
+    op_state_.lens.auto_focus = false;
+  }
+  ImGui::SameLine();
+  if (ImGui::Checkbox("Auto##OpVF", &op_state_.lens.auto_focus)) {
+    op_state_.lens.enabled = true;
+  }
+  ImGui::SameLine();
+  ImGui::Checkbox("Lens FX##OpVF", &op_state_.lens.enabled);
+
+  ImGui::SetNextItemWidth(115.0F);
+  if (ImGui::SliderFloat("f-Stop##OpVF", &op_state_.lens.f_stop, 1.4F, 16.0F,
+                         "f/%.1f")) {
+    op_state_.lens.enabled = true;
+  }
+  ImGui::SameLine();
+  float lens_mm = fov_deg_to_focal_length_mm(rig.fov_degrees);
+  ImGui::SetNextItemWidth(105.0F);
+  if (ImGui::SliderFloat("Lens##OpVF", &lens_mm, kMinFocalLengthMm,
+                         kMaxFocalLengthMm, "%.0f mm")) {
+    rig.fov_degrees = focal_length_mm_to_fov_deg(lens_mm);
+  }
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s", focal_length_class_label(lens_mm));
+
+  // Classic 35mm cinema prime quick presets
+  static constexpr std::array<float, 8> kPrimePresetsMm = {{
+      8.0F, 14.0F, 24.0F, 35.0F, 50.0F, 85.0F, 135.0F, 200.0F}};
+  for (std::size_t pi = 0; pi < kPrimePresetsMm.size(); ++pi) {
+    if (pi > 0) {
+      ImGui::SameLine();
+    }
+    const float pmm = kPrimePresetsMm[pi];
+    const bool is_prime = std::abs(lens_mm - pmm) < 1.5F;
+    ImGui::PushID(8200 + static_cast<int>(pi));
+    ImGui::PushStyleColor(
+        ImGuiCol_Button,
+        is_prime ? ImVec4(0.75F, 0.52F, 0.14F, 1.0F)
+                 : ImVec4(0.20F, 0.24F, 0.30F, 1.0F));
+    char plbl[16]{};
+    std::snprintf(plbl, sizeof(plbl), "%.0fmm", static_cast<double>(pmm));
+    if (ImGui::SmallButton(plbl)) {
+      rig.fov_degrees = focal_length_mm_to_fov_deg(pmm);
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+  }
+
+  if (ImGui::SmallButton(rig_lock.locked ? "Unlock (L)##OpVF"
+                                         : "Lock Off (L)##OpVF")) {
+    toggle_selected_rig_lock();
+  }
+  ui_tooltip("Lock Off (L) or unlock this camera rig to protect framing.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Tripod##OpVF", &rig_lock.world_lock);
+  ui_tooltip("Hold exact world tripod coordinates instead of tracking actor.");
+  ImGui::SameLine();
+  ImGui::Checkbox("3rds##OpVF", &show_thirds_guide_);
+  ui_tooltip("Toggle Rule-of-Thirds overlay.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Phi##OpVF", &show_golden_guide_);
+  ui_tooltip("Toggle Golden Ratio (Phi) grid & spiral overlay.");
+  ImGui::SameLine();
+  {
+    char rot_lbl[24]{};
+    std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##OpVF",
+                  (golden_guide_rotation_ % 4) * 90);
+    if (ImGui::SmallButton(rot_lbl)) {
+      show_golden_guide_ = true;
+      golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
+    }
+    ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
+  }
+  if (ImGui::SmallButton("Reset (R)##OpVF")) {
+    CameraOperatorInput rst{};
+    rst.reset_rig_pressed = true;
+    step_operator_controls(rst, 0.0);
+  }
+  ui_tooltip("Reset selected camera to profile baseline position, aim & lens.");
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Save Custom##OpVF")) {
+    (void)save_active_profile_as_custom();
+  }
+  ui_tooltip("Save all camera positions, labels & lens setups to custom JSON.");
+  ImGui::SameLine();
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68F, 0.28F, 0.16F, 1.0F));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82F, 0.36F, 0.22F, 1.0F));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.56F, 0.22F, 0.12F, 1.0F));
+  if (ImGui::SmallButton("Exit Blocking Mode##OpVF")) {
+    exit_live_cam_completely();
+    status_banner_ =
+        "Director's Blocking Mode OFF - Skyrim camera and controls restored.";
+  }
+  ImGui::PopStyleColor(3);
+  ui_tooltip("Turn off Director's Blocking Mode (Live 3D Cam) and return camera & controls to normal Skyrim gameplay.");
+  ImGui::TextDisabled(
+      "Shift+Ctrl+F+Scroll: Focus | Shift+Ctrl+V+Scroll: Stops | "
+      "Shift+Ctrl+Z+Scroll: Zoom (8-200mm)");
+
   ImGui::End();
 }
 
@@ -2599,6 +4844,123 @@ void DirectorUI::render_storage_gauge() {
   }
 }
 
+void DirectorUI::render_record_live_monitor(std::vector<CameraRig> &rigs) {
+  if (!show_record_live_monitor_ || rigs.empty()) {
+    return;
+  }
+  selected_rig_ =
+      std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+  const auto &rig = rigs[static_cast<std::size_t>(selected_rig_)];
+  const auto &lk = op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)];
+
+  ImGui::Separator();
+  ImGui::Text("Live Camera Monitor [%d: %s]", selected_rig_ + 1,
+              rig.role.c_str());
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Screenshot##RecMon")) {
+    request_screenshot_capture();
+  }
+  ui_tooltip("Capture a clean framebuffer PNG still (screencapture-NNN.png) into Screenshots Folder without UI/overlays.");
+  ImGui::SameLine();
+  if (ImGui::SmallButton(popout_record_monitor_ ? "Dock##RecMon"
+                                                : "Pop-Out##RecMon")) {
+    popout_record_monitor_ = !popout_record_monitor_;
+  }
+  ui_tooltip("Detach the Live Camera Monitor into its own resizable floating window.");
+  ImGui::Checkbox("Safe##RecMon", &show_safe_guides_);
+  ui_tooltip("Show 5% Action Safe and 10% Title Safe framing guides.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Thirds##RecMon", &show_thirds_guide_);
+  ui_tooltip("Show Rule-of-Thirds grid lines and power-point intersections.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Golden##RecMon", &show_golden_guide_);
+  ui_tooltip("Show Golden Ratio (Phi 1.618) grid and spiral framing overlay.");
+  ImGui::SameLine();
+  {
+    char rot_lbl[24]{};
+    std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##RecMon",
+                  (golden_guide_rotation_ % 4) * 90);
+    if (ImGui::SmallButton(rot_lbl)) {
+      show_golden_guide_ = true;
+      golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
+    }
+    ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
+  }
+
+  const ImVec2 avail = ImGui::GetContentRegionAvail();
+  const float max_w = std::max(180.0F, avail.x);
+  const float box_h = std::clamp(record_monitor_height_, 110.0F, 620.0F);
+  float view_w = max_w;
+  float view_h = view_w * (9.0F / 16.0F);
+  if (view_h > box_h) {
+    view_h = box_h;
+    view_w = view_h * (16.0F / 9.0F);
+  }
+  const float pad_x = std::max(0.0F, (max_w - view_w) * 0.5F);
+  if (pad_x > 1.0F) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad_x);
+  }
+
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  const ImVec2 p1(p0.x + view_w, p0.y + view_h);
+  ImGui::Dummy(ImVec2(view_w, view_h));
+
+  if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+    dl->PushClipRect(p0, p1, true);
+    dl->AddRectFilled(p0, p1, IM_COL32(12, 15, 20, 248));
+    if (live_view_srv_ != nullptr) {
+      dl->AddImage(reinterpret_cast<ImTextureID>(live_view_srv_), p0, p1);
+    } else {
+      const char *msg = "Live feed starts when Skyrim renders frame";
+      const ImVec2 tsz = ImGui::CalcTextSize(msg);
+      dl->AddText(ImVec2(p0.x + (view_w - tsz.x) * 0.5F,
+                         p0.y + (view_h - tsz.y) * 0.5F),
+                  IM_COL32(175, 190, 210, 215), msg);
+    }
+    draw_framing_guides(dl, p0, p1, show_safe_guides_, show_thirds_guide_,
+                        show_golden_guide_, golden_guide_rotation_);
+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + 20.0F),
+                      IM_COL32(10, 12, 16, 178));
+    const float f_mm = fov_deg_to_focal_length_mm(rig.fov_degrees);
+    char hud[160]{};
+    std::snprintf(hud, sizeof(hud),
+                  "[%d] %s | %s | %.0fmm %s | f/%.1f%s", selected_rig_ + 1,
+                  rig.role.c_str(),
+                  op_state_.view_mode == CameraViewMode::first_person ? "1ST-P"
+                                                                      : "3RD-P",
+                  static_cast<double>(f_mm), focal_length_class_label(f_mm),
+                  static_cast<double>(op_state_.lens.f_stop),
+                  lk.locked ? (lk.world_lock ? " | TRIPOD LOCKED" : " | LOCKED")
+                            : "");
+    dl->AddText(ImVec2(p0.x + 6.0F, p0.y + 3.0F),
+                IM_COL32(255, 228, 130, 245), hud);
+    dl->AddRect(p0, p1, IM_COL32(105, 125, 155, 225), 0.0F, 0, 1.5F);
+    dl->PopClipRect();
+  }
+
+  // Mouse-drag vertical splitter to resize Live Camera Monitor height
+  const ImVec2 sp_pos = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##RecMonResizeSplitter", ImVec2(max_w, 8.0F));
+  if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+  }
+  ui_tooltip("Drag up or down with the mouse to resize the Live Camera Monitor viewport.");
+  if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    record_monitor_height_ =
+        std::clamp(record_monitor_height_ + ImGui::GetIO().MouseDelta.y,
+                   110.0F, 620.0F);
+  }
+  if (ImDrawList *dl = ImGui::GetWindowDrawList()) {
+    const float line_y = sp_pos.y + 3.5F;
+    const ImU32 sc =
+        (ImGui::IsItemHovered() || ImGui::IsItemActive())
+            ? IM_COL32(255, 200, 70, 220)
+            : IM_COL32(105, 120, 145, 135);
+    dl->AddLine(ImVec2(sp_pos.x + max_w * 0.35F, line_y),
+                ImVec2(sp_pos.x + max_w * 0.65F, line_y), sc, 2.0F);
+  }
+}
+
 void DirectorUI::render_record_tab() {
   if (profiles_.empty()) {
     ImGui::TextUnformatted("No camera profiles loaded.");
@@ -2612,7 +4974,8 @@ void DirectorUI::render_record_tab() {
   preflight_conditions_.operation_in_progress = is_recording;
   preflight_conditions_.storage_budget_available =
       (storage_status_.health != StorageHealth::full);
-  const auto report = run_preflight(current, preflight_conditions_);
+  const auto report =
+      run_preflight(preflight_profile_snapshot(current), preflight_conditions_);
 
   // Top Capture Deck Bar
   if (is_recording) {
@@ -2645,34 +5008,33 @@ void DirectorUI::render_record_tab() {
       (void)start_recording(take_label_buf_);
     }
     ImGui::EndDisabled();
+    ui_tooltip("Start recording clean H.264 video + 48 kHz WASAPI audio + .screplay v2 motion telemetry.");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(200.0F);
-    ImGui::InputTextWithHint("##TakeLabel", "Optional scene/take label...",
+    ImGui::SetNextItemWidth(175.0F);
+    ImGui::InputTextWithHint("##TakeLabel", "Scene/take label...",
                              take_label_buf_, sizeof(take_label_buf_));
+    ui_tooltip("Optional human-readable scene or slate label attached to the take manifest.");
     ImGui::SameLine();
     const char *cap_presets[]{"Native", "1080p", "720p"};
-    ImGui::SetNextItemWidth(95.0F);
-    ImGui::Combo("Capture", &capture_res_preset_, cap_presets, 3);
+    ImGui::SetNextItemWidth(85.0F);
+    ImGui::Combo("##CaptureRes", &capture_res_preset_, cap_presets, 3);
+    ui_tooltip("Capture resolution preset (Native swapchain, 1920x1080, or fast 1280x720 for legacy CPUs).");
     ImGui::SameLine();
-    ImGui::Checkbox("Game Audio (WASAPI)",
-                    &settings_.export_config.include_game_audio);
+    ImGui::Checkbox("Audio", &settings_.export_config.include_game_audio);
+    ui_tooltip("Record Skyrim game-only 48 kHz WASAPI stereo audio into each .mp4 take.");
     ImGui::SameLine();
-    ImGui::Text("H.264%s @ %dfps",
-                settings_.export_config.include_game_audio ? "+AAC" : "",
-                (settings_.export_config.fps == 60 ? 60 : 30));
+    ImGui::Checkbox("Live Monitor", &show_record_live_monitor_);
+    ui_tooltip("Show or hide the resizable Live Camera Monitor viewport in the Record tab.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton(record_show_takes_pane_ ? "Hide Takes >>"
+                                                   : "<< Show Takes")) {
+      record_show_takes_pane_ = !record_show_takes_pane_;
+    }
+    ui_tooltip("Collapse or expand the right-hand Storage & Recorded Takes drawer so the Camera Studio fills the window.");
   }
   ImGui::Separator();
 
-  // Two-Column Body: Camera Studio (Left) | Storage & Recorded Takes (Right)
-  if (ImGui::BeginTable("RecordSplit", 2,
-                        ImGuiTableFlags_Resizable |
-                            ImGuiTableFlags_BordersInnerV)) {
-    ImGui::TableSetupColumn("Camera", ImGuiTableColumnFlags_WidthStretch,
-                            0.48F);
-    ImGui::TableSetupColumn("Takes", ImGuiTableColumnFlags_WidthStretch, 0.52F);
-    ImGui::TableNextRow();
-
-    ImGui::TableSetColumnIndex(0);
+  auto draw_camera_studio = [&]() {
     if (ImGui::BeginCombo("Camera Profile", current.name.c_str())) {
       for (int idx = 0; idx < static_cast<int>(profiles_.size()); ++idx) {
         const bool is_selected = (idx == selected_profile_);
@@ -2681,6 +5043,8 @@ void DirectorUI::render_record_tab() {
                 is_selected)) {
           selected_profile_ = idx;
           selected_rig_ = 0;
+          rig_label_synced_profile_ = -1;
+          op_state_.slot_locks.fill(CameraSlotLockState{});
         }
         if (is_selected) {
           ImGui::SetItemDefaultFocus();
@@ -2688,47 +5052,194 @@ void DirectorUI::render_record_tab() {
       }
       ImGui::EndCombo();
     }
+    ui_tooltip("Select a built-in coverage template (2 cameras default) or one of your saved custom camera setups.");
 
     int mode = recording_mode_ == RecordingMode::timed ? 0 : 1;
-    ImGui::RadioButton("Timed (20 min)", &mode, 0);
+    ImGui::RadioButton("Timed (20m)", &mode, 0);
+    ui_tooltip("Records from Start until Stop (or 20 minutes maximum duration).");
     ImGui::SameLine();
-    ImGui::RadioButton("Rolling (Last 20 min)", &mode, 1);
+    ImGui::RadioButton("Rolling (20m)", &mode, 1);
+    ui_tooltip("Rolling acquisition mode targeting the most recent 20 minutes of action.");
     recording_mode_ =
         (mode == 0) ? RecordingMode::timed : RecordingMode::rolling;
-    ImGui::Checkbox("Acknowledge capture scope",
-                    &preflight_conditions_.limitations_acknowledged);
     ImGui::SameLine();
-    ImGui::Checkbox("Live 3D Cam Preview", &live_camera_preview_);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Position Skyrim's FreeCamera on the selected Camera Rig to frame shots in 3D");
+    if (ImGui::Checkbox("Walk Follow", &op_state_.walkable_follow_mode) &&
+        op_state_.walkable_follow_mode) {
+      exit_live_cam_completely();
     }
+    ui_tooltip("Walk freely in normal Skyrim gameplay while the active camera rig's FOV and offset track your character.");
 
-    ImGui::Text("Camera Rigs (%zu):", current.rigs.size());
-    if (ImGui::BeginTable("RigsTable", 5,
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0F);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize,
+                        live_camera_preview_ ? 2.0F : 1.5F);
+    ImGui::PushStyleColor(
+        ImGuiCol_ChildBg,
+        live_camera_preview_ ? ImVec4(0.08F, 0.19F, 0.29F, 0.94F)
+                             : ImVec4(0.11F, 0.14F, 0.20F, 0.88F));
+    ImGui::PushStyleColor(
+        ImGuiCol_Border,
+        live_camera_preview_ ? ImVec4(0.45F, 0.84F, 1.0F, 0.98F)
+                             : ImVec4(0.32F, 0.56F, 0.82F, 0.88F));
+    if (ImGui::BeginChild("DirectorBlockingModeCard", ImVec2(0.0F, 68.0F), true,
+                          ImGuiWindowFlags_NoScrollbar |
+                              ImGuiWindowFlags_NoScrollWithMouse)) {
+      ImGui::PushStyleColor(
+          ImGuiCol_FrameBg,
+          live_camera_preview_ ? ImVec4(0.14F, 0.42F, 0.64F, 1.0F)
+                               : ImVec4(0.16F, 0.24F, 0.36F, 1.0F));
+      ImGui::PushStyleColor(
+          ImGuiCol_FrameBgHovered,
+          live_camera_preview_ ? ImVec4(0.20F, 0.56F, 0.82F, 1.0F)
+                               : ImVec4(0.22F, 0.34F, 0.50F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_CheckMark,
+                            ImVec4(0.65F, 0.92F, 1.0F, 1.0F));
+      ImGui::PushStyleColor(
+          ImGuiCol_Text,
+          live_camera_preview_ ? ImVec4(0.85F, 0.96F, 1.0F, 1.0F)
+                               : ImVec4(0.90F, 0.94F, 1.0F, 1.0F));
+      if (ImGui::Checkbox("DIRECTOR'S BLOCKING MODE (Live 3D Cam)",
+                          &live_camera_preview_)) {
+        if (live_camera_preview_) {
+          op_state_.walkable_follow_mode = false;
+        } else {
+          exit_live_cam_completely();
+          status_banner_ =
+              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
+        }
+      }
+      ImGui::PopStyleColor(4);
+      ui_tooltip(
+          "Master toggle for Full Director's Blocking Mode (shortcut: Shift+F11). "
+          "While ON, screen edges glow blue/white and Esc or Shift+F8 hides/reopens this panel so you can fly, frame, and lock cameras unobstructed. "
+          "Uncheck to confirm placement; then press Esc or Shift+F8 to return to normal Skyrim gameplay and standard Record/Pause/Stop controls.");
+      ImGui::SameLine();
+      if (live_camera_preview_) {
+        ImGui::TextColored(ImVec4(0.45F, 0.90F, 1.0F, 1.0F),
+                           "[ACTIVE - Esc/Shift+F8: Fly]");
+      } else {
+        ImGui::TextColored(ImVec4(0.60F, 0.72F, 0.88F, 1.0F),
+                           "[OFF - Shift+F11]");
+      }
+
+      if (live_camera_preview_) {
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.15F, 0.50F, 0.78F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.22F, 0.62F, 0.92F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.12F, 0.42F, 0.68F, 1.0F));
+        if (ImGui::Button("Fly Full-Screen (Esc)")) {
+          enter_live_cam_operator_from_panel();
+          if (panel_open_ref_) {
+            requested_panel_open_ = false;
+            panel_open_request_pending_ = true;
+          }
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Hide this panel and fly the active camera full-screen while Blocking Mode remains ON (press Esc or Shift+F8 to reopen panel).");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.68F, 0.28F, 0.16F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.82F, 0.36F, 0.22F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.56F, 0.22F, 0.12F, 1.0F));
+        if (ImGui::Button("Exit Blocking")) {
+          exit_live_cam_completely();
+          status_banner_ =
+              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Confirm blocked cameras and turn off Director's Blocking Mode so Skyrim camera & controls return.");
+      } else {
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.16F, 0.46F, 0.74F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.24F, 0.58F, 0.88F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.12F, 0.38F, 0.62F, 1.0F));
+        if (ImGui::Button("Enter Blocking Mode (Shift+F11)")) {
+          toggle_operator_mode();
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Turn ON Director's Blocking Mode (Shift+F11) to fly and block cameras full-screen with Viewfinder, WASD+Space/C, RMB aim, and Lens pulls.");
+      }
+      ImGui::SameLine();
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.20F, 0.34F, 0.54F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.28F, 0.46F, 0.70F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.16F, 0.28F, 0.46F, 1.0F));
+      if (ImGui::Button(op_state_.view_mode == CameraViewMode::first_person
+                            ? "3rd-P View (F)"
+                            : "1st-P View (F)")) {
+        op_state_.view_mode =
+            (op_state_.view_mode == CameraViewMode::first_person)
+                ? CameraViewMode::third_person
+                : CameraViewMode::first_person;
+        live_camera_preview_ = true;
+        op_state_.walkable_follow_mode = false;
+      }
+      ImGui::PopStyleColor(3);
+      ui_tooltip("Switch between 1st-Person (through-the-lens framing) and 3rd-Person Set Observer (orbiting around 3D cinema camera props).");
+      ImGui::SameLine();
+      if (ImGui::Button("+ Add Cam") &&
+          current.rigs.size() < kMaxProfileRigs) {
+        add_camera_rig();
+      }
+      ui_tooltip("Add another camera slot (up to 4 total cameras) to this setup.");
+      ImGui::SameLine();
+      if (ImGui::Button("- Remove Cam") && current.rigs.size() > 1U) {
+        remove_active_camera_rig();
+      }
+      ui_tooltip("Remove the currently selected camera slot (minimum 1 camera required).");
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+
+    ImGui::Text("Camera Blocking (%zu / %zu):", current.rigs.size(),
+                kMaxProfileRigs);
+    if (ImGui::BeginTable("RigsTable", 6,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-      ImGui::TableSetupColumn("ID");
-      ImGui::TableSetupColumn("Role");
+      ImGui::TableSetupColumn("Cam");
+      ImGui::TableSetupColumn("Label");
       ImGui::TableSetupColumn("Anchor");
-      ImGui::TableSetupColumn("FOV");
+      ImGui::TableSetupColumn("Lens");
       ImGui::TableSetupColumn("Motion");
+      ImGui::TableSetupColumn("State");
       ImGui::TableHeadersRow();
       for (int r_idx = 0; r_idx < static_cast<int>(current.rigs.size());
            ++r_idx) {
         const auto &rig = current.rigs[static_cast<std::size_t>(r_idx)];
+        const auto &lk = op_state_.slot_locks[static_cast<std::size_t>(r_idx)];
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        if (ImGui::Selectable(rig.id.c_str(), r_idx == selected_rig_,
+        const std::string slot_lbl = "[" + std::to_string(r_idx + 1) + "]";
+        if (ImGui::Selectable(slot_lbl.c_str(), r_idx == selected_rig_,
                               ImGuiSelectableFlags_SpanAllColumns)) {
           selected_rig_ = r_idx;
+          live_camera_preview_ = true;
+          op_state_.walkable_follow_mode = false;
         }
+        ui_tooltip("Click a camera row to switch live to that camera and display its feed in the Live Camera Monitor below.");
         ImGui::TableSetColumnIndex(1);
         ImGui::TextUnformatted(rig.role.c_str());
         ImGui::TableSetColumnIndex(2);
         ImGui::TextUnformatted(rig.anchor.c_str());
         ImGui::TableSetColumnIndex(3);
-        ImGui::Text("%.0f", static_cast<double>(rig.fov_degrees));
+        ImGui::Text("%.0fmm", static_cast<double>(
+                                  fov_deg_to_focal_length_mm(rig.fov_degrees)));
         ImGui::TableSetColumnIndex(4);
         ImGui::TextUnformatted(rig.motion.c_str());
+        ImGui::TableSetColumnIndex(5);
+        if (lk.locked) {
+          ImGui::TextColored(ImVec4(0.98F, 0.78F, 0.25F, 1.0F),
+                             lk.world_lock ? "TRIPOD" : "LOCKED");
+        } else {
+          ImGui::TextDisabled("Open");
+        }
       }
       ImGui::EndTable();
     }
@@ -2737,11 +5248,105 @@ void DirectorUI::render_record_tab() {
       selected_rig_ = std::clamp(selected_rig_, 0,
                                  static_cast<int>(current.rigs.size()) - 1);
       auto &active_rig = current.rigs[static_cast<std::size_t>(selected_rig_)];
-      float fov = active_rig.fov_degrees;
-      if (ImGui::SliderFloat("Selected Rig FOV (deg)", &fov, 20.0F, 120.0F,
-                             "%.0f deg")) {
-        active_rig.fov_degrees = fov;
+      auto &active_lock =
+          op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)];
+
+      if (rig_label_synced_profile_ != selected_profile_ ||
+          rig_label_synced_rig_ != selected_rig_) {
+        std::memset(rig_label_buf_, 0, sizeof(rig_label_buf_));
+        const auto n = std::min<std::size_t>(active_rig.role.size(),
+                                             sizeof(rig_label_buf_) - 1);
+        std::memcpy(rig_label_buf_, active_rig.role.data(), n);
+        rig_label_synced_profile_ = selected_profile_;
+        rig_label_synced_rig_ = selected_rig_;
       }
+
+      ImGui::BeginDisabled(active_lock.locked);
+      ImGui::SetNextItemWidth(165.0F);
+      if (ImGui::InputText("Camera Label", rig_label_buf_,
+                           sizeof(rig_label_buf_))) {
+        std::string clean = strip_control_chars(rig_label_buf_);
+        if (clean.empty()) {
+          clean = "Camera " + std::to_string(selected_rig_ + 1);
+        }
+        active_rig.role = clean;
+      }
+      ImGui::EndDisabled();
+      ui_tooltip("Rename the selected camera slot (e.g. 'Wide Master', 'Hero Close-Up'). Saved with your custom camera setup.");
+
+      if (ImGui::Button(active_lock.locked ? "Unlock Cam (L)"
+                                           : "Lock Off Cam (L)")) {
+        toggle_selected_rig_lock();
+      }
+      ui_tooltip("Lock Off (L) freezes this camera's framing and lens against accidental bumps while switching to other cameras.");
+      ImGui::SameLine();
+      if (ImGui::Checkbox("Tripod World Lock", &active_lock.world_lock)) {
+        if (active_lock.world_lock && !active_lock.locked) {
+          toggle_selected_rig_lock();
+        }
+      }
+      ui_tooltip("Plant the locked camera at exact fixed world coordinates instead of following actor movement.");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Reset Rig (R)")) {
+        CameraOperatorInput rst{};
+        rst.reset_rig_pressed = true;
+        step_operator_controls(rst, 0.0);
+      }
+      ui_tooltip("Reset the active unlocked camera back to its profile baseline position, aim, and focal length.");
+
+      float lens_mm = fov_deg_to_focal_length_mm(active_rig.fov_degrees);
+      ImGui::BeginDisabled(active_lock.locked);
+      ImGui::SetNextItemWidth(140.0F);
+      if (ImGui::SliderFloat("Lens Zoom", &lens_mm, kMinFocalLengthMm,
+                             kMaxFocalLengthMm, "%.0f mm")) {
+        active_rig.fov_degrees = focal_length_mm_to_fov_deg(lens_mm);
+      }
+      ui_tooltip("35mm full-frame equivalent focal length (8mm ultra-wide to 200mm telephoto). Chord: Shift+Ctrl+Z + Scroll.");
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s (%.0f deg)", focal_length_class_label(lens_mm),
+                          static_cast<double>(active_rig.fov_degrees));
+
+      ImGui::SetNextItemWidth(130.0F);
+      if (ImGui::SliderFloat("Focus Pull", &op_state_.lens.focus_distance,
+                             35.0F, 2500.0F, "%.0fu")) {
+        op_state_.lens.enabled = true;
+        op_state_.lens.auto_focus = false;
+      }
+      ui_tooltip("Manual focus plane distance in Skyrim units. Chord: Shift+Ctrl+F + Scroll.");
+      ImGui::SameLine();
+      if (ImGui::Checkbox("Auto Focus", &op_state_.lens.auto_focus)) {
+        op_state_.lens.enabled = true;
+      }
+      ui_tooltip("Continuously rack focus to keep the active subject distance sharp.");
+      ImGui::SameLine();
+      ImGui::Checkbox("Lens FX##Rec", &op_state_.lens.enabled);
+      ui_tooltip("Enable live Skyrim ImageSpace Depth-of-Field and T-stop exposure overrides.");
+
+      ImGui::SetNextItemWidth(130.0F);
+      if (ImGui::SliderFloat("f-Stop (Stops)", &op_state_.lens.f_stop, 1.4F,
+                             16.0F, "f/%.1f")) {
+        op_state_.lens.enabled = true;
+      }
+      ui_tooltip("Cinema T-stop iris (f/1.4 bright shallow bokeh to f/16 deep focus). Chord: Shift+Ctrl+V + Scroll.");
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::Checkbox("3D Props##Rec", &op_state_.show_3d_props);
+      ui_tooltip("Draw wireframe 3D cinema camera props, frustum cones, and focus planes when in 3rd-Person view.");
+      ImGui::SameLine();
+      ImGui::Checkbox("Viewfinder##Rec", &op_state_.show_preview_monitor);
+      ui_tooltip("Show the floating Camera Viewfinder window while in Full Camera Operator Mode.");
+
+      ImGui::SetNextItemWidth(185.0F);
+      ImGui::InputTextWithHint("##CustomSetupName",
+                               "Custom setup name (optional)...",
+                               custom_profile_name_buf_,
+                               sizeof(custom_profile_name_buf_));
+      ui_tooltip("Optional custom setup name (e.g. 'Whiterun Tavern Scene') before saving your locked cameras.");
+      ImGui::SameLine();
+      if (ImGui::Button("Save Rig Setup")) {
+        (void)save_active_profile_as_custom();
+      }
+      ui_tooltip("Save all 1-4 camera rigs, labels, offsets, and focal lengths to a reusable custom profile JSON.");
     }
 
     ImGui::Separator();
@@ -2762,16 +5367,20 @@ void DirectorUI::render_record_tab() {
                          err.c_str());
     }
 
-    ImGui::TableSetColumnIndex(1);
+    render_record_live_monitor(current.rigs);
+  };
+
+  auto draw_takes_pane = [&]() {
     render_storage_gauge();
     ImGui::Separator();
-    ImGui::Text("Recorded Takes (%zu):", takes_.size());
+    ImGui::Text("Recorded Takes & Stills (%zu):", takes_.size());
+    const float tbl_h = std::max(180.0F, ImGui::GetContentRegionAvail().y - 6.0F);
     if (ImGui::BeginTable("TakesTable", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_ScrollY,
-                          ImVec2(0.0F, 260.0F))) {
+                          ImVec2(0.0F, tbl_h))) {
       ImGui::TableSetupColumn("ID");
-      ImGui::TableSetupColumn("Duration");
+      ImGui::TableSetupColumn("Dur / Res");
       ImGui::TableSetupColumn("Size");
       ImGui::TableSetupColumn("Status");
       ImGui::TableSetupColumn("Actions");
@@ -2782,32 +5391,46 @@ void DirectorUI::render_record_tab() {
         ImGui::PushID(t_idx);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
-        ImGui::Text("%s%s", take.id.c_str(),
-                    take.label.empty() ? ""
-                                       : (" (" + take.label + ")").c_str());
+        ImGui::Text("%s%s%s", take.is_still_image ? "[IMG] " : "",
+                    take.id.c_str(),
+                    (!take.is_still_image && !take.label.empty())
+                        ? (" (" + take.label + ")").c_str()
+                        : "");
         ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(
-            format_timecode(Timestamp{static_cast<std::int64_t>(std::llround(
-                                take.duration_seconds * 1'000'000.0))})
-                .c_str());
+        if (take.is_still_image) {
+          ImGui::Text("%dx%d", take.video_width, take.video_height);
+        } else {
+          ImGui::TextUnformatted(
+              format_timecode(Timestamp{static_cast<std::int64_t>(std::llround(
+                                  take.duration_seconds * 1'000'000.0))})
+                  .c_str());
+        }
         ImGui::TableSetColumnIndex(2);
         ImGui::TextUnformatted(format_bytes_human(take.byte_size).c_str());
         ImGui::TableSetColumnIndex(3);
         const bool is_partial =
             take.status.find("PARTIAL") != std::string::npos;
-        ImGui::TextColored(is_partial ? ImVec4(1.0F, 0.35F, 0.35F, 1.0F)
-                                      : ImVec4(0.45F, 0.88F, 0.50F, 1.0F),
-                           "%s", is_partial ? "PARTIAL" : "OK");
+        const ImVec4 st_col =
+            take.is_still_image
+                ? ImVec4(0.45F, 0.85F, 0.98F, 1.0F)
+                : (is_partial ? ImVec4(1.0F, 0.35F, 0.35F, 1.0F)
+                              : ImVec4(0.45F, 0.88F, 0.50F, 1.0F));
+        ImGui::TextColored(st_col, "%s",
+                           take.is_still_image
+                               ? "IMG"
+                               : (is_partial ? "PARTIAL" : "OK"));
         ImGui::TableSetColumnIndex(4);
         if (ImGui::SmallButton("Src")) {
           select_source_take(t_idx);
           preview_sequence_mode_ = false;
           status_banner_ = "Loaded '" + take.id + "' in Source Monitor.";
         }
+        ui_tooltip("Load this take or [IMG] still into the NLE Source Monitor for preview and Mark In/Out cutting.");
         ImGui::SameLine();
         if (ImGui::SmallButton("+TL")) {
           insert_take_at(t_idx, sequence_.clips().size(), true);
         }
+        ui_tooltip("Append this take (or a 4.0s clip for [IMG] stills) onto the end of Timeline V1.");
         ImGui::SameLine();
         if (pending_delete_take_id_ == take.id) {
           ImGui::PushStyleColor(ImGuiCol_Button,
@@ -2821,22 +5444,43 @@ void DirectorUI::render_record_tab() {
             break;
           }
           ImGui::PopStyleColor(2);
+          ui_tooltip("Confirm permanent deletion from disk and removal from Timeline V1.");
           ImGui::SameLine();
           if (ImGui::SmallButton("No")) {
             pending_delete_take_id_.clear();
           }
+          ui_tooltip("Cancel deletion.");
         } else {
           if (ImGui::SmallButton("Del")) {
             pending_delete_take_id_ = take.id;
             renaming_take_id_.clear();
           }
+          ui_tooltip("Delete this take/still from disk (prompts for confirmation first).");
         }
         ImGui::PopID();
       }
       ImGui::EndTable();
     }
+  };
 
-    ImGui::EndTable();
+  if (record_show_takes_pane_) {
+    // Two-Column Body: Camera Studio (Left) | Storage & Recorded Takes (Right)
+    if (ImGui::BeginTable("RecordSplit", 2,
+                          ImGuiTableFlags_Resizable |
+                              ImGuiTableFlags_BordersInnerV)) {
+      ImGui::TableSetupColumn("Camera", ImGuiTableColumnFlags_WidthStretch,
+                              0.48F);
+      ImGui::TableSetupColumn("Takes", ImGuiTableColumnFlags_WidthStretch,
+                              0.52F);
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      draw_camera_studio();
+      ImGui::TableSetColumnIndex(1);
+      draw_takes_pane();
+      ImGui::EndTable();
+    }
+  } else {
+    draw_camera_studio();
   }
 }
 
@@ -2853,18 +5497,18 @@ void DirectorUI::render_media_bin(float pane_height) {
   ImGui::SetNextItemWidth(-122.0F);
   ImGui::InputTextWithHint("##MediaFilter", "Filter takes...",
                            media_filter_buf_, sizeof(media_filter_buf_));
+  ui_tooltip("Filter recorded takes and [IMG] screenshots by ID or label.");
   ImGui::SameLine();
   if (ImGui::Button("Refresh")) {
     scan_takes_directory();
     refresh_storage_status();
   }
+  ui_tooltip("Rescan Takes Folder and Screenshots Folder for new captures.");
   ImGui::SameLine();
   if (ImGui::Button("Folder")) {
     open_takes_folder();
   }
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Open Takes folder in Windows Explorer");
-  }
+  ui_tooltip("Open your Recorded Takes folder in Windows Explorer.");
   ImGui::Separator();
 
   auto find_take_idx = [&](std::string_view id) -> int {
@@ -3024,9 +5668,12 @@ void DirectorUI::render_media_bin(float pane_height) {
   for (int t_idx = static_cast<int>(takes_.size()) - 1; t_idx >= 0; --t_idx) {
     const auto &t = takes_[static_cast<std::size_t>(t_idx)];
     const std::string badge =
-        t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p" +
-                       (t.has_audio ? "+AAC" : ""))
-                    : std::string{"Manifest"};
+        t.is_still_image
+            ? ("IMG " + std::to_string(t.video_width) + "x" +
+               std::to_string(t.video_height))
+            : (t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p" +
+                              (t.has_audio ? "+AAC" : ""))
+                           : std::string{"Manifest"});
     draw_media_row(t_idx, t.id, t.label, t.duration_seconds, t.byte_size,
                    badge.c_str());
   }
@@ -3250,12 +5897,8 @@ void DirectorUI::render_video_monitor_canvas(float max_w, float max_h) {
     }
   }
 
-  if (show_safe_guides_) {
-    const float mx = view_w * 0.05F;
-    const float my = view_h * 0.05F;
-    dl->AddRect(ImVec2(p0.x + mx, p0.y + my), ImVec2(p1.x - mx, p1.y - my),
-                IM_COL32(255, 255, 255, 45));
-  }
+  draw_framing_guides(dl, p0, p1, show_safe_guides_, show_thirds_guide_,
+                      show_golden_guide_, golden_guide_rotation_);
   dl->AddRect(p0, p1, IM_COL32(95, 110, 135, 200), 0.0F, 0, 1.5F);
   dl->PopClipRect();
 }
@@ -3270,29 +5913,58 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
   if (ImGui::RadioButton("Source", &mode, 0)) {
     preview_sequence_mode_ = false;
   }
+  ui_tooltip("Preview the selected raw take or [IMG] still from the Media Bin with Mark In/Out cutting.");
   ImGui::SameLine();
   if (ImGui::RadioButton("Program (Timeline)", &mode, 1)) {
     preview_sequence_mode_ = true;
   }
+  ui_tooltip("Preview the edited V1/A1 Timeline sequence with transitions and speed ramps.");
   ImGui::SameLine();
   ImGui::Checkbox("Safe Guides", &show_safe_guides_);
+  ui_tooltip("Show 5% Action Safe and 10% Title Safe margin guides.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Thirds", &show_thirds_guide_);
+  ui_tooltip("Show Rule-of-Thirds grid lines and intersection power points.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Golden", &show_golden_guide_);
+  ui_tooltip("Show Golden Ratio (Phi 1.618) grid lines and Golden Spiral guide.");
+  ImGui::SameLine();
+  {
+    char rot_lbl[24]{};
+    std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##NleMon",
+                  (golden_guide_rotation_ % 4) * 90);
+    if (ImGui::SmallButton(rot_lbl)) {
+      show_golden_guide_ = true;
+      golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
+    }
+    ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Screenshot##NleMon")) {
+    capture_nle_monitor_screenshot();
+  }
+  ui_tooltip("Save the current decoded Video Monitor frame as a PNG still (screencapture-NNN.png) into Screenshots Folder.");
   if (allow_popout_btn) {
     ImGui::SameLine();
     if (ImGui::SmallButton(popout_monitor_ ? "Dock Monitor" : "Pop-Out")) {
       popout_monitor_ = !popout_monitor_;
     }
+    ui_tooltip("Detach the NLE Video Monitor into an independent movable/resizable window.");
     ImGui::SameLine();
     if (ImGui::SmallButton("S")) {
       monitor_size_preset_ = 0;
     }
+    ui_tooltip("Compact monitor size.");
     ImGui::SameLine();
     if (ImGui::SmallButton("M")) {
       monitor_size_preset_ = 1;
     }
+    ui_tooltip("Medium monitor size.");
     ImGui::SameLine();
     if (ImGui::SmallButton("L")) {
       monitor_size_preset_ = 2;
     }
+    ui_tooltip("Large monitor size.");
   }
 
   ImGui::SameLine();
@@ -3516,44 +6188,54 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
     active.press_k();
     active.seek(Timestamp::zero());
   }
+  ui_tooltip("Jump playhead to start (Home).");
   ImGui::SameLine();
   if (ImGui::Button("J")) {
     active.press_j(k_held);
   }
+  ui_tooltip("Reverse shuttle (tap repeatedly for faster reverse, or hold K+J for slow -1 frame step).");
   ImGui::SameLine();
   if (ImGui::Button("K")) {
     active.press_k();
   }
+  ui_tooltip("Pause shuttle playback.");
   ImGui::SameLine();
   if (ImGui::Button("L")) {
     active.press_l(k_held);
   }
+  ui_tooltip("Forward shuttle (tap repeatedly for 2x/4x speed, or hold K+L for slow +1 frame step).");
   ImGui::SameLine();
   if (ImGui::Button("-1F")) {
     active.step_frames(-1, fps);
   }
+  ui_tooltip("Step backward 1 frame (Left Arrow).");
   ImGui::SameLine();
   if (ImGui::Button("+1F")) {
     active.step_frames(1, fps);
   }
+  ui_tooltip("Step forward 1 frame (Right Arrow).");
   ImGui::SameLine();
   if (ImGui::Button("Space")) {
     active.toggle_play_pause();
   }
+  ui_tooltip("Toggle 1x forward playback with live WASAPI Monitor Audio (Space).");
   ImGui::SameLine();
   if (ImGui::Button(">>|")) {
     active.press_k();
     active.seek(active.duration());
   }
+  ui_tooltip("Jump playhead to end (End).");
   if (!preview_sequence_mode_) {
     ImGui::SameLine();
     if (ImGui::Button("I")) {
       source_transport_.mark_in();
     }
+    ui_tooltip("Set Source Mark In at current playhead (I).");
     ImGui::SameLine();
     if (ImGui::Button("O")) {
       source_transport_.mark_out();
     }
+    ui_tooltip("Set Source Mark Out at current playhead (O).");
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68F, 0.48F, 0.14F, 1.0F));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
@@ -3562,10 +6244,7 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
       append_cut_and_continue();
     }
     ImGui::PopStyleColor(2);
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip(
-          "Append [In .. Playhead] on the selected Camera to Timeline V1 and advance In to Playhead so you can switch cameras and keep cutting");
-    }
+    ui_tooltip("Append [In .. Playhead] on the selected Camera to Timeline V1 and advance In to Playhead so you can switch cameras and keep cutting.");
   }
   ImGui::SameLine();
   ImGui::Text("%s / %s [%s]", format_timecode(active.playhead()).c_str(),
@@ -3580,40 +6259,49 @@ void DirectorUI::render_clip_inspector() {
     preview_sequence_mode_ = true;
     split_selected_at_playhead();
   }
+  ui_tooltip("Razor-split the clip under the Timeline playhead into two independent cuts (C).");
   ImGui::SameLine();
   if (ImGui::Button("Dup")) {
     duplicate_selected_clip();
   }
+  ui_tooltip("Duplicate the selected timeline clip immediately after itself (Ctrl+D).");
   ImGui::SameLine();
   if (ImGui::Button("Del")) {
     delete_selected_clip();
   }
+  ui_tooltip("Remove the selected clip from Timeline V1 without deleting source media on disk (Delete).");
   ImGui::SameLine();
   ImGui::BeginDisabled(undo_stack_.empty());
   if (ImGui::Button("Undo")) {
     undo_edit();
   }
   ImGui::EndDisabled();
+  ui_tooltip("Undo last timeline edit (Ctrl+Z).");
   ImGui::SameLine();
   ImGui::BeginDisabled(redo_stack_.empty());
   if (ImGui::Button("Redo")) {
     redo_edit();
   }
   ImGui::EndDisabled();
+  ui_tooltip("Redo last undone timeline edit (Ctrl+Y).");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(110.0F);
   ImGui::SliderFloat("Zoom", &timeline_zoom_px_per_sec_, 20.0F, 240.0F,
                      "%.0f px/s");
+  ui_tooltip("Horizontal Timeline magnification in pixels per second ([ / ] or Ctrl++/-).");
   ImGui::SameLine();
   ImGui::Checkbox("Snap", &timeline_snap_);
+  ui_tooltip("Snap playhead scrubbing near cut boundaries.");
   ImGui::SameLine();
   if (ImGui::Button("Save Proj")) {
     save_project_file();
   }
+  ui_tooltip("Save Timeline sequence, cuts, transitions, and camera assignments to .scproj.json.");
   ImGui::SameLine();
   if (ImGui::Button("Load Proj")) {
     load_project_file();
   }
+  ui_tooltip("Load a saved .scproj.json project onto Timeline V1.");
 
   if (selected_clip_ < 0 ||
       selected_clip_ >= static_cast<int>(sequence_.clips().size())) {
@@ -3643,23 +6331,27 @@ void DirectorUI::render_clip_inspector() {
 
   bool trim_changed = false;
   bool props_changed = false;
+  bool should_push_undo = false;
   std::string selected_cam = clip.camera_id;
 
   ImGui::SetNextItemWidth(160.0F);
   if (ImGui::DragFloat2("In/Out", trim_range, 0.1F, 0.0F, max_s, "%.2fs")) {
     trim_changed = true;
   }
+  ui_tooltip("Non-destructive Source In and Source Out timestamps (seconds) for the selected clip.");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
+  }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(110.0F);
   if (ImGui::BeginCombo("Cam", selected_cam.c_str())) {
-    if (!profiles_.empty()) {
-      const int p_idx = std::clamp(
-          selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
-      for (const auto &rig : profiles_[static_cast<std::size_t>(p_idx)].rigs) {
+    if (const CameraProfile *prof = active_profile()) {
+      for (const auto &rig : prof->rigs) {
         const bool is_cur = (rig.id == selected_cam);
         if (ImGui::Selectable(rig.id.c_str(), is_cur)) {
           selected_cam = rig.id;
           props_changed = true;
+          should_push_undo = true;
         }
         if (is_cur) {
           ImGui::SetItemDefaultFocus();
@@ -3668,25 +6360,40 @@ void DirectorUI::render_clip_inspector() {
     }
     ImGui::EndCombo();
   }
+  ui_tooltip("Assign which Camera Rig angle renders for this clip.");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(80.0F);
   if (ImGui::SliderFloat("Spd", &speed, 0.25F, 4.0F, "%.2fx")) {
     props_changed = true;
+  }
+  ui_tooltip("Clip playback speed (0.25x slow-motion to 4.00x fast-motion).");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
   }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(76.0F);
   if (ImGui::SliderFloat("Opac", &opacity, 0.0F, 1.0F, "%.2f")) {
     props_changed = true;
   }
+  ui_tooltip("Clip video opacity (0.00 transparent to 1.00 opaque).");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
+  }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(76.0F);
   if (ImGui::SliderFloat("Vol", &volume, 0.0F, 2.0F, "%.2f")) {
     props_changed = true;
   }
+  ui_tooltip("Clip audio gain multiplier (0.00 silent to 2.00 boost) used in Monitor Audio and Export.");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
+  }
   ImGui::SameLine();
   if (ImGui::Checkbox("Mute", &muted)) {
     props_changed = true;
+    should_push_undo = true;
   }
+  ui_tooltip("Mute audio for this clip in both live NLE preview and final export.");
 
   const char *fx_names[]{
       "Cut",       "Fade Black", "Fade White", "Cross Dissolve",
@@ -3698,11 +6405,17 @@ void DirectorUI::render_clip_inspector() {
       in_fx_s = 0.5F;
     }
     props_changed = true;
+    should_push_undo = true;
   }
+  ui_tooltip("Transition effect entering this clip.");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(70.0F);
   if (ImGui::SliderFloat("##InDur", &in_fx_s, 0.0F, 3.0F, "%.2fs")) {
     props_changed = true;
+  }
+  ui_tooltip("Duration in seconds of Start FX transition.");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
   }
   ImGui::SameLine();
   ImGui::SetNextItemWidth(130.0F);
@@ -3712,13 +6425,23 @@ void DirectorUI::render_clip_inspector() {
       out_fx_s = 0.5F;
     }
     props_changed = true;
+    should_push_undo = true;
   }
+  ui_tooltip("Transition effect exiting this clip.");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(70.0F);
   if (ImGui::SliderFloat("##OutDur", &out_fx_s, 0.0F, 3.0F, "%.2fs")) {
     props_changed = true;
   }
+  ui_tooltip("Duration in seconds of End FX transition.");
+  if (ImGui::IsItemActivated()) {
+    should_push_undo = true;
+  }
 
+  if (should_push_undo && !trim_changed && !props_changed) {
+    // Wait until a mutation actually occurs or capture pre-drag state once now.
+    push_undo_state();
+  }
   if (trim_changed) {
     const auto new_in = Timestamp{static_cast<std::int64_t>(
         std::llround(static_cast<double>(trim_range[0]) * 1'000'000.0))};
@@ -3726,25 +6449,38 @@ void DirectorUI::render_clip_inspector() {
         std::llround(static_cast<double>(trim_range[1]) * 1'000'000.0))};
     if (new_in >= Timestamp::zero() && new_out > new_in &&
         new_out <= clip.take_duration) {
-      push_undo_state();
-      sequence_.trim(clip.id, new_in, new_out);
-      sync_sequence_transport();
+      try {
+        if (should_push_undo) {
+          push_undo_state();
+          should_push_undo = false;
+        }
+        sequence_.trim(clip.id, new_in, new_out);
+        sync_sequence_transport();
+      } catch (const std::exception &error) {
+        status_banner_ = std::string{"Cannot trim clip: "} + error.what();
+      }
     }
   }
   if (props_changed) {
-    push_undo_state();
-    const TransitionSpec t_in{
-        kTransitionOptions[static_cast<std::size_t>(in_fx)].type,
-        Timestamp{static_cast<std::int64_t>(
-            std::llround(static_cast<double>(in_fx_s) * 1'000'000.0))}};
-    const TransitionSpec t_out{
-        kTransitionOptions[static_cast<std::size_t>(out_fx)].type,
-        Timestamp{static_cast<std::int64_t>(
-            std::llround(static_cast<double>(out_fx_s) * 1'000'000.0))}};
-    sequence_.update_clip_properties(clip.id, static_cast<double>(speed),
-                                     opacity, volume, muted, t_in, t_out,
-                                     selected_cam);
-    sync_sequence_transport();
+    try {
+      if (should_push_undo) {
+        push_undo_state();
+      }
+      const TransitionSpec t_in{
+          kTransitionOptions[static_cast<std::size_t>(in_fx)].type,
+          Timestamp{static_cast<std::int64_t>(
+              std::llround(static_cast<double>(in_fx_s) * 1'000'000.0))}};
+      const TransitionSpec t_out{
+          kTransitionOptions[static_cast<std::size_t>(out_fx)].type,
+          Timestamp{static_cast<std::int64_t>(
+              std::llround(static_cast<double>(out_fx_s) * 1'000'000.0))}};
+      sequence_.update_clip_properties(clip.id, static_cast<double>(speed),
+                                       opacity, volume, muted, t_in, t_out,
+                                       selected_cam);
+      sync_sequence_transport();
+    } catch (const std::exception &error) {
+      status_banner_ = std::string{"Cannot update clip: "} + error.what();
+    }
   }
 }
 
@@ -4045,11 +6781,20 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                         auto apply_fx = [&](TransitionType in_t, Timestamp in_d,
                                             TransitionType out_t,
                                             Timestamp out_d) {
-                          push_undo_state();
-                          sequence_.update_clip_properties(
-                              clip.id, clip.speed, clip.opacity, clip.volume,
-                              clip.muted, {in_t, in_d}, {out_t, out_d});
-                          sync_sequence_transport();
+                          try {
+                            push_undo_state();
+                            sequence_.update_clip_properties(
+                                clip.id, clip.speed, clip.opacity, clip.volume,
+                                clip.muted, {in_t, in_d}, {out_t, out_d});
+                            sync_sequence_transport();
+                          } catch (const std::exception &error) {
+                            if (!undo_stack_.empty()) {
+                              undo_stack_.pop_back();
+                            }
+                            status_banner_ =
+                                std::string{"Cannot update transition: "} +
+                                error.what();
+                          }
                         };
                         if (ImGui::MenuItem("Fade In (Black 0.5s)")) {
                           apply_fx(TransitionType::fade_black,
@@ -4126,37 +6871,63 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
 
                           if (timeline_drag_mode_ ==
                               TimelineDragMode::trim_left) {
-                            const Timestamp cand_in{std::clamp<Timestamp::rep>(
-                                drag_initial_in_.count() + dt_us, 0,
-                                clip.source_out.count() - kMinClipUs)};
-                            sequence_.trim(clip.id, cand_in, clip.source_out);
-                            sync_sequence_transport();
-                          } else if (timeline_drag_mode_ ==
-                                     TimelineDragMode::trim_right) {
-                            Timestamp cand_out{std::clamp<Timestamp::rep>(
-                                drag_initial_out_.count() + dt_us,
-                                clip.source_in.count() + kMinClipUs,
-                                clip.take_duration.count())};
-                            if (timeline_snap_ &&
-                                std::abs(ImGui::GetMousePos().x - playhead_x) <=
-                                    8.0F) {
-                              const Timestamp snapped =
-                                  clip.source_in +
-                                  Timestamp{
-                                      static_cast<Timestamp::rep>(std::llround(
-                                          static_cast<double>(
-                                              (sequence_transport_.playhead() -
-                                               start_us)
-                                                  .count()) *
-                                          clip.speed))};
-                              if (snapped >
-                                      clip.source_in + Timestamp{kMinClipUs} &&
-                                  snapped <= clip.take_duration) {
-                                cand_out = snapped;
+                            if (clip.source_out.count() > kMinClipUs) {
+                              try {
+                                const Timestamp cand_in{
+                                    std::clamp<Timestamp::rep>(
+                                        drag_initial_in_.count() + dt_us, 0,
+                                        clip.source_out.count() - kMinClipUs)};
+                                sequence_.trim(clip.id, cand_in,
+                                               clip.source_out);
+                                sync_sequence_transport();
+                              } catch (const std::exception &error) {
+                                timeline_drag_mode_ = TimelineDragMode::none;
+                                drag_clip_id_.clear();
+                                status_banner_ =
+                                    std::string{"Cannot trim left: "} +
+                                    error.what();
                               }
                             }
-                            sequence_.trim(clip.id, clip.source_in, cand_out);
-                            sync_sequence_transport();
+                          } else if (timeline_drag_mode_ ==
+                                     TimelineDragMode::trim_right) {
+                            if (clip.take_duration.count() >=
+                                clip.source_in.count() + kMinClipUs) {
+                              try {
+                                Timestamp cand_out{std::clamp<Timestamp::rep>(
+                                    drag_initial_out_.count() + dt_us,
+                                    clip.source_in.count() + kMinClipUs,
+                                    clip.take_duration.count())};
+                                if (timeline_snap_ &&
+                                    std::abs(ImGui::GetMousePos().x -
+                                             playhead_x) <= 8.0F) {
+                                  const Timestamp snapped =
+                                      clip.source_in +
+                                      Timestamp{static_cast<Timestamp::rep>(
+                                          std::llround(
+                                              static_cast<double>(
+                                                  (sequence_transport_
+                                                       .playhead() -
+                                                   start_us)
+                                                      .count()) *
+                                              clip.speed))};
+                                  if (snapped >
+                                          clip.source_in +
+                                              Timestamp{kMinClipUs} &&
+                                      snapped <= clip.take_duration) {
+                                    cand_out = snapped;
+                                  }
+                                }
+                                sequence_.trim(clip.id, clip.source_in,
+                                               cand_out);
+                                sync_sequence_transport();
+                              } catch (const std::exception &error) {
+                                timeline_drag_mode_ = TimelineDragMode::none;
+                                drag_clip_id_.clear();
+                                status_banner_ =
+                                    std::string{"Cannot trim right: "} +
+                                    error.what();
+                              }
+                            }
                           } else if (timeline_drag_mode_ ==
                                      TimelineDragMode::reorder) {
                             const float mx = ImGui::GetMousePos().x - origin.x;
@@ -4192,11 +6963,20 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                           if (timeline_drag_mode_ ==
                                   TimelineDragMode::reorder &&
                               drag_target_index_ != i) {
-                            push_undo_state();
-                            sequence_.move(clip.id, drag_target_index_);
-                            selected_clip_ =
-                                static_cast<int>(drag_target_index_);
-                            sync_sequence_transport();
+                            try {
+                              push_undo_state();
+                              sequence_.move(clip.id, drag_target_index_);
+                              selected_clip_ =
+                                  static_cast<int>(drag_target_index_);
+                              sync_sequence_transport();
+                            } catch (const std::exception &error) {
+                              if (!undo_stack_.empty()) {
+                                undo_stack_.pop_back();
+                              }
+                              status_banner_ =
+                                  std::string{"Cannot reorder clip: "} +
+                                  error.what();
+                            }
                           }
                           timeline_drag_mode_ = TimelineDragMode::none;
                           drag_clip_id_.clear();
@@ -4269,15 +7049,49 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     settings_.export_config.output_folder = export_folder_buf_;
     settings_.export_config.title_text = title_overlay_buf_;
     const std::filesystem::path out_dir = resolved_export_dir();
-    const std::string base_name = (std::strlen(export_filename_buf_) > 0)
-                                      ? std::string{export_filename_buf_}
-                                      : std::string{"SkyrimCinemaExport.mp4"};
+    if (!is_safe_local_shell_path(out_dir)) {
+      std::string msg = "Refused unsafe or remote export folder path.";
+      status_banner_ = msg;
+      if (out_message) {
+        *out_message = std::move(msg);
+      }
+      return false;
+    }
+    std::error_code dir_ec;
+    std::filesystem::create_directories(out_dir, dir_ec);
+    if (dir_ec || is_reparse_point(out_dir)) {
+      std::string msg = "Cannot prepare safe local export folder.";
+      status_banner_ = msg;
+      if (out_message) {
+        *out_message = std::move(msg);
+      }
+      return false;
+    }
+    const bool mp4_format =
+        (settings_.export_config.format == ExportFormat::mp4_h264_mf);
+    const std::string base_name =
+        sanitize_export_filename(export_filename_buf_, mp4_format);
     const std::filesystem::path raw_out_path =
-        (settings_.export_config.format == ExportFormat::png_sequence)
-            ? (out_dir / utf8_to_path(base_name).stem())
-            : (out_dir / utf8_to_path(base_name));
+        mp4_format ? (out_dir / utf8_to_path(base_name))
+                   : (out_dir / utf8_to_path(base_name).stem());
     const std::filesystem::path out_path =
         resolve_unique_export_path(raw_out_path, overwrite_existing_export_);
+    if (!is_contained_path(out_dir, out_path, false, false)) {
+      std::string msg = "Refused export target outside Exports directory.";
+      status_banner_ = msg;
+      if (out_message) {
+        *out_message = std::move(msg);
+      }
+      return false;
+    }
+    if (overwrite_existing_export_) {
+      std::error_code exist_ec;
+      if (std::filesystem::exists(out_path, exist_ec) && !exist_ec) {
+        video_player_.invalidate_file(out_path);
+        audio_playback_.invalidate_file(out_path);
+        invalidate_bg_waveform(out_path);
+      }
+    }
 
     std::unordered_map<std::string, ExportCameraSource> cam_map;
     for (const auto &clip : sequence_.clips()) {
@@ -4324,6 +7138,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                                            ? ExportFormat::png_sequence
                                            : ExportFormat::mp4_h264_mf;
     }
+    ui_tooltip("Choose inbox Windows Media Foundation H.264 MP4 video or a lossless frame-by-frame PNG image sequence.");
 
     int preset_idx = 1;
     if (settings_.export_config.preset == QualityPreset::fast_preview) {
@@ -4342,6 +7157,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
         settings_.export_config.preset = QualityPreset::balanced;
       }
     }
+    ui_tooltip("Target H.264 video bitrate tier. Higher bitrates preserve detail at the cost of larger export files.");
 
     struct ResolutionChoice {
       const char *label;
@@ -4376,6 +7192,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       }
       ImGui::EndCombo();
     }
+    ui_tooltip("Output deliverable dimensions. 720p renders fastest; 1920x1200 matches native 16:10 displays.");
 
     int fps_idx = (settings_.export_config.fps == 24)
                       ? 0
@@ -4385,21 +7202,26 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       settings_.export_config.fps =
           (fps_idx == 0) ? 24 : ((fps_idx == 2) ? 60 : 30);
     }
+    ui_tooltip("Output cadence (24 fps classic cinema look, 30 fps standard, 60 fps smooth gameplay).");
 
     ImGui::Checkbox("Include Game Audio (AAC 48 kHz)",
                     &settings_.export_config.include_game_audio);
+    ui_tooltip("Mux mixed timeline game audio at 48 kHz AAC into the exported .mp4 deliverable.");
     ImGui::SameLine();
     ImGui::Checkbox("Overwrite existing file", &overwrite_existing_export_);
+    ui_tooltip("When unchecked, exports safely auto-number (Name (1).mp4) instead of overwriting prior deliverables.");
 
     ImGui::Separator();
     ImGui::TextUnformatted("Quick Finishing (Master Fades & Lower-Third Title)");
     ImGui::SetNextItemWidth(160.0F);
     ImGui::SliderFloat("Master Fade In", &settings_.export_config.master_fade_in_sec,
                        0.0F, 3.0F, "%.2fs");
+    ui_tooltip("Synchronized video & audio fade-in from black at the start of the exported deliverable.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(160.0F);
     ImGui::SliderFloat("Master Fade Out", &settings_.export_config.master_fade_out_sec,
                        0.0F, 3.0F, "%.2fs");
+    ui_tooltip("Synchronized video & audio fade-out to black at the end of the exported deliverable.");
 
     ImGui::SetNextItemWidth(260.0F);
     if (ImGui::InputTextWithHint("Title / Lower-Third",
@@ -4407,33 +7229,90 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                                  title_overlay_buf_, sizeof(title_overlay_buf_))) {
       settings_.export_config.title_text = title_overlay_buf_;
     }
+    ui_tooltip("Burn a crisp lower-third title slate pill onto the beginning of the exported deliverable.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(95.0F);
     ImGui::SliderFloat("Dur", &settings_.export_config.title_duration_sec,
                        0.5F, 15.0F, "%.1fs");
+    ui_tooltip("Duration in seconds that the lower-third title remains visible.");
     ImGui::SameLine();
     const char *pos_labels[]{"Bottom-Left", "Bottom-Center", "Top-Center"};
     ImGui::SetNextItemWidth(130.0F);
     ImGui::Combo("Position", &settings_.export_config.title_position,
                  pos_labels, 3);
+    ui_tooltip("Screen anchor position for the burned-in title pill.");
 
     ImGui::Separator();
     ImGui::InputText("Output Filename", export_filename_buf_,
                      sizeof(export_filename_buf_));
-    ImGui::InputText("Output Folder", export_folder_buf_,
+    ui_tooltip("Filename (inside Output Folder) for the final MP4 or PNG sequence folder.");
+    const bool picker_busy = picker_open_.load(std::memory_order_acquire);
+    const float field_w =
+        std::max(220.0F, ImGui::GetContentRegionAvail().x * 0.56F);
+    ImGui::SetNextItemWidth(field_w);
+    ImGui::InputText("##OutputFolder", export_folder_buf_,
                      sizeof(export_folder_buf_));
-    ImGui::InputText("Project / EDL File (.scproj.json)", project_path_buf_,
+    ui_tooltip("Destination folder where finished exports are written.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(picker_busy);
+    if (ImGui::Button("Browse...##ExpDir")) {
+      launch_path_picker(PickerTarget::export_folder, resolved_export_dir());
+    }
+    ImGui::EndDisabled();
+    ui_tooltip("Choose a local Export Output Folder using Windows Folder Browser.");
+    ImGui::SameLine();
+    if (ImGui::Button("Default##ExpDir")) {
+      const std::string def = path_to_utf8(default_export_dir_);
+      std::memset(export_folder_buf_, 0, sizeof(export_folder_buf_));
+      std::memcpy(export_folder_buf_, def.data(),
+                  std::min<std::size_t>(def.size(),
+                                        sizeof(export_folder_buf_) - 1));
+      settings_.export_config.output_folder = def;
+      save_settings_safe("Restored default Export folder.");
+      scan_exports_directory();
+    }
+    ui_tooltip("Restore default Documents\\My Games\\Skyrim Special Edition\\SkyrimCinema\\Exports folder.");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Output Folder");
+
+    ImGui::SetNextItemWidth(field_w);
+    ImGui::InputText("##ProjectFile", project_path_buf_,
                      sizeof(project_path_buf_));
+    ui_tooltip("Path to the non-destructive .scproj.json project / EDL file.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(picker_busy);
+    if (ImGui::Button("Browse...##ProjFile")) {
+      launch_path_picker(PickerTarget::project_file,
+                         utf8_to_path(project_path_buf_));
+    }
+    ImGui::EndDisabled();
+    ui_tooltip("Select .scproj.json location.");
+    ImGui::SameLine();
+    if (ImGui::Button("Default##ProjFile")) {
+      const std::string def = path_to_utf8(
+          resolved_export_dir() / "SkyrimCinemaProject.scproj.json");
+      std::memset(project_path_buf_, 0, sizeof(project_path_buf_));
+      std::memcpy(project_path_buf_, def.data(),
+                  std::min<std::size_t>(def.size(),
+                                        sizeof(project_path_buf_) - 1));
+      status_banner_ = "Restored default project file path.";
+    }
+    ui_tooltip("Reset project file path into the current Output Folder.");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Project / EDL File");
 
     if (ImGui::Button("Save Export Settings")) {
       settings_.export_config.output_folder = export_folder_buf_;
       settings_.export_config.title_text = title_overlay_buf_;
       save_settings_safe("Saved export configuration to SkyrimCinema.ini.");
+      scan_exports_directory();
     }
+    ui_tooltip("Persist finishing settings and Output Folder to SkyrimCinema.ini.");
     ImGui::SameLine();
     if (ImGui::Button("Export Sequence Project / EDL (.scproj.json)")) {
       save_project_file();
     }
+    ui_tooltip("Write Timeline clips, trims, and transitions to the .scproj.json project file.");
 
     ImGui::Separator();
     const double seq_sec =
@@ -4466,6 +7345,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       (void)start_sequence_export();
     }
     ImGui::EndDisabled();
+    ui_tooltip("Render the entire Timeline V1/A1 sequence in the background while you keep playing or previewing.");
     if (prog.running) {
       ImGui::SameLine();
       if (ImGui::Button("Cancel Export")) {
@@ -4563,8 +7443,18 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
         ImGui::TextUnformatted(format_bytes_human(rec.byte_size).c_str());
         ImGui::TableSetColumnIndex(4);
         if (ImGui::SmallButton("Play")) {
-          ShellExecuteW(nullptr, L"open", rec.path.c_str(), nullptr, nullptr,
-                        SW_SHOWNORMAL);
+          if (is_safe_local_shell_path(rec.path) &&
+              is_contained_path(resolved_export_dir(), rec.path,
+                                !rec.is_png_sequence, rec.is_png_sequence)) {
+            const HINSTANCE rc =
+                ShellExecuteW(nullptr, L"open", rec.path.c_str(), nullptr,
+                              nullptr, SW_SHOWNORMAL);
+            if (reinterpret_cast<INT_PTR>(rc) <= 32) {
+              status_banner_ = "Failed to open export '" + rec.name + "'.";
+            }
+          } else {
+            status_banner_ = "Refused opening unsafe export path.";
+          }
         }
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button,
@@ -4598,23 +7488,32 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       save_settings_safe(
           "Applied Function-Key Safe Preset (Shift+F8/F6/F7/F10).");
     }
+    ui_tooltip("Bind non-conflicting Function-Key global hotkeys (Shift+F8 Panel, Shift+F6 Rec, Shift+F7 Pause, Shift+F10 Stop).");
     ImGui::SameLine();
     if (ImGui::Button("Apply Numpad Filmmaker Preset")) {
       apply_hotkey_preset(settings_, HotkeyPreset::numpad);
       conflict_prompt_.active = false;
       save_settings_safe("Applied Numpad Preset (Shift+F8, NumPad7/8/9).");
     }
+    ui_tooltip("Bind dedicated Numpad transport hotkeys (Shift+F8 Panel, NumPad7/8/9 Record/Pause/Stop).");
     ImGui::SameLine();
     if (ImGui::Button("Rescan Skyrim ControlMap")) {
       if (rescan_controlmap_fn_) {
-        set_game_key_bindings(rescan_controlmap_fn_());
-        status_banner_ = "Rescanned live Skyrim ControlMap (" +
-                         std::to_string(game_key_bindings_.size()) +
-                         " key bindings).";
+        auto fresh = rescan_controlmap_fn_();
+        if (!fresh.empty()) {
+          set_game_key_bindings(std::move(fresh));
+          status_banner_ = "Rescanned live Skyrim ControlMap (" +
+                           std::to_string(game_key_bindings_.size()) +
+                           " key bindings).";
+        } else {
+          status_banner_ =
+              "Requested live Skyrim ControlMap rescan on game thread...";
+        }
       } else {
         refresh_conflict_cache();
       }
     }
+    ui_tooltip("Re-scan live Skyrim RE::ControlMap keyboard bindings (including custom mods) to update conflict status.");
 
     if (rebind_target_ != RebindTarget::none) {
       ImGui::TextColored(ImVec4(0.95F, 0.80F, 0.30F, 1.0F),
@@ -4793,6 +7692,8 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     if (ImGui::SliderFloat("Max Take Storage (GB)", &max_gb, 0.25F, 250.0F,
                            "%.2f GB")) {
       settings_.storage_config.max_storage_gb = static_cast<double>(max_gb);
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       refresh_storage_status();
     }
     float min_free_gb =
@@ -4801,28 +7702,92 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                            50.0F, "%.2f GB")) {
       settings_.storage_config.min_free_disk_gb =
           static_cast<double>(min_free_gb);
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
       refresh_storage_status();
     }
-    ImGui::InputText("Takes Folder", takes_folder_buf_,
+    const bool settings_picker_busy =
+        picker_open_.load(std::memory_order_acquire);
+    const float settings_field_w =
+        std::max(220.0F, ImGui::GetContentRegionAvail().x * 0.56F);
+    ImGui::SetNextItemWidth(settings_field_w);
+    ImGui::InputText("##TakesFolder", takes_folder_buf_,
                      sizeof(takes_folder_buf_));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(settings_picker_busy);
+    if (ImGui::Button("Browse...##TakesDir")) {
+      launch_path_picker(PickerTarget::takes_folder, resolved_takes_dir());
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Default##TakesDir")) {
+      const std::string def = path_to_utf8(default_takes_dir_);
+      std::memset(takes_folder_buf_, 0, sizeof(takes_folder_buf_));
+      std::memcpy(takes_folder_buf_, def.data(),
+                  std::min<std::size_t>(def.size(),
+                                        sizeof(takes_folder_buf_) - 1));
+      settings_.storage_config.takes_folder = def;
+      save_settings_safe("Restored default Takes folder.");
+      scan_takes_directory();
+      refresh_storage_status();
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Takes Folder");
+
+    ImGui::SetNextItemWidth(settings_field_w);
+    ImGui::InputText("##ScreenshotsFolder", screenshots_folder_buf_,
+                     sizeof(screenshots_folder_buf_));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(settings_picker_busy);
+    if (ImGui::Button("Browse...##ShotsDir")) {
+      launch_path_picker(PickerTarget::screenshots_folder,
+                         resolved_screenshots_dir());
+    }
+    ImGui::EndDisabled();
+    ui_tooltip("Choose where clean framebuffer PNG screenshots (screencapture-NNN.png) are saved.");
+    ImGui::SameLine();
+    if (ImGui::Button("Default##ShotsDir")) {
+      const std::string def = path_to_utf8(default_screenshots_dir_);
+      std::memset(screenshots_folder_buf_, 0, sizeof(screenshots_folder_buf_));
+      std::memcpy(screenshots_folder_buf_, def.data(),
+                  std::min<std::size_t>(def.size(),
+                                        sizeof(screenshots_folder_buf_) - 1));
+      settings_.storage_config.screenshots_folder = def;
+      save_settings_safe("Restored default Screenshots folder.");
+      scan_takes_directory();
+    }
+    ui_tooltip("Restore default Documents\\My Games\\Skyrim Special Edition\\SkyrimCinema\\Screenshots folder.");
+    ImGui::SameLine();
+    if (ImGui::Button("Open##ShotsDir")) {
+      open_screenshots_folder();
+    }
+    ui_tooltip("Open Screenshots folder in Windows Explorer.");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Screenshots Folder");
+
     ImGui::SliderFloat("Panel Opacity", &settings_.panel_opacity, 0.40F, 1.00F,
                        "%.2f");
+    ui_tooltip("Adjust Director NLE window translucency over gameplay.");
     if (ImGui::Checkbox("Trace Logging (SkyrimCinema.log)",
                         &settings_.trace_logging)) {
       if (auto logger = spdlog::default_logger()) {
         const auto level = settings_.trace_logging ? spdlog::level::trace
                                                    : spdlog::level::info;
         logger->set_level(level);
-        logger->flush_on(level);
+        logger->flush_on(spdlog::level::warn);
       }
     }
+    ui_tooltip("Enable detailed diagnostic trace output in SKSE\\SkyrimCinema.log.");
     if (ImGui::Button("Save All Settings")) {
       settings_.export_config.output_folder = export_folder_buf_;
       settings_.storage_config.takes_folder = takes_folder_buf_;
+      settings_.storage_config.screenshots_folder = screenshots_folder_buf_;
       save_settings_safe("Saved Director settings to SkyrimCinema.ini.");
       scan_takes_directory();
+      scan_exports_directory();
       refresh_storage_status();
     }
+    ui_tooltip("Persist all hotkeys, folders, storage budget caps, and finishing settings to SkyrimCinema.ini.");
   }
 
   // -------------------------------------------------------------------------
@@ -4832,20 +7797,10 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   SccResult DirectorUI::scc_status() {
     refresh_storage_status();
     refresh_conflict_cache();
-    const std::string prof =
-        profiles_.empty()
-            ? "none"
-            : profiles_[static_cast<std::size_t>(selected_profile_)].name;
-    const std::string rig =
-        (!profiles_.empty() && selected_rig_ >= 0 &&
-         selected_rig_ <
-             static_cast<int>(
-                 profiles_[static_cast<std::size_t>(selected_profile_)]
-                     .rigs.size()))
-            ? profiles_[static_cast<std::size_t>(selected_profile_)]
-                  .rigs[static_cast<std::size_t>(selected_rig_)]
-                  .id
-            : "none";
+    const CameraProfile *current_prof = active_profile();
+    const CameraRig *current_rig = active_rig();
+    const std::string prof = current_prof ? current_prof->name : "none";
+    const std::string rig = current_rig ? current_rig->id : "none";
 
     const char *rec_state = "IDLE";
     if (capture_clock_.state() == CaptureState::recording) {
@@ -4903,8 +7858,22 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
                                      "toggle, recstart, recstop, recpause."});
     }
 
-    const HotkeyBinding parsed = parse_hotkey(combo);
-    if (!parsed.enabled || !is_supported_hotkey_vk(parsed.vk_code)) {
+    HotkeyBinding parsed{};
+    try {
+      parsed = parse_hotkey(combo);
+    } catch (const std::exception &error) {
+      return make_scc_result(false, {std::string{"[scc] "} + error.what()});
+    }
+    const std::string lower_combo = to_lower_copy(combo);
+    const bool explicit_disable =
+        (lower_combo == "disabled" || lower_combo == "none" ||
+         lower_combo == "unbound" || lower_combo == "off");
+    if (parsed.enabled && !is_supported_hotkey_vk(parsed.vk_code)) {
+      return make_scc_result(false,
+                             {"[scc] Unsupported hotkey combo '" +
+                              std::string{combo} + "'."});
+    }
+    if (!parsed.enabled && !explicit_disable) {
       return make_scc_result(false,
                              {"[scc] Could not parse supported hotkey combo '" +
                               std::string{combo} + "'."});
@@ -4943,14 +7912,14 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       preflight_conditions_.limitations_acknowledged = true;
     }
     refresh_storage_status();
-    if (profiles_.empty()) {
+    const CameraProfile *current = active_profile();
+    if (current == nullptr) {
       return make_scc_result(false, {"[scc] No camera profiles loaded."});
     }
-    const auto &current =
-        profiles_[static_cast<std::size_t>(selected_profile_)];
-    const auto report = run_preflight(current, preflight_conditions_);
+    const auto report = run_preflight(preflight_profile_snapshot(*current),
+                                      preflight_conditions_);
     std::vector<std::string> lines;
-    lines.push_back(std::string{"[scc] Preflight ("} + current.name +
+    lines.push_back(std::string{"[scc] Preflight ("} + current->name +
                     "): " + (report.ready() ? "READY" : "BLOCKED"));
     for (const auto &err : report.errors) {
       lines.push_back("  [BLOCKED] " + err);
@@ -4969,7 +7938,8 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       recording_mode_ = RecordingMode::timed;
     }
     std::string msg;
-    const bool ok = start_recording(label, &msg);
+    const std::string clean_label = strip_control_chars(label);
+    const bool ok = start_recording(clean_label, &msg);
     return make_scc_result(ok, {"[scc] " + msg});
   }
 
@@ -4987,10 +7957,16 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
 
   SccResult DirectorUI::scc_storage(std::string_view subcmd, double value_gb) {
     if (subcmd == "cap") {
+      if (!std::isfinite(value_gb)) {
+        return make_scc_result(false, {"[scc] Storage cap must be finite."});
+      }
       settings_.storage_config.max_storage_gb =
           std::clamp(value_gb, 0.25, 2000.0);
       save_settings_safe("Updated storage cap via console command.");
     } else if (subcmd == "reserve") {
+      if (!std::isfinite(value_gb)) {
+        return make_scc_result(false, {"[scc] Disk reserve must be finite."});
+      }
       settings_.storage_config.min_free_disk_gb =
           std::clamp(value_gb, 0.10, 500.0);
       save_settings_safe("Updated disk reserve via console command.");
@@ -5028,8 +8004,12 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     lines.push_back("[scc] Recorded takes (" + std::to_string(takes_.size()) +
                     "):");
     for (const auto &t : takes_) {
-      const auto dur = format_timecode(Timestamp{static_cast<std::int64_t>(
-          std::llround(t.duration_seconds * 1'000'000.0))});
+      const double dur_sec =
+          std::isfinite(t.duration_seconds)
+              ? std::clamp(t.duration_seconds, 0.0, 86400.0)
+              : 0.0;
+      const auto dur = format_timecode(
+          Timestamp{static_cast<std::int64_t>(std::llround(dur_sec * 1'000'000.0))});
       lines.push_back("  " + t.id + " | " + dur + " | " +
                       format_bytes_human(t.byte_size) + " | " + t.status +
                       (t.label.empty() ? "" : (" | " + t.label)));
@@ -5066,25 +8046,21 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   }
 
   SccResult DirectorUI::scc_select_rig(std::string_view id_or_index) {
-    if (profiles_.empty()) {
+    const CameraProfile *prof = active_profile();
+    if (prof == nullptr) {
       return make_scc_result(false, {"[scc] No profiles loaded."});
     }
-    const auto &rigs =
-        profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
+    const auto &rigs = prof->rigs;
     if (rigs.empty()) {
       return make_scc_result(false, {"[scc] Active profile has no rigs."});
     }
-    bool all_digits = !id_or_index.empty();
-    int idx_1 = 0;
-    for (const char ch : id_or_index) {
-      if (ch < '0' || ch > '9') {
-        all_digits = false;
-        break;
-      }
-      idx_1 = idx_1 * 10 + (ch - '0');
-    }
-    if (all_digits && idx_1 >= 1 && idx_1 <= static_cast<int>(rigs.size())) {
-      selected_rig_ = idx_1 - 1;
+    std::size_t idx_1 = 0;
+    const char *begin = id_or_index.data();
+    const char *end = begin + id_or_index.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, idx_1);
+    if (!id_or_index.empty() && ec == std::errc{} && ptr == end &&
+        idx_1 >= 1 && idx_1 <= rigs.size()) {
+      selected_rig_ = static_cast<int>(idx_1 - 1);
       return make_scc_result(
           true, {"[scc] Active rig: " +
                  rigs[static_cast<std::size_t>(selected_rig_)].id});
@@ -5104,15 +8080,24 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   }
 
   SccResult DirectorUI::scc_set_fov(double fov_deg) {
+    if (!std::isfinite(fov_deg)) {
+      return make_scc_result(false, {"[scc] FOV must be finite."});
+    }
     if (profiles_.empty()) {
       return make_scc_result(false, {"[scc] No profiles loaded."});
     }
-    auto &rigs = profiles_[static_cast<std::size_t>(selected_profile_)].rigs;
+    const int p_idx =
+        std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+    selected_profile_ = p_idx;
+    auto &rigs = profiles_[static_cast<std::size_t>(p_idx)].rigs;
     if (rigs.empty()) {
       return make_scc_result(false, {"[scc] Active profile has no rigs."});
     }
+    const int r_idx =
+        std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
+    selected_rig_ = r_idx;
     const float clamped = static_cast<float>(std::clamp(fov_deg, 20.0, 120.0));
-    auto &rig = rigs[static_cast<std::size_t>(selected_rig_)];
+    auto &rig = rigs[static_cast<std::size_t>(r_idx)];
     rig.fov_degrees = clamped;
     return make_scc_result(
         true,
@@ -5121,21 +8106,23 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   }
 
   SccResult DirectorUI::scc_nle_play(double rate) {
+    if (!std::isfinite(rate)) {
+      return make_scc_result(false, {"[scc] Playback rate must be finite."});
+    }
     auto &active =
         preview_sequence_mode_ ? sequence_transport_ : source_transport_;
-    if (rate == 0.0) {
+    if (std::abs(rate) < 1.0e-6) {
       active.press_k();
       return make_scc_result(true, {"[scc] NLE paused."});
     }
     active.press_k();
+    const double mag = std::abs(rate);
+    const int taps = (mag <= 1.5) ? 1 : ((mag <= 3.0) ? 2 : ((mag <= 6.0) ? 3 : 4));
     if (rate < 0.0) {
-      const int taps =
-          std::clamp(static_cast<int>(std::llround(std::abs(rate))), 1, 4);
       for (int t = 0; t < taps; ++t) {
         active.press_j(false);
       }
     } else {
-      const int taps = std::clamp(static_cast<int>(std::llround(rate)), 1, 4);
       for (int t = 0; t < taps; ++t) {
         active.press_l(false);
       }
@@ -5153,9 +8140,12 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   }
 
   SccResult DirectorUI::scc_nle_seek(double seconds) {
+    if (!std::isfinite(seconds)) {
+      return make_scc_result(false, {"[scc] Seek time must be finite."});
+    }
     auto &active =
         preview_sequence_mode_ ? sequence_transport_ : source_transport_;
-    const double clamped = std::max(0.0, seconds);
+    const double clamped = std::clamp(seconds, 0.0, 86400.0);
     active.seek(Timestamp{
         static_cast<std::int64_t>(std::llround(clamped * 1'000'000.0))});
     return make_scc_result(true, {"[scc] NLE playhead at " +
@@ -5248,6 +8238,9 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       } else if (v == "1080p") {
         settings_.export_config.width = 1920;
         settings_.export_config.height = 1080;
+      } else if (v == "1920x1200" || v == "1200p") {
+        settings_.export_config.width = 1920;
+        settings_.export_config.height = 1200;
       } else if (v == "1440p") {
         settings_.export_config.width = 2560;
         settings_.export_config.height = 1440;
@@ -5256,7 +8249,8 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
         settings_.export_config.height = 2160;
       } else {
         return make_scc_result(
-            false, {"[scc] Resolution must be 720p, 1080p, 1440p, or 4k."});
+            false,
+            {"[scc] Resolution must be 720p, 1080p, 1920x1200, 1440p, or 4k."});
       }
     } else if (key == "fps") {
       if (v == "24" || v == "30" || v == "60") {
@@ -5265,8 +8259,14 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
         return make_scc_result(false, {"[scc] FPS must be 24, 30, or 60."});
       }
     } else if (key == "audio") {
-      settings_.export_config.include_game_audio =
-          (v == "on" || v == "1" || v == "true");
+      if (v == "on" || v == "1" || v == "true") {
+        settings_.export_config.include_game_audio = true;
+      } else if (v == "off" || v == "0" || v == "false") {
+        settings_.export_config.include_game_audio = false;
+      } else {
+        return make_scc_result(
+            false, {"[scc] Audio must be on/off (or true/false, 1/0)."});
+      }
     } else {
       return make_scc_result(
           false,
@@ -5308,7 +8308,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       const auto level =
           settings_.trace_logging ? spdlog::level::trace : spdlog::level::info;
       logger->set_level(level);
-      logger->flush_on(level);
+      logger->flush_on(spdlog::level::warn);
     }
     return make_scc_result(true, {std::string{"[scc] Trace logging is "} +
                                   (settings_.trace_logging ? "ON." : "OFF.")});
@@ -5324,11 +8324,17 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     }
     sync_text_buffers_from_settings();
     if (rescan_controlmap_fn_) {
-      game_key_bindings_ = rescan_controlmap_fn_();
+      auto fresh = rescan_controlmap_fn_();
+      if (!fresh.empty()) {
+        game_key_bindings_ = std::move(fresh);
+      }
     }
     refresh_conflict_cache();
     load_profiles();
+    loaded_replay_take_id_.clear();
+    loaded_replay_buffer_.reset();
     scan_takes_directory();
+    scan_exports_directory();
     refresh_storage_status();
     status_banner_ = "Reloaded INI settings, ControlMap, profiles, and takes.";
     return make_scc_result(
@@ -5359,7 +8365,10 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     }
 
     if (rescan_controlmap_fn_) {
-      game_key_bindings_ = rescan_controlmap_fn_();
+      auto fresh = rescan_controlmap_fn_();
+      if (!fresh.empty()) {
+        game_key_bindings_ = std::move(fresh);
+      }
     }
 
     if (subcmd == "check") {

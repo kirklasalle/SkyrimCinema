@@ -2,12 +2,14 @@
 #include "skyrim_cinema/spsc_queue.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 using namespace std::chrono_literals;
 using namespace skyrim_cinema;
@@ -367,6 +369,52 @@ namespace
                     "wraparound pop must match");
         }
     }
+
+    void test_spsc_queue_concurrent()
+    {
+        constexpr int kItemCount = 10000;
+        SpscQueue<SceneFrame, 16> queue;
+        std::atomic<bool> producer_done{false};
+        std::atomic<int> consumed{0};
+        std::atomic<bool> order_error{false};
+
+        std::thread producer([&]() {
+            for (int i = 0; i < kItemCount; ++i) {
+                const auto f = frame(Timestamp{static_cast<std::int64_t>(i) * 40'000}, static_cast<float>(i));
+                while (!queue.try_push(f)) {
+                    std::this_thread::yield();
+                }
+            }
+            producer_done.store(true, std::memory_order_release);
+        });
+
+        std::thread consumer([&]() {
+            SceneFrame popped;
+            int expected = 0;
+            while (expected < kItemCount) {
+                if (queue.try_pop(popped)) {
+                    if (popped.timestamp != Timestamp{static_cast<std::int64_t>(expected) * 40'000} ||
+                        !near(popped.actors[0].position.x, static_cast<double>(expected))) {
+                        order_error.store(true, std::memory_order_release);
+                        break;
+                    }
+                    ++expected;
+                    consumed.store(expected, std::memory_order_relaxed);
+                } else {
+                    if (producer_done.load(std::memory_order_acquire) && queue.empty()) {
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            }
+        });
+
+        producer.join();
+        consumer.join();
+        require(!order_error.load(), "concurrent SPSC queue preserved out-of-order or corrupted frame");
+        require(consumed.load() == kItemCount, "concurrent SPSC queue lost items");
+        require(queue.empty(), "concurrent SPSC queue must be empty after drain");
+    }
 }
 
 int main()
@@ -385,7 +433,8 @@ int main()
         {"gaps", test_gaps},
         {"20-minute rolling buffer", test_twenty_minute_rolling_buffer},
         {"minimum interval and repeated wraparound", test_minimum_interval_and_repeated_wraparound},
-        {"spsc snapshot queue", test_spsc_queue}
+        {"spsc snapshot queue", test_spsc_queue},
+        {"spsc concurrent producer/consumer", test_spsc_queue_concurrent}
     };
 
     int failures = 0;
