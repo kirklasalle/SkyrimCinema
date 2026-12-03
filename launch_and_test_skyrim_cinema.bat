@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 
 set "CHECK_ONLY=0"
 if /I "%~1"=="--check-only" set "CHECK_ONLY=1"
@@ -90,7 +90,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if ($needsCopy -and -not $checkOnly) { " ^
   "  Copy-Item -LiteralPath $src -Destination $dst -Force; " ^
   "  $verifyHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash; " ^
-  "  if ($verifyHash -ne $srcHash) { Write-Error 'SHA-256 mismatch after copy!'; exit 1 } " ^
+  "  if ($verifyHash -ne $srcHash) { Write-Error 'SHA-256 mismatch after copy.'; exit 1 } " ^
   "  Write-Output ('  OK: Installed DLL SHA-256 matches build (' + $verifyHash + ').'); " ^
   "} else { " ^
   "  Write-Output ('  OK: Built DLL SHA-256 ' + $srcHash + '.'); " ^
@@ -109,6 +109,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  }; " ^
   "  if ($checkOnly) { Write-Output ('  OK: Verified ' + $synced + ' repo profile(s) (read-only; ' + $stale + ' differ from live install).') } " ^
   "  else { Write-Output ('  OK: Synced/verified ' + $synced + ' camera profiles in ""' + $profDst + '"".') } " ^
+  "}; " ^
+  "$shotsSrc = Join-Path $profSrc 'shots'; $shotsDst = Join-Path $profDst 'shots'; " ^
+  "if (Test-Path -LiteralPath $shotsSrc) { " ^
+  "  if (-not $checkOnly -and -not (Test-Path -LiteralPath $shotsDst)) { New-Item -ItemType Directory -Path $shotsDst -Force | Out-Null }; " ^
+  "  $sSynced = 0; $sStale = 0; " ^
+  "  Get-ChildItem -LiteralPath $shotsSrc -Filter '*.json' -File | ForEach-Object { " ^
+  "    $dstShot = Join-Path $shotsDst $_.Name; " ^
+  "    $sh = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash; " ^
+  "    $needShot = -not (Test-Path -LiteralPath $dstShot); " ^
+  "    if (-not $needShot) { if ((Get-FileHash -LiteralPath $dstShot -Algorithm SHA256).Hash -ne $sh) { $needShot = $true } }; " ^
+  "    if ($needShot) { if ($checkOnly) { $sStale++ } else { Copy-Item -LiteralPath $_.FullName -Destination $dstShot -Force } }; " ^
+  "    $sSynced++ " ^
+  "  }; " ^
+  "  if ($checkOnly) { Write-Output ('  OK: Verified ' + $sSynced + ' shot preset(s) (read-only; ' + $sStale + ' differ from live install).') } " ^
+  "  else { Write-Output ('  OK: Synced/verified ' + $sSynced + ' shot presets in ""' + $shotsDst + '"".') } " ^
   "}"
 if errorlevel 1 goto :fail
 
@@ -217,7 +232,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if ($item.LastWriteTimeUtc -lt $launchUtc.AddSeconds(-5)) { Write-Host 'FAIL: SkyrimCinema.log was not updated during this launch.' -ForegroundColor Red; $ok = $false } " ^
   "$text = Get-Content -LiteralPath $logPath -Raw; " ^
   "Write-Host '--- SkyrimCinema.log ---'; Write-Host $text; " ^
-  "if ($text -notmatch 'SkyrimCinema 0\.2\.0\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
+  "if ($text -notmatch 'SkyrimCinema 0\.3\.0\.0 loaded on Skyrim runtime 1\.7\.104\.0') { Write-Host 'FAIL: Missing expected load banner for runtime 1.7.104.0.' -ForegroundColor Red; $ok = $false } " ^
   "if ($pidStr -and ($text -notmatch ('process ' + [regex]::Escape($pidStr)))) { Write-Host ('FAIL: Log PID does not match SkyrimSE.exe PID ' + $pidStr) -ForegroundColor Red; $ok = $false } " ^
   "if ($text -notmatch 'Lifecycle: game data loaded\.') { Write-Host 'FAIL: Missing Lifecycle: game data loaded.' -ForegroundColor Red; $ok = $false } " ^
   "if (Test-Path -LiteralPath $skseLog) { " ^
@@ -225,7 +240,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  Write-Host '--- skse64.log (SkyrimCinema lines) ---'; " ^
   "  $skseMatches | ForEach-Object { Write-Host $_.Line }; " ^
   "} " ^
-  "if ($ok) { Write-Host 'PASS: Gate 1B SkyrimCinema bootstrap verification succeeded!' -ForegroundColor Green; exit 0 } else { exit 1 }"
+  "if ($ok) { Write-Host 'PASS: Gate 1B SkyrimCinema bootstrap verification succeeded.' -ForegroundColor Green; exit 0 } else { exit 1 }"
 if errorlevel 1 goto :fail
 
 echo.

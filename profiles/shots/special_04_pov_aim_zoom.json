@@ -1,0 +1,117 @@
+{
+    "category":  "special",
+    "name":  "23 1st-P POV Aim / Sight Zoom (35-\u003e75mm)",
+    "description":  "1st-Person POV opening at 35mm, zooming into sharp 75mm bow/sight target lock, then releasing.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "action",
+    "selected_rig":  0,
+    "rig_anchor":  "player_pov",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  true,
+    "initial_pov":  "first_person",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  true,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  35,
+    "initial_focus_distance":  260,
+    "initial_f_stop":  3.5,
+    "take_label":  "23 1st-P POV Aim / Sight Zoom (35-\u003e75mm)",
+    "export_filename":  "Shot_23_1stPerson_AimZoom.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "1ST-PERSON AIM ZOOM",
+    "lower_third_subtitle":  "35MM -\u003e 75MM TARGET LOCK | HUD HIDDEN",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  1,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  260,
+                          "f_stop":  3.5,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep",
+                          "pov_snap":  "first_person"
+                      },
+                      {
+                          "time_sec":  3.5,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  75,
+                          "focus_distance":  450,
+                          "f_stop":  2.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      },
+                      {
+                          "time_sec":  7.5,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  75,
+                          "focus_distance":  450,
+                          "f_stop":  2.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "hold"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  240,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           0,
+                           118
+                       ],
+    "id":  "special_04_pov_aim_zoom"
+}

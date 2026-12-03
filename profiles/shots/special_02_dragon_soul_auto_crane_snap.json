@@ -1,0 +1,100 @@
+{
+    "category":  "special",
+    "name":  "21 Dragon Soul Crane -\u003e 1st-P Snap",
+    "description":  "Automated choreo: begins high overhead spinning round Dragonborn, cranes down tight, then snaps directly into 1st-Person.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "exploration",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "orbit",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  true,
+    "initial_pov":  "third_person",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  true,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  32,
+    "initial_focus_distance":  340,
+    "initial_f_stop":  2.8,
+    "take_label":  "21 Dragon Soul Crane -\u003e 1st-P Snap",
+    "export_filename":  "Shot_21_DragonSoul_AutoCraneSnap.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "DRAGON SOUL CRANE -\u003e 1ST-P",
+    "lower_third_subtitle":  "AUTO OVERHEAD ORBIT -\u003e CRANE -\u003e POV SNAP",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  1,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  28,
+                          "focus_distance":  360,
+                          "f_stop":  3.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep",
+                          "pov_snap":  "third_person"
+                      },
+                      {
+                          "time_sec":  6,
+                          "offset_delta":  [
+                                               0,
+                                               110,
+                                               -220
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  160,
+                          "f_stop":  2.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      },
+                      {
+                          "time_sec":  8,
+                          "offset_delta":  [
+                                               0,
+                                               180,
+                                               -240
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  50,
+                          "focus_distance":  180,
+                          "f_stop":  2.8,
+                          "switch_rig_index":  -1,
+                          "easing":  "whip_snap",
+                          "pov_snap":  "first_person"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           -210,
+                           360
+                       ],
+    "id":  "special_02_dragon_soul_auto_crane_snap"
+}

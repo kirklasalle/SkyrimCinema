@@ -88,14 +88,15 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
 
   float anchor_yaw = 0.0F;
   if (frame != nullptr && frame->actor_count > 0) {
-    if (rig.anchor == "player" || rig.anchor == "actor_a") {
+    if (rig.anchor == "player" || rig.anchor == "actor_a" ||
+        rig.anchor == "player_pov") {
       base_pos = frame->actors[0].position;
       base_rot =
           extract_horizontal_yaw_quaternion(frame->actors[0].orientation, &anchor_yaw);
       use_anchor_rotation = true;
       actor_anchor = true;
       out.anchor_resolved = true;
-    } else if (rig.anchor == "actor_b") {
+    } else if (rig.anchor == "actor_b" || rig.anchor == "actor_b_pov") {
       const std::size_t idx = (frame->actor_count > 1U) ? 1U : 0U;
       base_pos = frame->actors[idx].position;
       base_rot =
@@ -145,7 +146,11 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
   Vector3 offset = rig.offset;
   if (offset.x == 0.0F && offset.y == 0.0F && offset.z == 0.0F) {
     // Provide clean sensible default offset if rig had zero vector
-    if (rig.anchor == "actor_a" || rig.anchor == "actor_b") {
+    if (rig.anchor == "player_pov") {
+      offset = Vector3{0.0F, 0.0F, 118.0F};
+    } else if (rig.anchor == "actor_b_pov") {
+      offset = Vector3{0.0F, 18.0F, 118.0F};
+    } else if (rig.anchor == "actor_a" || rig.anchor == "actor_b") {
       offset = Vector3{0.0F, 145.0F, 128.0F};
     } else {
       offset = Vector3{0.0F, -280.0F, 155.0F};
@@ -174,10 +179,57 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
       std::max(base_pos.z + 24.0F, base_pos.z + rotated_offset.z),
   };
 
+  const float deg_to_rad = static_cast<float>(kPi / 180.0);
+  if (rig.motion == "panorama_360" || rig.motion == "whip_pan") {
+    out.direct_orientation = true;
+    const float base_skyrim_yaw = -anchor_yaw;
+    float sweep_rad = 0.0F;
+    if (rig.motion == "panorama_360") {
+      sweep_rad = static_cast<float>(elapsed_seconds * (2.0 * kPi / 20.0));
+    } else if (std::abs(rig.rotation_degrees.z) < 0.05F) {
+      // Default brisk whip-pan beat when keyframe rotation_delta is zero
+      const float phase = static_cast<float>(std::fmod(std::max(0.0, elapsed_seconds), 4.0));
+      if (phase < 0.40F) {
+        const float u = phase / 0.40F;
+        sweep_rad = (120.0F * deg_to_rad) * (u * u * (3.0F - 2.0F * u));
+      } else {
+        sweep_rad = 120.0F * deg_to_rad;
+      }
+    }
+    out.yaw_rad = base_skyrim_yaw + sweep_rad + (rig.rotation_degrees.z * deg_to_rad);
+    out.pitch_rad = std::clamp(rig.rotation_degrees.x * deg_to_rad, -1.45F, 1.45F);
+    out.roll_rad = std::clamp(rig.rotation_degrees.y, -45.0F, 45.0F) * deg_to_rad;
+    const float cp = std::cos(out.pitch_rad);
+    const float sp = std::sin(out.pitch_rad);
+    const float cy = std::cos(out.yaw_rad);
+    const float sy = std::sin(out.yaw_rad);
+    out.look_target = Vector3{
+        out.position.x + sy * cp * 200.0F,
+        out.position.y + cy * cp * 200.0F,
+        out.position.z - sp * 200.0F,
+    };
+    out.rotation_degrees = Vector3{
+        out.pitch_rad / deg_to_rad,
+        std::clamp(rig.rotation_degrees.y, -45.0F, 45.0F),
+        out.yaw_rad / deg_to_rad,
+    };
+    return out;
+  }
+
   // Eye-level aim target when framing actors (~112 Skyrim units above feet)
   Vector3 target_pos = base_pos;
-  if (rig.id.find("shoulder") != std::string::npos && frame != nullptr &&
-      frame->actor_count > 1U) {
+  if (rig.anchor == "actor_b_pov") {
+    if (frame != nullptr && frame->actor_count > 1U) {
+      target_pos = frame->actors[0].position;
+    } else {
+      const Vector3 ahead = rotate_vector_by_quaternion(base_rot, Vector3{0.0F, 220.0F, 0.0F});
+      target_pos = Vector3{base_pos.x + ahead.x, base_pos.y + ahead.y, base_pos.z};
+    }
+  } else if (rig.anchor == "player_pov") {
+    const Vector3 ahead = rotate_vector_by_quaternion(base_rot, Vector3{0.0F, 220.0F, 0.0F});
+    target_pos = Vector3{base_pos.x + ahead.x, base_pos.y + ahead.y, base_pos.z};
+  } else if (rig.id.find("shoulder") != std::string::npos && frame != nullptr &&
+             frame->actor_count > 1U) {
     target_pos = frame->actors[1].position;
   }
   out.look_target = Vector3{
@@ -196,15 +248,15 @@ SolvedCameraPose solve_camera_rig_pose(const CameraRig &rig,
                     ? std::atan2(-dz, std::max(horiz, 1e-3F))
                     : 0.0F;
 
-  const float deg_to_rad = static_cast<float>(kPi / 180.0);
   pitch += rig.rotation_degrees.x * deg_to_rad;
   yaw += rig.rotation_degrees.z * deg_to_rad;
 
   out.pitch_rad = std::clamp(pitch, -1.45F, 1.45F);
   out.yaw_rad = yaw;
+  out.roll_rad = std::clamp(rig.rotation_degrees.y, -45.0F, 45.0F) * deg_to_rad;
   out.rotation_degrees = Vector3{
       out.pitch_rad / deg_to_rad,
-      rig.rotation_degrees.y,
+      std::clamp(rig.rotation_degrees.y, -45.0F, 45.0F),
       out.yaw_rad / deg_to_rad,
   };
   return out;

@@ -107,7 +107,7 @@ namespace skyrim_cinema
             {"panel", "sccopen", "Open Director overlay panel"},
             {"panel", "sccclose", "Close Director overlay panel"},
             {"panel", "scchotkey <toggle|recstart|recstop|recpause> <combo>", "Rebind hotkey (e.g. Shift+F8) and save INI"},
-            {"panel", "scckeys [check <combo> | preset <fkeys|numpad>]", "Inspect hotkey conflicts, test a combo, or apply a safe preset"},
+            {"panel", "scckeys [check <combo> | preset <fkeys|numpad> | diag | reset]", "Inspect hotkeys, diagnose ControlMap, or force-reset controls (alias: sccreset)"},
             {"record", "sccpreflight [ack]", "Run capture preflight check (pass 'ack' to acknowledge scope)"},
             {"record", "sccrec [timed|rolling] [label]", "Start recording a new take (respects storage cap)"},
             {"record", "sccstop", "Stop active take and save take manifest"},
@@ -246,7 +246,16 @@ namespace skyrim_cinema
                 }
                 return target.scc_keys("preset", to_lower_ascii(tokens[2]));
             }
-            return usage_error("[scc] Usage: scckeys [check <combo> | preset <fkeys|numpad>]");
+            if (sub == "diag") {
+                return target.scc_keys("diag", {});
+            }
+            if (sub == "reset") {
+                return target.scc_keys("reset", {});
+            }
+            return usage_error("[scc] Usage: scckeys [check <combo> | preset <fkeys|numpad> | diag | reset]");
+        }
+        if (verb == "sccreset") {
+            return target.scc_keys("reset", {});
         }
         if (verb == "sccpreflight") {
             bool ack = false;

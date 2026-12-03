@@ -1,0 +1,29 @@
+{
+  "builtin": false,
+  "id": "dev-test-rig",
+  "name": "DEV Test Rig Setup",
+  "notes": "Custom 2-camera test rig used by automated batch DEV testing scenarios.",
+  "rotation_units": "degrees",
+  "schema_version": 1,
+  "units": "skyrim_game_units",
+  "rigs": [
+    {
+      "id": "camera-1",
+      "role": "DEV Tracking Wide",
+      "anchor": "player",
+      "offset": [0.0, -260.0, 145.0],
+      "rotation_degrees": [-5.0, 0.0, 0.0],
+      "fov_degrees": 74.0,
+      "motion": "follow"
+    },
+    {
+      "id": "camera-2",
+      "role": "DEV Portrait Pull",
+      "anchor": "player",
+      "offset": [65.0, 155.0, 132.0],
+      "rotation_degrees": [-2.0, 0.0, 162.0],
+      "fov_degrees": 39.6,
+      "motion": "follow"
+    }
+  ]
+}

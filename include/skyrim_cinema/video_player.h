@@ -3,6 +3,7 @@
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/video_compositor.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -94,6 +95,9 @@ namespace skyrim_cinema
         /// Frees D3D11 texture/SRV resources cleanly.
         void release_dx11_resources() noexcept;
 
+        /// Sets maximum NLE preview decode dimensions (960x540 normal, 640x360 elevated/critical).
+        void set_max_preview_size(int max_w, int max_h) noexcept;
+
         /// Stops background decode worker and releases DX11 GPU resources safely before DLL unload.
         void shutdown() noexcept;
 
@@ -134,5 +138,7 @@ namespace skyrim_cinema
         int tex_width_{0};
         int tex_height_{0};
         bool has_uploaded_frame_{false};
+        std::atomic<int> max_preview_w_{960};
+        std::atomic<int> max_preview_h_{540};
     };
 } // namespace skyrim_cinema

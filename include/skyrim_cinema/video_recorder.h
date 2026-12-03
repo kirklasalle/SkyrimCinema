@@ -31,6 +31,8 @@ namespace skyrim_cinema
     {
         bool active{false};
         bool audio_enabled{false};
+        bool hardware_h264_active{false};
+        std::size_t queue_depth{0};
         std::uint64_t frames_encoded{0};
         std::uint64_t frames_dropped{0};
         std::uint64_t audio_frames_encoded{0};
@@ -81,6 +83,9 @@ namespace skyrim_cinema
         /// Releases DX11 staging textures cleanly on swapchain ResizeBuffers.
         void on_resize_buffers() noexcept;
 
+        /// Adjusts DX11 staging ring target slot count (clamped 2..3 for VRAM governor).
+        void set_desired_staging_slots(int slots) noexcept;
+
         [[nodiscard]] bool stop(
             std::uint64_t* out_file_bytes = nullptr,
             std::string* out_error = nullptr);
@@ -121,8 +126,10 @@ namespace skyrim_cinema
         bool worker_init_done_{false};
         bool worker_init_ok_{false};
         bool audio_stream_ready_{false};
+        bool hardware_encoder_active_{false};
         bool stop_requested_{false};
         std::atomic<bool> active_{false};
+        std::atomic<int> desired_staging_slots_{3};
 
         std::uint64_t frames_encoded_{0};
         std::uint64_t frames_dropped_{0};
@@ -134,10 +141,11 @@ namespace skyrim_cinema
         std::int64_t last_captured_pts_us_{-1};
         std::string last_error_;
 
-        // DX11 3-slot staging ring (touched only on DX11 thread under owner guard).
+        // DX11 staging ring (2..3 slots; touched only on DX11 thread under owner guard).
         ID3D11Texture2D* staging_[3]{nullptr, nullptr, nullptr};
         std::int64_t staging_pts_[3]{-1, -1, -1};
         bool staging_occupied_[3]{false, false, false};
+        int staging_slot_count_{0};
         int staging_width_{0};
         int staging_height_{0};
         int staging_format_{0};

@@ -4,9 +4,16 @@
 #include "skyrim_cinema/camera_rig_solver.h"
 
 #include <array>
+#include <cstdint>
 #include <vector>
 
 namespace skyrim_cinema {
+
+enum class PlayableCameraMode : std::uint8_t {
+  free_rig = 0,
+  third_person_follow = 1,
+  player_pov_free = 2,
+};
 
 enum class CameraViewMode {
   first_person = 0,
@@ -64,6 +71,11 @@ struct CameraOperatorState {
   bool show_3d_props{true};
   bool show_preview_monitor{true};
   bool walkable_follow_mode{false};
+  PlayableCameraMode camera_mode{PlayableCameraMode::free_rig};
+  bool sync_first_person_fov{true};
+  bool pov_override_fov{false};
+  bool hide_game_hud_on_rec{false};
+  float dutch_roll_deg{0.0F}; // [-45, +45]
 };
 
 struct CameraOperatorInput {

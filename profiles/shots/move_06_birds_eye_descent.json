@@ -1,0 +1,80 @@
+{
+    "category":  "moves",
+    "name":  "14 High-Angle Birds-Eye Descent",
+    "description":  "Vertical overhead descent dropping straight toward the Dragonborn below.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "landscape",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  24,
+    "initial_focus_distance":  560,
+    "initial_f_stop":  5.6,
+    "take_label":  "14 High-Angle Birds-Eye Descent",
+    "export_filename":  "Shot_14_BirdsEyeDescent.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "BIRDS-EYE DESCENT",
+    "lower_third_subtitle":  "OVERHEAD CRANE DROP | 24MM TO 35MM",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  24,
+                          "focus_distance":  560,
+                          "f_stop":  5.6,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      },
+                      {
+                          "time_sec":  12,
+                          "offset_delta":  [
+                                               0,
+                                               -150,
+                                               -390
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  220,
+                          "f_stop":  3.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           -90,
+                           560
+                       ],
+    "id":  "move_06_birds_eye_descent"
+}

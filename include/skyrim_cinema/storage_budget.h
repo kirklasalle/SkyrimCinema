@@ -55,4 +55,17 @@ namespace skyrim_cinema
 
     /// Short uppercase badge text for UI and HUD (`OK`, `LOW STORAGE`, `STORAGE FULL`).
     [[nodiscard]] const char* storage_health_label(StorageHealth health) noexcept;
+
+    /// Returns true when `p` is an existing symlink/junction (or unreadable), false for regular/non-existent paths.
+    [[nodiscard]] bool is_reparse_point(const std::filesystem::path& p) noexcept;
+
+    /// Verifies `candidate` resolves strictly inside `base_dir` without traversing symlinks or junctions.
+    [[nodiscard]] bool is_contained_path(
+        const std::filesystem::path& base_dir,
+        const std::filesystem::path& candidate,
+        bool require_regular_file,
+        bool require_directory) noexcept;
+
+    /// Rejects UNC paths, URI schemes, and symlink/junction paths for local shell/export folders.
+    [[nodiscard]] bool is_safe_local_shell_path(const std::filesystem::path& p) noexcept;
 } // namespace skyrim_cinema

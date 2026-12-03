@@ -1,0 +1,134 @@
+{
+    "category":  "special",
+    "name":  "27 Whip Pan 120-Deg Snap Reveal",
+    "description":  "Holds steady, then whips 120 deg violently horizontally on whip_snap easing to a new beat.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "exploration",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "whip_pan",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  35,
+    "initial_focus_distance":  320,
+    "initial_f_stop":  4,
+    "take_label":  "27 Whip Pan 120-Deg Snap Reveal",
+    "export_filename":  "Shot_27_WhipPan120.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "WHIP PAN 120-DEG SNAP",
+    "lower_third_subtitle":  "WHIP-SNAP EASING | INSTANT SCENE REDIRECT",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  1,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0.1
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  320,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "hold"
+                      },
+                      {
+                          "time_sec":  2.5,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0.1
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  320,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "hold"
+                      },
+                      {
+                          "time_sec":  3,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     120
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  320,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "whip_snap"
+                      },
+                      {
+                          "time_sec":  6.5,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     120
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  300,
+                          "f_stop":  3.5,
+                          "switch_rig_index":  -1,
+                          "easing":  "hold"
+                      },
+                      {
+                          "time_sec":  7,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     240
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  320,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "whip_snap"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           0.1,
+                           132
+                       ],
+    "id":  "special_08_whip_pan_120"
+}

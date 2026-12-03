@@ -1,0 +1,61 @@
+{
+  "name": "DEV Demo 02 - FreeCam Dolly Sweep & Multi-Cam Switch",
+  "autoload_save": "most_recent",
+  "profile_id": "dev-test-rig",
+  "profile_file": "dev-test-rig.json",
+  "selected_rig": 0,
+  "walkable_follow": false,
+  "live_camera_preview": false,
+  "lens_fx_enabled": true,
+  "auto_focus": true,
+  "initial_focal_length_mm": 28.0,
+  "initial_focus_distance": 220.0,
+  "initial_f_stop": 4.0,
+  "take_label": "DEV_02_Dolly_MultiCam",
+  "export_filename": "DevTest02_DollyMultiCam.mp4",
+  "resolution": "1080p",
+  "master_fade_in_sec": 0.8,
+  "master_fade_out_sec": 1.2,
+  "lower_third_text": "DEV TEST 02 - Dolly Sweep & Multi-Cam Switch",
+  "lower_third_duration_sec": 4.0,
+  "lower_third_position": 0,
+  "auto_queue_take_to_timeline": true,
+  "keyframes": [
+    {
+      "time_sec": 0.0,
+      "offset_delta": [0.0, 0.0, 0.0],
+      "rotation_delta_deg": [0.0, 0.0, 0.0],
+      "focal_length_mm": 28.0,
+      "focus_distance": 220.0,
+      "f_stop": 4.0,
+      "switch_rig_index": 0
+    },
+    {
+      "time_sec": 12.0,
+      "offset_delta": [95.0, 80.0, 28.0],
+      "rotation_delta_deg": [3.0, 0.0, -18.0],
+      "focal_length_mm": 40.0,
+      "focus_distance": 200.0,
+      "f_stop": 2.8,
+      "switch_rig_index": -1
+    },
+    {
+      "time_sec": 16.0,
+      "offset_delta": [0.0, 0.0, 0.0],
+      "rotation_delta_deg": [0.0, 0.0, 0.0],
+      "focal_length_mm": 50.0,
+      "focus_distance": 165.0,
+      "f_stop": 2.0,
+      "switch_rig_index": 1
+    },
+    {
+      "time_sec": 30.0,
+      "offset_delta": [-45.0, -25.0, 12.0],
+      "rotation_delta_deg": [-2.0, 0.0, 12.0],
+      "focal_length_mm": 85.0,
+      "focus_distance": 165.0,
+      "f_stop": 2.0,
+      "switch_rig_index": -1
+    }
+  ]
+}

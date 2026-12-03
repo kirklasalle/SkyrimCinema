@@ -405,4 +405,115 @@ namespace skyrim_cinema
             {"Esc", "Close Director Panel (returns input to Skyrim)", "Panel"},
         };
     }
+
+    ControlSuspensionAction plan_control_suspend(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        bool cur_ignore_kbm,
+        std::uint32_t suspend_mask,
+        bool in_freecam) noexcept
+    {
+        (void)cur_ignore_kbm;
+        ControlSuspensionAction action{};
+        st.ever_touched = true;
+        st.post_release_verify_ticks = 0;
+        st.last_release_restore_mask = 0U;
+
+        if (!st.have_saved_ignore_km) {
+            // Skyrim gameplay must never permanently restore ignoreKeyboardMouse = true.
+            st.saved_ignore_km = false;
+            st.have_saved_ignore_km = true;
+        }
+        if (!st.have_saved_controls) {
+            st.saved_enabled_controls =
+                (in_freecam || (cur_enabled_bits & suspend_mask) == 0U)
+                    ? (cur_enabled_bits | suspend_mask)
+                    : cur_enabled_bits;
+            st.cinema_cleared_controls = 0U;
+            st.have_saved_controls = true;
+        }
+
+        action.set_ignore_kbm = true;
+        action.ignore_kbm_value = true;
+
+        const std::uint32_t to_disable = cur_enabled_bits & suspend_mask;
+        if (to_disable != 0U) {
+            st.cinema_cleared_controls |= to_disable;
+            action.bits_to_disable = to_disable;
+        }
+        return action;
+    }
+
+    ControlSuspensionAction plan_control_release(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        std::uint32_t suspend_mask) noexcept
+    {
+        ControlSuspensionAction action{};
+        if (st.have_saved_controls) {
+            const std::uint32_t restore_target =
+                (st.saved_enabled_controls | st.cinema_cleared_controls) & suspend_mask;
+            action.bits_to_enable = restore_target & ~cur_enabled_bits;
+            st.last_release_restore_mask = restore_target;
+            st.post_release_verify_ticks = 6;
+            st.cinema_cleared_controls = 0U;
+            st.have_saved_controls = false;
+        }
+        if (st.have_saved_ignore_km) {
+            action.set_ignore_kbm = true;
+            action.ignore_kbm_value = false;
+            st.saved_ignore_km = false;
+            st.have_saved_ignore_km = false;
+        }
+        return action;
+    }
+
+    ControlSuspensionAction plan_control_watchdog_heal(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        bool cur_ignore_kbm,
+        bool gameplay_unpaused_and_no_menus,
+        bool engine_freecam_active) noexcept
+    {
+        ControlSuspensionAction action{};
+        if (!st.ever_touched || st.have_saved_controls || st.have_saved_ignore_km ||
+            !gameplay_unpaused_and_no_menus || engine_freecam_active) {
+            return action;
+        }
+        if (cur_ignore_kbm) {
+            action.set_ignore_kbm = true;
+            action.ignore_kbm_value = false;
+            action.watchdog_healed = true;
+        }
+        if (st.post_release_verify_ticks > 0) {
+            --st.post_release_verify_ticks;
+            const std::uint32_t missing = st.last_release_restore_mask & ~cur_enabled_bits;
+            if (missing != 0U) {
+                action.bits_to_enable = missing;
+                action.watchdog_healed = true;
+            }
+        }
+        return action;
+    }
+
+    ControlSuspensionAction plan_control_force_reset(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        std::uint32_t suspend_mask) noexcept
+    {
+        st.have_saved_ignore_km = false;
+        st.saved_ignore_km = false;
+        st.have_saved_controls = false;
+        st.saved_enabled_controls = 0U;
+        st.cinema_cleared_controls = 0U;
+        st.ever_touched = true;
+        st.last_release_restore_mask = suspend_mask;
+        st.post_release_verify_ticks = 6;
+
+        ControlSuspensionAction action{};
+        action.set_ignore_kbm = true;
+        action.ignore_kbm_value = false;
+        action.bits_to_enable = suspend_mask & ~cur_enabled_bits;
+        return action;
+    }
 } // namespace skyrim_cinema

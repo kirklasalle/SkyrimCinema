@@ -19,10 +19,12 @@ struct SolvedCameraPose {
   Vector3 rotation_degrees{};
   float pitch_rad{0.0F};
   float yaw_rad{0.0F};
+  float roll_rad{0.0F};
   float anchor_yaw_rad{0.0F};
   float fov_degrees{60.0F};
   Vector3 look_target{};
   bool anchor_resolved{false};
+  bool direct_orientation{false};
 };
 
 [[nodiscard]] Quaternion euler_xyz_to_quaternion(float pitch_x_rad,

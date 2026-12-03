@@ -21,7 +21,8 @@
 | **Framing Guides** | Action-safe / Title-safe boxes (`Guides`), **Rule of Thirds** (`Thirds`), and rotatable **Golden Ratio / Fibonacci Spiral** (`Golden` + `Rot 0/90/180/270`) inside monitors for stronger composition. | Toggle **`Guides`**, **`Thirds`**, **`Golden`**, and click **`Rot 0`** (rotates 90° clockwise per click) in the NLE Video Monitor, Record Live Monitor, Pop-Out Monitor, or Viewfinder. |
 | **Focus Pull (Rack Focus)** | Shifting the sharp focal plane smoothly from foreground to background (or one speaker to another). | **`Shift+Ctrl+F` + Scroll** (or the `Focus Pull` slider). |
 | **Pulling Stops (Aperture / T-Stop)** | Opening or closing the iris (`f/1.4` to `f/16`) to trade exposure brightness against Depth of Field. | **`Shift+Ctrl+V` + Scroll** (or the `f-Stop` slider). |
-| **Whip Pan (Swish Pan)** | A fast, high-velocity camera pan transitioning sharply between two framings (`Key A -> Key B`). | Keyframed camera choreography (**Phase 4**). |
+| **Whip Pan (Swish Pan)** | A fast, high-velocity camera pan transitioning sharply between two framings (`Key A -> Key B`). | Built into **`whip_pan` / `whip_snap`** rigs & shot `#27 Whip Pan 120-Deg Snap Reveal` inside **Cinematic Shot Library**. |
+| **Player POV (1st/3rd Free)** | Live native Skyrim camera keeping player zoom-out, overhead spin, and `F` 1st/3rd toggle completely unbroken while recording. | Select **`Player POV (1st/3rd Free)`** (or load **`#20 Dragon Soul Live`**) + optional **`Hide Game HUD on Rec`** for seamless 3rd->1st soul-absorption sweeps. |
 | **Dolly Zoom ("Vertigo Shot")** | Moving the camera physically closer/farther while zooming the lens the opposite way so the subject stays the same size while the background warps. | Combining **WASD dolly (`W/S`)** with **`Shift+Ctrl+Z` + Scroll** lens zoom (`8mm–200mm`). |
 | **Safe Guides, Thirds & Golden** | Action-safe / Title-safe interior boxes, 3×3 Rule of Thirds lines, and `0.382 / 0.618` Golden Ratio + rotatable 90° CW Spiral overlays. | Toggle **`Guides`**, **`Thirds`**, or **`Golden`** + click **`Rot 0/90/180/270`** right next to each other in any monitor or viewfinder. |
 | **B-Roll** | Cutaway, landscape, or detail footage intercut over dialogue or narration to cover edits and add atmosphere. | Secondary rigs (like `detail`, `wide`, `low`) or `4.0s` still frames on Timeline V1. |
@@ -43,6 +44,8 @@ Focal length (measured in **millimeters**) determines both **how wide the lens s
 | **120mm – 200mm** | Telephoto | `~17° – 10°` | Strong background compression (distant mountains pull close behind your subject) and razor-thin Depth of Field. | Dramatic vistas, sniper/hunter eavesdropping, isolating armor & sword details. |
 
 > **Operator Tip:** Wide lenses (`14–28mm`) hide camera shake and keep fast action readable. Long lenses (`85–200mm`) compress backgrounds tightly and amplify thin-lens Depth of Field blur — lock them off on a **Tripod** or slow smooth follow!
+>
+> **Real-Time Live Lens Pulling During Recording:** You are never locked into a single focal length once the red `[REC]` badge appears. While rolling live (`Shift+F6`), use **`Shift+Ctrl+Z/F/V + Scroll`** or open the panel (`Shift+F8`) and drag **Lens Zoom (`8mm–200mm`)**, **Focus Pull**, **f-Stop**, or **Dutch Roll** in real time. For example, load **`15 360-Deg Hero Orbit`**, start recording, and pull progressively through multiple focal lengths (`24mm -> 50mm -> 85mm`) mid-orbit to sweep seamlessly from an environmental reveal into an intimate portrait in one unbroken `1080p30` take (`0` dropped frames).
 
 ---
 
@@ -137,10 +140,11 @@ Focal length (measured in **millimeters**) determines both **how wide the lens s
    - **Confirm & Exit Blocking Mode:** Uncheck **`DIRECTOR'S BLOCKING MODE (Live 3D Cam)`** or click **`Exit Blocking`** in the Record card (or click **`Exit Blocking Mode`** in the Viewfinder / press **`Shift+F11`**) to confirm placement and restore Skyrim's camera — then press **`Esc`** or **`Shift+F8`** to close the panel and regain full normal gameplay controls alongside standard **`Shift+F6`** (Record), **`Shift+F7`** (Pause/Resume), and **`Shift+F10`** (Stop).
 5. Repeat on **`[2]`** (and **`[3]`–`[4]`** if added). Type a name into the Setup Name box and click **`Save Rig Setup`** to save all locked cameras cleanly into `profiles\*.json` for future scenes!
 
-### Step 2: Acquisition (Video Takes + Clean Framebuffer Stills)
+### Step 2: Acquisition (Video Takes, Live Lens Pulls & Clean Framebuffer Stills)
+- Optionally pick any preset from **Record -> Cinematic Shot Library (31 Shots)** (`Load Shot` for manual framing/lens changes, or `Arm Move on Rec` to animate keyframed camera/lens moves automatically on `Shift+F6`), or switch to **`Player POV (1st/3rd Free)`** with **`Hide Game HUD on Rec`** for live 1st/3rd-person Dragon Soul sequences.
 - Watch the live pre-overlay camera feed directly inside the Record tab's **Live Camera Monitor** (drag the bottom bar up/down to resize, toggle `Safe`, `Thirds`, `Golden` + `Rot 0/90/180/270`, or `Pop-Out`).
 - Click **`Screenshot`** in the **Record Live Monitor**, **Camera Viewfinder**, or **Edit (NLE) Video Monitor** any time to save a PNG still (`screencapture-000.png`) directly to your configured **Screenshots Folder** (*Settings -> Screenshots Folder*) — it automatically appears with `[IMG]` in Takes & the Edit Media Bin.
-- Press **`Shift+F6`** to roll H.264+48 kHz AAC `.mp4` + `.screplay` v2 acquisition (`Shift+F7` Pause, `Shift+F10` Stop).
+- Press **`Shift+F6`** to roll H.264+48 kHz AAC `.mp4` + `.screplay` v2 acquisition (`Shift+F7` Pause, `Shift+F10` Stop). You can dynamically pull focal length (`8mm–200mm`), focus distance, and T-stop live in real time mid-take (great during **`15 360-Deg Hero Orbit`** or **`360-Deg Center Panorama`**) without stopping capture or dropping frames.
 
 ### Step 3: Edit (NLE) & Deliverable Export
 1. Switch to **Edit (NLE)**. Filter takes or `[IMG]` stills in the **Media Bin** and drag (or click `+`) onto Timeline **V1** (stills land as trimmable **4.0s** slate/cutaway clips — trim edges to beat, e.g., `2.5s`, with `Fade Black` Start FX).

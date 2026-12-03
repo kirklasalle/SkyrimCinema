@@ -579,6 +579,38 @@ const std::vector<std::int16_t>* AudioPlaybackEngine::get_or_decode_pcm(
 
 void AudioPlaybackEngine::worker_loop()
 {
+    struct MmcssProAudioGuard {
+        using AvSetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+        using AvRevertFn = BOOL(WINAPI*)(HANDLE);
+        HMODULE avrt{nullptr};
+        HANDLE task_handle{nullptr};
+        AvRevertFn revert_fn{nullptr};
+        MmcssProAudioGuard() noexcept {
+            avrt = LoadLibraryW(L"avrt.dll");
+            if (avrt != nullptr) {
+                auto* set_fn = reinterpret_cast<AvSetFn>(
+                    GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
+                revert_fn = reinterpret_cast<AvRevertFn>(
+                    GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"));
+                if (set_fn != nullptr) {
+                    DWORD task_idx = 0;
+                    task_handle = set_fn(L"Pro Audio", &task_idx);
+                }
+            }
+            if (task_handle == nullptr) {
+                (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
+        }
+        ~MmcssProAudioGuard() {
+            if (task_handle != nullptr && revert_fn != nullptr) {
+                (void)revert_fn(task_handle);
+            }
+            if (avrt != nullptr) {
+                FreeLibrary(avrt);
+            }
+        }
+    } mmcss_guard;
+
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool owns_com = (com_hr == S_OK || com_hr == S_FALSE);
 

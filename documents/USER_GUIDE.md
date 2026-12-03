@@ -78,10 +78,11 @@ All primary studio hotkeys can be customized in the **Settings** tab (with real-
 | **Toggle Director's Blocking Mode** | `Shift+F11` | Master toggle for **Director's Blocking Mode (Live 3D Cam)** (avoids `F9` Quickload); suspends Skyrim `ControlMap` inputs while blocking/flying |
 | **Blocking Camera Fly & Aim** | `WASD` + `Space`/`C`, `RMB Drag` / `Arrows` | Move camera during Blocking Mode (`Ctrl` = fine slow trim, `Alt` = fast sweep) |
 | **1st-P / 3rd-P Set Observer & Lock** | `F` / `L` / `1`–`4` | Toggle Viewfinder 1st-P vs. 3rd-P 3D camera props (`F`), Lock Off (`L`), or select camera slot `1–4` |
-| **35mm Lens Zoom / Focus / T-Stop** | `Shift+Ctrl+Z/F/V` + `Scroll` | Adjust prime focal length (`8mm–200mm`), Focus Pull (`Z/F`), or Iris T-Stop (`f/1.4–f/16`) |
+| **35mm Lens Zoom / Focus / T-Stop** | `Shift+Ctrl+Z/F/V` + `Scroll` | Adjust prime focal length (`8mm–200mm`), Focus Pull (`Z/F`), or Iris T-Stop (`f/1.4–f/16`) during Blocking Mode **and live in real time while recording** without interrupting the take |
 | **Start Recording Take** | `Shift+F6` | Starts synchronized `1080p` H.264 + `48 kHz` WASAPI audio capture |
 | **Pause / Resume Recording** | `Shift+F7` | Pauses/resumes active take clock without finalizing file |
 | **Stop & Save Recording** | `Shift+F10` | Finalizes MP4/AAC + companion take manifest into Media Bin |
+| **Emergency Panic Reset** | `Ctrl+Shift+F12` | Unconditionally closes overlay/Blocking Mode, exits FreeCam, clears `ControlMap::ignoreKeyboardMouse`, and restores all gameplay controls |
 | **NLE Shuttle Backward (`J`)** | `J` | Reverse shuttle (`1x` / `2x` / `4x`) |
 | **NLE Pause (`K`)** | `K` | Immediate pause + instant silence on live WASAPI monitor |
 | **NLE Shuttle Forward (`L`)** | `L` | Forward shuttle (`1x` / `2x` / `4x`); `1x` plays live WASAPI monitor audio |
@@ -198,8 +199,9 @@ Follow this full start-to-finish walkthrough on any outdoor town road (e.g., Riv
 </p>
 
 - **Master Toggle (`DIRECTOR'S BLOCKING MODE (Live 3D Cam)`):** Toggle Blocking Mode via the framed studio card or `Shift+F11`. While ON, screen edges show a soft icy-blue/white glow and `Esc` / `Shift+F8` switches cleanly between full-screen camera flying and this panel; toggle OFF to confirm placement and restore normal Skyrim controls.
+- **Cinematic Shot Library (31 Shots) & Playable Camera Modes:** Expand **Cinematic Shot Library** at the top of the **Record** tab to filter presets across **Scale**, **Moves**, **Lens**, **POV & Special** (including **#20 Dragon Soul Live (`Player POV 1st/3rd Free`)**, **1st-P Immersion**, **NPC Eye-Line POV**, **Dutch Angle Roll**, **Whip Pan 120°**, and **360° Center Panorama**), and **Multi-Cam**. Click **`Load Shot`** for manual control or **`Arm Move on Rec`** to run timed keyframes on `Shift+F6`, and optionally check **`Hide Game HUD on Rec`**.
 - **2-Camera Defaults, Editable Labels & Lock-Off:** Profiles default to `[1] Camera 1` and `[2] Camera 2` (expandable up to 4 via `+ Add Cam`). Clicking any row switches live preview in the monitor below; lock framed shots with **`Lock Off Cam (L)`** or **`Tripod World Lock`** and save setups via **`Save Rig Setup`**.
-- **35mm Lens Optics & Viewfinder:** Tune focal length (`8mm–200mm` detents), Focus Pull (`220u` + `Auto Focus`), Aperture (`f/1.4–f/16` + `Lens FX`), and toggle **3rd-Person Set Observer (`F`)** to inspect 3D wireframe camera props.
+- **35mm Lens Optics, Dutch Roll & Real-Time Mid-Take Changes:** Tune focal length (`8mm–200mm` detents), Focus Pull (`220u` + `Auto Focus`), Aperture (`f/1.4–f/16` + `Lens FX`), and **Dutch Roll (`-45°` to `+45°`)** before rolling **and live in real time while recording** (e.g., pulling from a wide lens into an intimate close-up mid-take during **#15 360° Hero Orbit** with zero dropped frames). Toggle **3rd-Person Set Observer (`F`)** to inspect 3D wireframe camera props.
 - **Live Camera Monitor & Collapsible Takes Drawer:** Click **`Hide Takes >>` / `<< Show Takes`** to focus the workspace, resize the monitor bar cleanly, capture HUD-free stills with **`Screenshot`**, or toggle **`Safe`**, **`Thirds`**, and **`Golden`** + **`Rot 0/90/180/270`**.
 
 ### Edit (NLE) Workspace

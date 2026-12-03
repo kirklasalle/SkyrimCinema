@@ -389,6 +389,22 @@ namespace skyrim_cinema
                 {'\'', {0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00}},
                 {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
                 {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+                {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
+                {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
+                {'&', {0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D}},
+                {'#', {0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A}},
+                {'?', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}},
+                {'@', {0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E}},
+                {'*', {0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00}},
+                {'=', {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00}},
+                {'[', {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E}},
+                {']', {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E}},
+                {'~', {0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00}},
+                {'|', {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+                {'"', {0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00}},
+                {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}},
+                {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
+                {';', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x08}},
             };
             const char upper = (raw_ch >= 'a' && raw_ch <= 'z')
                 ? static_cast<char>(raw_ch - ('a' - 'A'))
@@ -404,11 +420,10 @@ namespace skyrim_cinema
 
     void burn_title_overlay_rgba(
         RgbaFrame& frame,
-        std::string_view text,
-        int position_mode,
+        const TitleOverlaySpec& spec,
         float alpha)
     {
-        if (!frame.valid() || text.empty()) {
+        if (!frame.valid() || spec.headline.empty()) {
             return;
         }
         const float clamped_alpha = std::clamp(alpha, 0.0F, 1.0F);
@@ -416,31 +431,64 @@ namespace skyrim_cinema
             return;
         }
 
-        const int scale = std::clamp(frame.height / 240, 1, 6);
+        const float scale_mul = std::isfinite(spec.scale) ? std::clamp(spec.scale, 0.6F, 2.0F) : 1.0F;
+        const float raw_scale = (static_cast<float>(frame.height) / 240.0F) * scale_mul;
+        const int scale = std::clamp(static_cast<int>(std::lround(raw_scale)), 1, 10);
+        const int sub_scale = std::max(1, (scale * 2) / 3);
         const int glyph_h = 7 * scale;
         const int char_adv = 6 * scale;
+        const bool has_sub = !spec.subtitle.empty();
+        const int sub_glyph_h = has_sub ? (7 * sub_scale) : 0;
+        const int sub_char_adv = 6 * sub_scale;
+        const int line_gap = has_sub ? std::max(2, scale * 2) : 0;
+
         const int pad_x = 10 * scale;
         const int pad_y = 6 * scale;
-        const int bar_w = std::max(3, 3 * scale);
+        const int theme = std::clamp(spec.accent_theme, 0, 3);
+        const int bar_w = (theme == 3) ? 0 : std::max(3, 3 * scale);
 
-        const int max_chars = std::max(1, (frame.width - pad_x * 4) / std::max(1, char_adv));
-        const int char_count = static_cast<int>(
-            std::min<std::size_t>(text.size(), static_cast<std::size_t>(max_chars)));
-        const int text_w = char_count * char_adv - scale;
+        const int max_head_chars = std::max(1, (frame.width - pad_x * 4) / std::max(1, char_adv));
+        const int head_count = static_cast<int>(
+            std::min<std::size_t>(spec.headline.size(), static_cast<std::size_t>(max_head_chars)));
+        const int head_w = head_count * char_adv - scale;
+
+        const int max_sub_chars = std::max(1, (frame.width - pad_x * 4) / std::max(1, sub_char_adv));
+        const int sub_count = has_sub
+            ? static_cast<int>(std::min<std::size_t>(spec.subtitle.size(), static_cast<std::size_t>(max_sub_chars)))
+            : 0;
+        const int sub_w = has_sub ? (sub_count * sub_char_adv - sub_scale) : 0;
+
+        const int text_w = std::max(head_w, sub_w);
+        const int content_h = glyph_h + line_gap + sub_glyph_h;
         const int box_w = std::min(frame.width - 8, bar_w + pad_x * 2 + text_w);
-        const int box_h = std::min(frame.height - 8, glyph_h + pad_y * 2);
+        const int box_h = std::min(frame.height - 8, content_h + pad_y * 2);
 
-        const int margin_x = std::max(8, frame.width / 24);
-        const int margin_y = std::max(8, frame.height / 14);
+        const int margin_x = spec.safe_margin ? std::max(8, frame.width / 10) : std::max(6, frame.width / 24);
+        const int margin_y = spec.safe_margin ? std::max(8, frame.height / 10) : std::max(6, frame.height / 18);
 
+        const int pos = std::clamp(spec.position_mode, 0, 8);
         int box_x = margin_x;
-        int box_y = frame.height - margin_y - box_h;
-        if (position_mode == 1) {
-            box_x = std::max(4, (frame.width - box_w) / 2);
-        } else if (position_mode == 2) {
-            box_x = std::max(4, (frame.width - box_w) / 2);
-            box_y = margin_y;
+        if (pos == 1 || pos == 2 || pos == 7) {
+            box_x = (frame.width - box_w) / 2;
+        } else if (pos == 3 || pos == 5 || pos == 8) {
+            box_x = frame.width - margin_x - box_w;
         }
+
+        int box_y = frame.height - margin_y - box_h;
+        if (pos == 2 || pos == 4 || pos == 5) {
+            box_y = margin_y;
+        } else if (pos == 6 || pos == 7 || pos == 8) {
+            box_y = (frame.height - box_h) / 2;
+        }
+
+        const float off_x_pct = std::isfinite(spec.offset_x_pct)
+            ? std::clamp(spec.offset_x_pct, -45.0F, 45.0F)
+            : 0.0F;
+        const float off_y_pct = std::isfinite(spec.offset_y_pct)
+            ? std::clamp(spec.offset_y_pct, -45.0F, 45.0F)
+            : 0.0F;
+        box_x += static_cast<int>(std::lround((off_x_pct / 100.0F) * static_cast<float>(frame.width)));
+        box_y += static_cast<int>(std::lround((off_y_pct / 100.0F) * static_cast<float>(frame.height)));
         box_x = std::clamp(box_x, 0, std::max(0, frame.width - box_w));
         box_y = std::clamp(box_y, 0, std::max(0, frame.height - box_h));
 
@@ -461,45 +509,89 @@ namespace skyrim_cinema
             frame.pixels[idx + 3] = 255U;
         };
 
-        // Dark charcoal pill backdrop + gold left accent stripe
-        const float bg_alpha = 0.72F * clamped_alpha;
+        std::uint8_t ar = 224U;
+        std::uint8_t ag = 178U;
+        std::uint8_t ab = 72U;
+        if (theme == 1) {
+            ar = 88U;
+            ag = 178U;
+            ab = 240U;
+        } else if (theme == 2) {
+            ar = 232U;
+            ag = 74U;
+            ab = 68U;
+        }
+
+        const float box_op = std::isfinite(spec.box_opacity)
+            ? std::clamp(spec.box_opacity, 0.0F, 1.0F)
+            : 0.72F;
+        const float bg_alpha = box_op * clamped_alpha;
         const float accent_alpha = 0.92F * clamped_alpha;
-        for (int y = box_y; y < box_y + box_h; ++y) {
-            for (int x = box_x; x < box_x + box_w; ++x) {
-                if (x < box_x + bar_w) {
-                    blend_pixel(x, y, 224U, 178U, 72U, accent_alpha);
-                } else {
-                    blend_pixel(x, y, 16U, 20U, 28U, bg_alpha);
+        if (bar_w > 0 || bg_alpha > 0.01F) {
+            for (int y = box_y; y < box_y + box_h; ++y) {
+                for (int x = box_x; x < box_x + box_w; ++x) {
+                    if (x < box_x + bar_w) {
+                        blend_pixel(x, y, ar, ag, ab, accent_alpha);
+                    } else if (bg_alpha > 0.01F) {
+                        blend_pixel(x, y, 16U, 20U, 28U, bg_alpha);
+                    }
                 }
             }
         }
 
-        // Crisp light ivory glyph foreground
-        const int text_x0 = box_x + bar_w + pad_x;
-        const int text_y0 = box_y + pad_y;
-        const float fg_alpha = 0.96F * clamped_alpha;
-        for (int ci = 0; ci < char_count; ++ci) {
-            const auto& rows = glyph_rows(text[static_cast<std::size_t>(ci)]);
-            const int gx = text_x0 + ci * char_adv;
-            for (int row = 0; row < 7; ++row) {
-                const std::uint8_t bits = rows[static_cast<std::size_t>(row)];
-                for (int col = 0; col < 5; ++col) {
-                    if ((bits & (1U << (4 - col))) == 0U) {
-                        continue;
-                    }
-                    for (int sy = 0; sy < scale; ++sy) {
-                        for (int sx = 0; sx < scale; ++sx) {
-                            const int px = gx + col * scale + sx;
-                            const int py = text_y0 + row * scale + sy;
-                            if (px >= box_x + box_w - 2 || py >= box_y + box_h - 1) {
-                                continue;
+        auto draw_line = [&](std::string_view line_text, int count, int x0, int y0, int g_scale, int adv,
+                             std::uint8_t fr, std::uint8_t fg, std::uint8_t fb, float fg_a) {
+            const int shadow_off = std::max(1, g_scale / 2);
+            const float shadow_a = 0.65F * clamped_alpha;
+            for (int ci = 0; ci < count; ++ci) {
+                const auto& rows = glyph_rows(line_text[static_cast<std::size_t>(ci)]);
+                const int gx = x0 + ci * adv;
+                for (int row = 0; row < 7; ++row) {
+                    const std::uint8_t bits = rows[static_cast<std::size_t>(row)];
+                    for (int col = 0; col < 5; ++col) {
+                        if ((bits & (1U << (4 - col))) == 0U) {
+                            continue;
+                        }
+                        for (int sy = 0; sy < g_scale; ++sy) {
+                            for (int sx = 0; sx < g_scale; ++sx) {
+                                const int px = gx + col * g_scale + sx;
+                                const int py = y0 + row * g_scale + sy;
+                                if (px >= box_x + box_w - 2 || py >= box_y + box_h - 1) {
+                                    continue;
+                                }
+                                if (px + shadow_off < box_x + box_w - 1 &&
+                                    py + shadow_off < box_y + box_h - 1) {
+                                    blend_pixel(px + shadow_off, py + shadow_off, 8U, 10U, 14U, shadow_a);
+                                }
+                                blend_pixel(px, py, fr, fg, fb, fg_a);
                             }
-                            blend_pixel(px, py, 245U, 242U, 232U, fg_alpha);
                         }
                     }
                 }
             }
+        };
+
+        const int text_x0 = box_x + bar_w + pad_x;
+        const int text_y0 = box_y + pad_y;
+        const float fg_alpha = 0.96F * clamped_alpha;
+        draw_line(spec.headline, head_count, text_x0, text_y0, scale, char_adv,
+                  245U, 242U, 232U, fg_alpha);
+        if (has_sub) {
+            draw_line(spec.subtitle, sub_count, text_x0, text_y0 + glyph_h + line_gap,
+                      sub_scale, sub_char_adv, 205U, 212U, 224U, 0.92F * clamped_alpha);
         }
+    }
+
+    void burn_title_overlay_rgba(
+        RgbaFrame& frame,
+        std::string_view text,
+        int position_mode,
+        float alpha)
+    {
+        TitleOverlaySpec spec;
+        spec.headline = text;
+        spec.position_mode = position_mode;
+        burn_title_overlay_rgba(frame, spec, alpha);
     }
 
     void composite_transition_frame(

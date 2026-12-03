@@ -1,7 +1,8 @@
 #include "dx11_overlay.h"
 #include "director_ui.h"
-#include "skyrim_scene_bridge.h"
+#include "skyrim_cinema/dev_scenario.h"
 #include "skyrim_cinema/key_conflicts.h"
+#include "skyrim_scene_bridge.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -9,9 +10,13 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
 #include <Windows.h>
+#include <Psapi.h>
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
@@ -54,6 +59,7 @@ std::atomic<bool> g_logged_first_present{false};
 std::atomic<bool> g_logged_first_panel_render{false};
 std::atomic<bool> g_logged_first_mouse_click{false};
 std::atomic<bool> g_logged_first_text_char{false};
+std::atomic<bool> g_game_loaded_notified{false};
 std::atomic<std::int64_t> g_last_toggle_ms{0};
 std::atomic<std::int64_t> g_last_op_toggle_ms{0};
 
@@ -76,7 +82,10 @@ ID3D11RenderTargetView *g_main_rtv{nullptr};
 UINT g_backbuffer_width{0};
 UINT g_backbuffer_height{0};
 bool g_imgui_initialized{false};
+ImGuiContext *g_imgui_ctx{nullptr};
 bool g_imgui_focused{false};
+double g_vram_poll_accum{0.0};
+bool g_preview_was_active{false};
 
 std::array<bool, 256> g_prev_vk_down{};
 std::array<bool, 3> g_prev_mouse_down{};
@@ -205,9 +214,17 @@ void shutdown_overlay_resources(bool unsubclass_hwnd) noexcept {
       }
       g_scene_bridge.reset();
       if (g_imgui_initialized) {
+        ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
+        if (g_imgui_ctx != nullptr) {
+          ImGui::SetCurrentContext(g_imgui_ctx);
+        }
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
+        ImGui::DestroyContext(g_imgui_ctx);
+        if (prev_ctx != nullptr && prev_ctx != g_imgui_ctx) {
+          ImGui::SetCurrentContext(prev_ctx);
+        }
+        g_imgui_ctx = nullptr;
         g_imgui_initialized = false;
       }
       release_render_target();
@@ -265,11 +282,51 @@ void ensure_render_target(IDXGISwapChain *swap_chain) noexcept {
   }
 }
 
+bool is_skyrim_typing_active() noexcept {
+  return g_scene_bridge ? g_scene_bridge->is_typing_active() : false;
+}
+
+void perform_emergency_input_reset_locked(const char *source,
+                                          bool close_panel) noexcept {
+  g_operator_mode.store(false, std::memory_order_release);
+  g_skyrim_kbm_blocked.store(false, std::memory_order_release);
+  g_have_op_cursor = false;
+  g_prev_vk_down.fill(false);
+  g_prev_mouse_down.fill(false);
+  g_key_hold_sec.fill(0.0);
+  g_key_repeat_accum.fill(0.0);
+  g_pending_wheel_y.store(0, std::memory_order_relaxed);
+  g_pending_wheel_x.store(0, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> char_lock(g_char_mutex);
+    g_pending_chars.clear();
+  }
+  ClipCursor(nullptr);
+  if (g_director_ui) {
+    g_director_ui->exit_live_cam_completely();
+    if (close_panel) {
+      g_panel_open.store(false, std::memory_order_release);
+      g_director_ui->sync_panel_flag(false);
+    }
+    g_director_ui->notify_controls_reset_toast(source);
+  } else if (close_panel) {
+    g_panel_open.store(false, std::memory_order_release);
+  }
+  if (g_scene_bridge) {
+    g_scene_bridge->force_reset_controls_and_camera_async(source);
+  }
+  SKSE::log::warn(
+      "[InputReset] Emergency reset executed (source={}, close_panel={}).",
+      source != nullptr ? source : "Manual", close_panel);
+}
+
 void sync_skyrim_input_block() noexcept {
+  const bool typing_console = is_skyrim_typing_active();
   const bool want_block =
       g_panel_open.load(std::memory_order_acquire) ||
-      g_operator_mode.load(std::memory_order_acquire) ||
-      (g_director_ui && g_director_ui->is_live_camera_blocking_enabled());
+      (!typing_console &&
+       (g_operator_mode.load(std::memory_order_acquire) ||
+        (g_director_ui && g_director_ui->is_live_camera_blocking_enabled())));
   const bool was_blocked = g_skyrim_kbm_blocked.exchange(want_block);
   if (was_blocked != want_block && g_scene_bridge) {
     g_scene_bridge->set_ignore_keyboard_mouse_async(want_block);
@@ -345,10 +402,6 @@ void try_toggle_operator_mode() noexcept {
     }
     sync_skyrim_input_block();
   }
-}
-
-bool is_skyrim_typing_active() noexcept {
-  return g_scene_bridge ? g_scene_bridge->is_typing_active() : false;
 }
 
 bool is_key_down_vk(int vk) noexcept {
@@ -541,6 +594,14 @@ void poll_inputs_in_present(const std::array<bool, 256> &cur_vk_down,
   const bool ctrl = cur_vk_down[VK_CONTROL];
   const bool alt = cur_vk_down[VK_MENU];
   const bool k_held = cur_vk_down['K'];
+
+  // Unconditional global panic-reset hotkey: works even during rebinding or typing.
+  if (ctrl && shift && !alt && rising_edge(VK_F12)) {
+    perform_emergency_input_reset_locked("PanicHotkey_CtrlShiftF12", true);
+    g_prev_vk_down = cur_vk_down;
+    return;
+  }
+
   const bool panel_open = g_panel_open.load();
   const bool op_active = g_director_ui->is_operator_mode_active();
   const bool want_text_input =
@@ -754,7 +815,11 @@ LRESULT CALLBACK hooked_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
       return call_original_wndproc(hwnd, msg, wparam, lparam);
     }
 
-    if (g_panel_open.load() || g_operator_mode.load()) {
+    const bool panel_open = g_panel_open.load(std::memory_order_acquire);
+    const bool op_blocking =
+        g_operator_mode.load(std::memory_order_acquire) &&
+        !is_skyrim_typing_active();
+    if (panel_open || op_blocking) {
       if (msg == WM_MOUSEWHEEL) {
         g_pending_wheel_y.fetch_add(GET_WHEEL_DELTA_WPARAM(wparam),
                                     std::memory_order_relaxed);
@@ -829,7 +894,9 @@ void ensure_imgui_initialized(IDXGISwapChain *swap_chain) {
       client_rect.bottom - client_rect.top);
 
   IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
+  ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
+  g_imgui_ctx = ImGui::CreateContext();
+  ImGui::SetCurrentContext(g_imgui_ctx);
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -840,6 +907,9 @@ void ensure_imgui_initialized(IDXGISwapChain *swap_chain) {
   g_last_frame = std::chrono::steady_clock::now();
   g_imgui_start = g_last_frame;
   g_imgui_initialized = win32_ok && dx11_ok;
+  if (prev_ctx != nullptr) {
+    ImGui::SetCurrentContext(prev_ctx);
+  }
   SKSE::log::trace("ImGui backends initialized: win32={}, dx11={}.", win32_ok,
                    dx11_ok);
 }
@@ -893,6 +963,50 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
     bool want_capture_mouse = false;
 
     if (g_imgui_initialized && g_main_rtv != nullptr) {
+      if (g_game_loaded_notified.exchange(false, std::memory_order_acq_rel)) {
+        g_director_ui->on_game_loaded();
+      }
+      g_director_ui->record_present_frame_ms(raw_dt * 1000.0);
+      g_vram_poll_accum += dt;
+      if (g_vram_poll_accum >= 1.0) {
+        g_vram_poll_accum = 0.0;
+        std::uint64_t vram_used = 0ULL;
+        std::uint64_t vram_budget = 0ULL;
+        IDXGIDevice *dxgi_dev = nullptr;
+        if (g_device != nullptr &&
+            SUCCEEDED(g_device->QueryInterface(
+                __uuidof(IDXGIDevice),
+                reinterpret_cast<void **>(&dxgi_dev))) &&
+            dxgi_dev != nullptr) {
+          IDXGIAdapter *adapter = nullptr;
+          if (SUCCEEDED(dxgi_dev->GetAdapter(&adapter)) &&
+              adapter != nullptr) {
+            IDXGIAdapter3 *adapter3 = nullptr;
+            if (SUCCEEDED(adapter->QueryInterface(
+                    __uuidof(IDXGIAdapter3),
+                    reinterpret_cast<void **>(&adapter3))) &&
+                adapter3 != nullptr) {
+              DXGI_QUERY_VIDEO_MEMORY_INFO vinfo{};
+              if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(
+                      0U, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vinfo))) {
+                vram_used = vinfo.CurrentUsage;
+                vram_budget = vinfo.Budget;
+              }
+              adapter3->Release();
+            }
+            adapter->Release();
+          }
+          dxgi_dev->Release();
+        }
+        PROCESS_MEMORY_COUNTERS pmc{};
+        pmc.cb = sizeof(pmc);
+        (void)K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+        g_director_ui->update_resource_telemetry(
+            vram_used, vram_budget,
+            static_cast<std::uint64_t>(pmc.WorkingSetSize),
+            g_scene_bridge->last_task_duration_us());
+      }
+
       // Capture clean Skyrim backbuffer BEFORE drawing ImGui HUD / 3D Props / Panel!
       g_director_ui->capture_backbuffer_if_recording(
           g_device, g_context, swap_chain, g_backbuffer_width, g_backbuffer_height);
@@ -909,12 +1023,27 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
       const bool hud_needs_frame =
           g_director_ui->storage_status().health != StorageHealth::ok;
 
-      if (panel_open || op_active || g_director_ui->is_live_camera_active_any()) {
-        g_director_ui->upload_preview_texture(g_device, g_context);
+      const bool preview_needed =
+          panel_open || op_active || g_director_ui->is_popout_monitor_open() ||
+          g_director_ui->is_live_camera_active_any();
+      if (preview_needed) {
+        if (g_director_ui->governor_policy().allow_new_gpu_alloc ||
+            panel_open) {
+          g_director_ui->upload_preview_texture(g_device, g_context);
+        }
+        g_preview_was_active = true;
+      } else if (g_preview_was_active) {
+        g_director_ui->release_idle_preview_gpu();
+        g_preview_was_active = false;
       }
 
       frame_wheel_y = g_pending_wheel_y.exchange(0, std::memory_order_relaxed);
       frame_wheel_x = g_pending_wheel_x.exchange(0, std::memory_order_relaxed);
+
+      ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
+      if (g_imgui_ctx != nullptr) {
+        ImGui::SetCurrentContext(g_imgui_ctx);
+      }
 
       ImGui_ImplDX11_NewFrame();
       ImGui_ImplWin32_NewFrame();
@@ -964,7 +1093,7 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
         if (ImGui::Begin("##SkyrimCinemaReadyToast", nullptr, kToastFlags)) {
           ImGui::Text(
               "Skyrim Cinema Ready  |  Panel: %s  |  Blocking: Shift+F11  |  "
-              "Rec: %s",
+              "Rec: %s  |  Reset: Ctrl+Shift+F12",
               format_hotkey(g_director_ui->settings().toggle_hotkey).c_str(),
               format_hotkey(g_director_ui->settings().rec_start_hotkey).c_str());
         }
@@ -985,10 +1114,37 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
       if (draw_data != nullptr && draw_data->CmdListsCount > 0) {
         ID3D11RenderTargetView *prev_rtv = nullptr;
         ID3D11DepthStencilView *prev_dsv = nullptr;
+        ID3D11BlendState *prev_blend = nullptr;
+        FLOAT prev_blend_factor[4]{0.0F, 0.0F, 0.0F, 0.0F};
+        UINT prev_sample_mask = 0xFFFFFFFFU;
+        ID3D11DepthStencilState *prev_dss = nullptr;
+        UINT prev_stencil_ref = 0U;
+        ID3D11RasterizerState *prev_rs = nullptr;
+
         g_context->OMGetRenderTargets(1, &prev_rtv, &prev_dsv);
+        g_context->OMGetBlendState(&prev_blend, prev_blend_factor,
+                                   &prev_sample_mask);
+        g_context->OMGetDepthStencilState(&prev_dss, &prev_stencil_ref);
+        g_context->RSGetState(&prev_rs);
+
         g_context->OMSetRenderTargets(1, &g_main_rtv, nullptr);
         ImGui_ImplDX11_RenderDrawData(draw_data);
+
         g_context->OMSetRenderTargets(1, &prev_rtv, prev_dsv);
+        g_context->OMSetBlendState(prev_blend, prev_blend_factor,
+                                   prev_sample_mask);
+        g_context->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
+        g_context->RSSetState(prev_rs);
+
+        if (prev_rs != nullptr) {
+          prev_rs->Release();
+        }
+        if (prev_dss != nullptr) {
+          prev_dss->Release();
+        }
+        if (prev_blend != nullptr) {
+          prev_blend->Release();
+        }
         if (prev_rtv != nullptr) {
           prev_rtv->Release();
         }
@@ -996,9 +1152,22 @@ void render_overlay_frame(IDXGISwapChain *swap_chain,
           prev_dsv->Release();
         }
       }
+
+      if (prev_ctx != nullptr && prev_ctx != g_imgui_ctx) {
+        ImGui::SetCurrentContext(prev_ctx);
+      }
     }
 
-    poll_inputs_in_present(cur_vk_down, frame_wheel_y, want_capture_mouse, dt);
+    {
+      ImGuiContext *prev_poll_ctx = ImGui::GetCurrentContext();
+      if (g_imgui_ctx != nullptr) {
+        ImGui::SetCurrentContext(g_imgui_ctx);
+      }
+      poll_inputs_in_present(cur_vk_down, frame_wheel_y, want_capture_mouse, dt);
+      if (prev_poll_ctx != nullptr && prev_poll_ctx != g_imgui_ctx) {
+        ImGui::SetCurrentContext(prev_poll_ctx);
+      }
+    }
   } catch (const std::exception &error) {
     SKSE::log::error("Exception in render_overlay_frame ({}): {}", entry_point,
                      error.what());
@@ -1089,6 +1258,10 @@ void unpatch_vtable_slot(void **vtable, std::size_t slot,
 }
 } // namespace
 
+void notify_game_loaded_for_overlay() noexcept {
+  g_game_loaded_notified.store(true, std::memory_order_release);
+}
+
 SccResult dispatch_scc_from_console(std::string_view command_line) {
   try {
     std::lock_guard<std::mutex> lock(g_overlay_mutex);
@@ -1124,10 +1297,83 @@ bool install_dx11_overlay(const std::filesystem::path &ini_path,
     if (!g_director_ui) {
       g_director_ui = std::make_unique<DirectorUI>();
     }
+    std::optional<DevScenario> pending_dev_scenario;
+    {
+      std::array<wchar_t, 1024> env_buf{};
+      const DWORD env_len = GetEnvironmentVariableW(
+          L"SKYRIM_CINEMA_DEV_SCENARIO", env_buf.data(),
+          static_cast<DWORD>(env_buf.size()));
+      if (env_len > 0 && env_len < env_buf.size()) {
+        try {
+          const std::filesystem::path sc_path{env_buf.data()};
+          DevScenario sc = load_dev_scenario(sc_path);
+          if (!sc.profile_file.empty()) {
+            std::filesystem::path p_src{sc.profile_file};
+            if (p_src.is_relative()) {
+              p_src = sc_path.parent_path() / p_src;
+            }
+            CameraProfile custom_prof = load_profile(p_src);
+            if (!custom_prof.builtin) {
+              std::error_code ec;
+              std::filesystem::create_directories(profiles_dir, ec);
+              save_profile(custom_prof, profiles_dir / (custom_prof.id + ".json"),
+                           SaveMode::replace_existing);
+              if (sc.profile_id.empty()) {
+                sc.profile_id = custom_prof.id;
+              }
+            }
+          }
+          pending_dev_scenario = std::move(sc);
+        } catch (const std::exception &sc_err) {
+          SKSE::log::warn("[DEV SCENARIO] Failed to load '{}': {}",
+                          std::filesystem::path{env_buf.data()}.string(),
+                          sc_err.what());
+        }
+      }
+    }
+
     g_director_ui->initialize(ini_path, profiles_dir, default_export_dir,
                               default_takes_dir);
+    if (pending_dev_scenario.has_value()) {
+      g_director_ui->arm_dev_scenario(*pending_dev_scenario);
+      g_scene_bridge->set_dev_autoload_save(pending_dev_scenario->autoload_save);
+      SKSE::log::info("[DEV SCENARIO] Armed '{}' (autoload='{}', profile='{}').",
+                      pending_dev_scenario->name,
+                      pending_dev_scenario->autoload_save,
+                      pending_dev_scenario->profile_id);
+    }
+    {
+      std::array<wchar_t, 1024> csv_buf{};
+      const DWORD csv_len = GetEnvironmentVariableW(
+          L"SKYRIM_CINEMA_STRESS_TELEMETRY", csv_buf.data(),
+          static_cast<DWORD>(csv_buf.size()));
+      if (csv_len > 0 && csv_len < csv_buf.size()) {
+        std::array<wchar_t, 128> tier_buf{};
+        const DWORD t_len = GetEnvironmentVariableW(
+            L"SKYRIM_CINEMA_STRESS_TIER", tier_buf.data(),
+            static_cast<DWORD>(tier_buf.size()));
+        const std::string tier =
+            (t_len > 0 && t_len < tier_buf.size())
+                ? std::filesystem::path{tier_buf.data()}.string()
+                : std::string{"tier0"};
+        const std::filesystem::path csv_path{csv_buf.data()};
+        g_director_ui->configure_stress_telemetry(csv_path, tier);
+        SKSE::log::info(
+            "[StressTelemetry] 1 Hz CSV telemetry armed -> '{}' (tier='{}').",
+            csv_path.string(), tier);
+      }
+    }
     g_director_ui->set_controlmap_rescan_callback(
         &request_async_skyrim_control_map);
+    g_director_ui->set_force_reset_controls_callback(
+        [](const char *src, bool close_panel) {
+          perform_emergency_input_reset_locked(src, close_panel);
+        });
+    g_director_ui->set_request_input_diag_callback([]() {
+      if (g_scene_bridge) {
+        g_scene_bridge->request_diagnostics_refresh_async();
+      }
+    });
     auto live_bindings =
         SkyrimSceneBridge::collect_live_control_map_on_game_thread();
     SKSE::log::info(

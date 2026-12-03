@@ -22,7 +22,7 @@
 
 namespace {
 constexpr REL::Version kSupportedRuntime{1, 7, 104, 0};
-constexpr REL::Version kPluginVersion{0, 2, 0, 0};
+constexpr REL::Version kPluginVersion{0, 3, 0, 0};
 constexpr char kPluginName[] = "SkyrimCinema";
 
 class Win32FileSink final : public spdlog::sinks::base_sink<std::mutex> {
@@ -219,9 +219,11 @@ void on_skse_message(SKSE::MessagingInterface::Message *message) {
     }
     case SKSE::MessagingInterface::kNewGame:
       SKSE::log::info("Lifecycle: new game.");
+      skyrim_cinema::notify_game_loaded_for_overlay();
       break;
     case SKSE::MessagingInterface::kPostLoadGame:
       SKSE::log::info("Lifecycle: post-load-game notification received.");
+      skyrim_cinema::notify_game_loaded_for_overlay();
       break;
     case SKSE::MessagingInterface::kSaveGame:
       SKSE::log::info("Lifecycle: save-game notification received.");

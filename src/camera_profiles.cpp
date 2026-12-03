@@ -363,10 +363,12 @@ namespace skyrim_cinema
                   "Invalid camera role.");
             check(item.anchor == "scene_origin" || item.anchor == "player" ||
                       item.anchor == "actor_a" || item.anchor == "actor_b" ||
-                      item.anchor == "midpoint",
+                      item.anchor == "midpoint" || item.anchor == "player_pov" ||
+                      item.anchor == "actor_b_pov",
                   "Unsupported camera anchor.");
             check(item.motion == "fixed" || item.motion == "follow" ||
-                      item.motion == "dolly" || item.motion == "orbit",
+                      item.motion == "dolly" || item.motion == "orbit" ||
+                      item.motion == "panorama_360" || item.motion == "whip_pan",
                   "Unsupported camera motion.");
             check(bounded(item.offset, kMaxProfileOffsetUnits),
                   "Camera offset must be finite and within [-1000000, 1000000] game units.");

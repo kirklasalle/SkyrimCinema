@@ -77,4 +77,51 @@ namespace skyrim_cinema
     [[nodiscard]] const char* conflict_severity_label(ConflictSeverity severity) noexcept;
     [[nodiscard]] const char* hotkey_slot_label(HotkeySlot slot) noexcept;
     [[nodiscard]] std::vector<PanelShortcutInfo> panel_nle_shortcuts();
+
+    /// Pure state machine for suspending and safely restoring Skyrim RE::ControlMap
+    /// flags across overlay/Blocking Mode transitions and emergency resets.
+    struct ControlSuspensionTracker
+    {
+        bool have_saved_ignore_km{false};
+        bool saved_ignore_km{false};
+        bool have_saved_controls{false};
+        std::uint32_t saved_enabled_controls{0U};
+        std::uint32_t cinema_cleared_controls{0U};
+        std::uint32_t last_release_restore_mask{0U};
+        int post_release_verify_ticks{0};
+        bool ever_touched{false};
+    };
+
+    struct ControlSuspensionAction
+    {
+        bool set_ignore_kbm{false};
+        bool ignore_kbm_value{false};
+        std::uint32_t bits_to_disable{0U};
+        std::uint32_t bits_to_enable{0U};
+        bool watchdog_healed{false};
+    };
+
+    [[nodiscard]] ControlSuspensionAction plan_control_suspend(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        bool cur_ignore_kbm,
+        std::uint32_t suspend_mask,
+        bool in_freecam) noexcept;
+
+    [[nodiscard]] ControlSuspensionAction plan_control_release(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        std::uint32_t suspend_mask) noexcept;
+
+    [[nodiscard]] ControlSuspensionAction plan_control_watchdog_heal(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        bool cur_ignore_kbm,
+        bool gameplay_unpaused_and_no_menus,
+        bool engine_freecam_active) noexcept;
+
+    [[nodiscard]] ControlSuspensionAction plan_control_force_reset(
+        ControlSuspensionTracker& st,
+        std::uint32_t cur_enabled_bits,
+        std::uint32_t suspend_mask) noexcept;
 } // namespace skyrim_cinema

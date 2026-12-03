@@ -473,13 +473,50 @@ namespace skyrim_cinema
                         }
                     } else if (key == "titletext") {
                         settings.export_config.title_text = sanitize_single_line(value);
+                    } else if (key == "titlesubtitle") {
+                        settings.export_config.title_subtitle = sanitize_single_line(value);
+                    } else if (key == "titlestartsec") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_start_sec = std::clamp(parsed, 0.0F, 120.0F);
+                        }
                     } else if (key == "titledurationsec") {
                         const float parsed = std::stof(value);
                         if (std::isfinite(parsed)) {
                             settings.export_config.title_duration_sec = std::clamp(parsed, 0.5F, 15.0F);
                         }
+                    } else if (key == "titlefadesec") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_fade_sec = std::clamp(parsed, 0.0F, 3.0F);
+                        }
                     } else if (key == "titleposition") {
-                        settings.export_config.title_position = std::clamp(std::stoi(value), 0, 2);
+                        settings.export_config.title_position = std::clamp(std::stoi(value), 0, 8);
+                    } else if (key == "titleoffsetxpct") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_offset_x_pct = std::clamp(parsed, -45.0F, 45.0F);
+                        }
+                    } else if (key == "titleoffsetypct") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_offset_y_pct = std::clamp(parsed, -45.0F, 45.0F);
+                        }
+                    } else if (key == "titlescale") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_scale = std::clamp(parsed, 0.6F, 2.0F);
+                        }
+                    } else if (key == "titleboxopacity") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.title_box_opacity = std::clamp(parsed, 0.0F, 1.0F);
+                        }
+                    } else if (key == "titleaccenttheme") {
+                        settings.export_config.title_accent_theme = std::clamp(std::stoi(value), 0, 3);
+                    } else if (key == "titlesafemargin") {
+                        settings.export_config.title_safe_margin =
+                            (lower_val == "1" || lower_val == "true" || lower_val == "yes");
                     }
                 }
             } catch (const std::exception&) {
@@ -553,8 +590,17 @@ namespace skyrim_cinema
             << "MasterFadeInSec=" << std::clamp(settings.export_config.master_fade_in_sec, 0.0F, 3.0F) << "\r\n"
             << "MasterFadeOutSec=" << std::clamp(settings.export_config.master_fade_out_sec, 0.0F, 3.0F) << "\r\n"
             << "TitleText=" << sanitize_single_line(settings.export_config.title_text) << "\r\n"
+            << "TitleSubtitle=" << sanitize_single_line(settings.export_config.title_subtitle) << "\r\n"
+            << "TitleStartSec=" << std::clamp(settings.export_config.title_start_sec, 0.0F, 120.0F) << "\r\n"
             << "TitleDurationSec=" << std::clamp(settings.export_config.title_duration_sec, 0.5F, 15.0F) << "\r\n"
-            << "TitlePosition=" << std::clamp(settings.export_config.title_position, 0, 2) << "\r\n";
+            << "TitleFadeSec=" << std::clamp(settings.export_config.title_fade_sec, 0.0F, 3.0F) << "\r\n"
+            << "TitlePosition=" << std::clamp(settings.export_config.title_position, 0, 8) << "\r\n"
+            << "TitleOffsetXPct=" << std::clamp(settings.export_config.title_offset_x_pct, -45.0F, 45.0F) << "\r\n"
+            << "TitleOffsetYPct=" << std::clamp(settings.export_config.title_offset_y_pct, -45.0F, 45.0F) << "\r\n"
+            << "TitleScale=" << std::clamp(settings.export_config.title_scale, 0.6F, 2.0F) << "\r\n"
+            << "TitleBoxOpacity=" << std::clamp(settings.export_config.title_box_opacity, 0.0F, 1.0F) << "\r\n"
+            << "TitleAccentTheme=" << std::clamp(settings.export_config.title_accent_theme, 0, 3) << "\r\n"
+            << "TitleSafeMargin=" << (settings.export_config.title_safe_margin ? 1 : 0) << "\r\n";
         atomic_write_text(ini_path, out.str());
     }
 

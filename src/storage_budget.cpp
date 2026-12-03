@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
+#include <cwctype>
 #include <string_view>
 #include <system_error>
 
@@ -199,5 +201,85 @@ namespace skyrim_cinema
             return "STORAGE FULL";
         }
         return "UNKNOWN";
+    }
+
+    bool is_reparse_point(const std::filesystem::path& p) noexcept
+    {
+        std::error_code ec;
+        const auto st = std::filesystem::symlink_status(p, ec);
+        if (st.type() == std::filesystem::file_type::not_found) {
+            return false;
+        }
+        if (ec) {
+            return true;
+        }
+        return st.type() == std::filesystem::file_type::symlink ||
+               st.type() == std::filesystem::file_type::junction;
+    }
+
+    bool is_contained_path(
+        const std::filesystem::path& base_dir,
+        const std::filesystem::path& candidate,
+        bool require_regular_file,
+        bool require_directory) noexcept
+    {
+        if (base_dir.empty() || candidate.empty() || is_reparse_point(candidate)) {
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::path canon_base = std::filesystem::weakly_canonical(base_dir, ec);
+        if (ec || canon_base.empty()) {
+            return false;
+        }
+        while (canon_base.filename().empty() && canon_base.has_parent_path() &&
+               canon_base != canon_base.parent_path()) {
+            canon_base = canon_base.parent_path();
+        }
+        const std::filesystem::path canon_cand = std::filesystem::weakly_canonical(candidate, ec);
+        if (ec || canon_cand.empty()) {
+            return false;
+        }
+        auto b_it = canon_base.begin();
+        auto c_it = canon_cand.begin();
+        for (; b_it != canon_base.end(); ++b_it, ++c_it) {
+            if (b_it->empty()) {
+                break;
+            }
+            if (c_it == canon_cand.end() ||
+                _wcsicmp(b_it->c_str(), c_it->c_str()) != 0) {
+                return false;
+            }
+        }
+        if (c_it == canon_cand.end() || c_it->empty()) {
+            return false;
+        }
+        if (require_regular_file) {
+            return std::filesystem::is_regular_file(canon_cand, ec) && !ec;
+        }
+        if (require_directory) {
+            return std::filesystem::is_directory(canon_cand, ec) && !ec;
+        }
+        return true;
+    }
+
+    bool is_safe_local_shell_path(const std::filesystem::path& p) noexcept
+    {
+        if (p.empty()) {
+            return false;
+        }
+        const std::wstring& w = p.native();
+        if (w.rfind(L"\\\\", 0) == 0 || w.find(L"://") != std::wstring::npos) {
+            return false;
+        }
+        if (!p.has_root_name() && !p.is_relative()) {
+            return false;
+        }
+        if (p.has_root_name()) {
+            const std::wstring rn = p.root_name().native();
+            if (rn.size() != 2 || rn[1] != L':' || !std::iswalpha(rn[0])) {
+                return false;
+            }
+        }
+        return !is_reparse_point(p);
     }
 } // namespace skyrim_cinema

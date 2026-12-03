@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.3.0",
     [switch]$SkipBuild,
     [switch]$SkipCheckOnly,
     [string]$VcpkgRoot = $env:VCPKG_ROOT,
@@ -119,6 +119,17 @@ try {
         Copy-Item -LiteralPath $pf.FullName -Destination (Join-Path $StageProfiles $pf.Name) -Force
     }
 
+    $ShotsSrcDir = Join-Path $RepoRoot "profiles\shots"
+    $StageShots = Join-Path $StageProfiles "shots"
+    $ShotFiles = @()
+    if (Test-Path -LiteralPath $ShotsSrcDir) {
+        New-Item -ItemType Directory -Path $StageShots -Force | Out-Null
+        $ShotFiles = @(Get-ChildItem -LiteralPath $ShotsSrcDir -Filter "*.json" -File)
+        foreach ($sf in $ShotFiles) {
+            Copy-Item -LiteralPath $sf.FullName -Destination (Join-Path $StageShots $sf.Name) -Force
+        }
+    }
+
     foreach ($rootFile in @("README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
         $src = Join-Path $RepoRoot $rootFile
         if (-not (Test-Path -LiteralPath $src)) {
@@ -145,7 +156,7 @@ try {
             throw "Forbidden Nexus/Vortex/FOMOD artifact staged: $($item.FullName)"
         }
     }
-    Write-Host "OK: Staging verified cleanly (zero .pdb files, zero Nexus/FOMOD files, $($ProfileFiles.Count) profiles)." -ForegroundColor Green
+    Write-Host "OK: Staging verified cleanly (zero .pdb files, zero Nexus/FOMOD files, $($ProfileFiles.Count) profiles, $($ShotFiles.Count) shot presets)." -ForegroundColor Green
 
     Write-Host "`n[Gate 5] Creating release zip and SHA256SUMS.txt..." -ForegroundColor Yellow
     $ZipName = "SkyrimCinema-v$Version-ae1.7.104.zip"

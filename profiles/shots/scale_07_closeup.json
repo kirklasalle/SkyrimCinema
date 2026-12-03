@@ -1,0 +1,80 @@
+{
+    "category":  "scale",
+    "name":  "07 Close-Up Head \u0026 Shoulders (85mm)",
+    "description":  "Classic 85mm portrait lens with shallow f/2.0 bokeh isolating expression.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "showcase",
+    "selected_rig":  0,
+    "rig_anchor":  "actor_a",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  85,
+    "initial_focus_distance":  118,
+    "initial_f_stop":  2,
+    "take_label":  "07 Close-Up Head \u0026 Shoulders (85mm)",
+    "export_filename":  "Shot_07_Closeup_85mm.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "CLOSE-UP (CU)",
+    "lower_third_subtitle":  "85MM PORTRAIT TELE | F/2.0 BOKEH",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  85,
+                          "focus_distance":  118,
+                          "f_stop":  2,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               8,
+                                               -6,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     -2
+                                                 ],
+                          "focal_length_mm":  85,
+                          "focus_distance":  112,
+                          "f_stop":  1.8,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           10,
+                           118,
+                           125
+                       ],
+    "id":  "scale_07_closeup"
+}

@@ -1,0 +1,80 @@
+{
+    "category":  "scale",
+    "name":  "08 Extreme Close-Up Detail (135mm)",
+    "description":  "135mm razor-thin f/1.4 extreme close-up on eyes, helm engraving, or tension.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "showcase",
+    "selected_rig":  0,
+    "rig_anchor":  "actor_a",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  135,
+    "initial_focus_distance":  92,
+    "initial_f_stop":  1.4,
+    "take_label":  "08 Extreme Close-Up Detail (135mm)",
+    "export_filename":  "Shot_08_ExtremeCloseup_135mm.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "EXTREME CLOSE-UP (ECU)",
+    "lower_third_subtitle":  "135MM TELEPHOTO | F/1.4 RAZOR DOF",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  135,
+                          "focus_distance":  92,
+                          "f_stop":  1.4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               0,
+                                               -8,
+                                               1
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  150,
+                          "focus_distance":  84,
+                          "f_stop":  1.4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           4,
+                           92,
+                           126
+                       ],
+    "id":  "scale_08_extreme_closeup"
+}

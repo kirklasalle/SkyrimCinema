@@ -39,12 +39,14 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
         "src/camera_operator.cpp"
         "src/camera_profiles.cpp"
         "src/camera_rig_solver.cpp"
+        "src/dev_scenario.cpp"
         "src/edit_sequence.cpp"
         "src/hotkey_config.cpp"
         "src/jkl_transport.cpp"
         "src/key_conflicts.cpp"
         "src/preflight.cpp"
         "src/replay_file.cpp"
+        "src/resource_governor.cpp"
         "src/scc_console.cpp"
         "src/storage_budget.cpp")
     target_include_directories(skyrim_cinema_director PUBLIC "${PROJECT_SOURCE_DIR}/include")

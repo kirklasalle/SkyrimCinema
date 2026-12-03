@@ -41,8 +41,17 @@ namespace skyrim_cinema
         float master_fade_in_sec{0.0F};
         float master_fade_out_sec{0.0F};
         std::string title_text;
+        std::string title_subtitle;
+        float title_start_sec{0.0F};
         float title_duration_sec{3.5F};
-        int title_position{0}; // 0=Bottom-Left, 1=Bottom-Center, 2=Top-Center
+        float title_fade_sec{0.35F};
+        int title_position{0}; // 0=BL, 1=BC, 2=TC, 3=BR, 4=TL, 5=TR, 6=ML, 7=C, 8=MR
+        float title_offset_x_pct{0.0F}; // [-45, +45]
+        float title_offset_y_pct{0.0F}; // [-45, +45]
+        float title_scale{1.0F};        // [0.6, 2.0]
+        float title_box_opacity{0.72F}; // [0.0, 1.0]
+        int title_accent_theme{0};      // 0=Nordic Gold, 1=Slate Blue, 2=Crimson Rec, 3=Minimal
+        bool title_safe_margin{true};
     };
 
     struct StorageConfig

@@ -1,0 +1,80 @@
+{
+    "category":  "lens",
+    "name":  "16 Vertigo / Dolly Zoom (Hitchcock)",
+    "description":  "Simultaneously dollies backward while zooming 24mm-\u003e85mm to warp background.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "showcase",
+    "selected_rig":  0,
+    "rig_anchor":  "actor_a",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  24,
+    "initial_focus_distance":  130,
+    "initial_f_stop":  4,
+    "take_label":  "16 Vertigo / Dolly Zoom (Hitchcock)",
+    "export_filename":  "Shot_16_VertigoDollyZoom.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "VERTIGO DOLLY ZOOM",
+    "lower_third_subtitle":  "HITCHCOCK CONTRA-ZOOM | 24MM TO 85MM",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  24,
+                          "focus_distance":  130,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      },
+                      {
+                          "time_sec":  8,
+                          "offset_delta":  [
+                                               0,
+                                               260,
+                                               4
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  85,
+                          "focus_distance":  390,
+                          "f_stop":  2.8,
+                          "switch_rig_index":  -1,
+                          "easing":  "ease_in_out"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           130,
+                           124
+                       ],
+    "id":  "lens_01_vertigo_dolly_zoom"
+}

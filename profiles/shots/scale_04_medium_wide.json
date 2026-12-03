@@ -1,0 +1,80 @@
+{
+    "category":  "scale",
+    "name":  "04 Medium Wide / Cowboy (40mm)",
+    "description":  "40mm mid-thigh Cowboy framing ideal for weapons, holsters, and action walk.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "action",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  true,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  40,
+    "initial_focus_distance":  210,
+    "initial_f_stop":  3.5,
+    "take_label":  "04 Medium Wide / Cowboy (40mm)",
+    "export_filename":  "Shot_04_MediumWide_40mm.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "MEDIUM WIDE / COWBOY",
+    "lower_third_subtitle":  "40MM PROXIMITY | MID-THIGH UP",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  210,
+                          "f_stop":  3.5,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               -20,
+                                               15,
+                                               4
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     3
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  195,
+                          "f_stop":  3.2,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           -38,
+                           -185,
+                           122
+                       ],
+    "id":  "scale_04_medium_wide"
+}

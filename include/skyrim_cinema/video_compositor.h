@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace skyrim_cinema {
@@ -66,8 +67,25 @@ void crop_and_scale_rgba_frame(const RgbaFrame &src, float u0, float v0,
                                float u1, float v1, int dst_w, int dst_h,
                                RgbaFrame &out);
 
+/// Full specification for the 2-line broadcast Lower-Third title pill.
+struct TitleOverlaySpec {
+  std::string_view headline;
+  std::string_view subtitle{};
+  int position_mode{0};     // 0=BL, 1=BC, 2=TC, 3=BR, 4=TL, 5=TR, 6=ML, 7=C, 8=MR
+  float offset_x_pct{0.0F}; // [-45, +45] % of frame width
+  float offset_y_pct{0.0F}; // [-45, +45] % of frame height
+  float scale{1.0F};        // [0.6, 2.0]
+  float box_opacity{0.72F}; // [0.0, 1.0]
+  int accent_theme{0};      // 0=Nordic Gold, 1=Slate Blue, 2=Crimson Rec, 3=Minimal
+  bool safe_margin{true};   // true=10% Title Safe, false=4% tight edge
+};
+
+/// Renders a configurable 2-line broadcast Lower-Third pill onto `frame`.
+void burn_title_overlay_rgba(RgbaFrame &frame, const TitleOverlaySpec &spec,
+                             float alpha);
+
 /// Renders a crisp bitmap title / lower-third pill overlay directly onto `frame`
-/// (`position_mode`: 0=Bottom-Left, 1=Bottom-Center, 2=Top-Center, `alpha` in `[0,1]`).
+/// (`position_mode`: 0..8, `alpha` in `[0,1]`).
 void burn_title_overlay_rgba(RgbaFrame &frame, std::string_view text,
                              int position_mode, float alpha);
 

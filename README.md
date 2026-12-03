@@ -36,7 +36,9 @@
 | **Game-Only WASAPI Audio + AAC** | Windows 10/11 WASAPI Process Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) isolates Skyrim's process tree at **48 kHz 16-bit stereo PCM** and muxes `MFAudioFormat_AAC` into live takes. |
 | **3-Pane Graphical Micro NLE** | **Media Bin** (filter, drag-and-drop onto V1, `+` append, `Ren` label rename, two-step `Del` confirmation with synchronous lock release, `Folder` shortcut, `[IMG]` still clips) · **GPU Video Monitor** (Source/Program toggle, 16:9 `Safe Guides`, `Thirds`, `Golden` + `Rot 90°` spiral rotation, `Screenshot`, S/M/L sizing, Pop-Out window, J/K/L & `Space` shuttle) · **V1/A1 Timeline** (drag-drop reorder, edge trim, razor split `C`, duplicate `Ctrl+D`, zoom/snap, real extracted `A1` peak waveforms). |
 | **Non-Destructive Finishing & Export** | Per-clip Speed, Opacity, Volume, Mute, and 7 transitions (`Cut`, `Fade Black`, `Fade White`, `Cross Dissolve`, `Dip Black`, `Wipe Left`, `Wipe Right`); `.scproj.json` project save/load; background Media Foundation H.264+AAC `.mp4` (with transition-faded audio mixing) or lossless WIC `.png` sequences; non-clobbering auto-numbering (`Name (1).mp4`); Win32 `Browse...` pickers for Export/Takes/Screenshots folders. |
-| **Conflict-Safe Controls & Console** | `KeyConflictEngine` scans live Skyrim `RE::ControlMap` keyboard bindings (56 live bindings verified) to detect conflicts before rebinding; **28 `scc` console commands** (`scchelp`, `scckeys`, `scccatalog`, etc.) wired safely into Skyrim's native console. |
+| **Lower-Third Broadcast Studio** | Two-line **Headline + Subtitle** slates with a **3×3 screen placement grid** (`TL/TC/TR`, `ML/C/MR`, `BL/BC/BR`), fine `X/Y %` nudge sliders, `10% Title Safe` margin toggle, **Start Delay / Duration / Fade** timing, `0.6x–2.0x` scale, backdrop opacity (`0%` floating drop-shadow to `100%`), 4 accent stripe themes (`Nordic Gold`, `Slate Blue`, `Crimson Rec`, `Minimal`), and live proportional placement preview inside the NLE Video Monitor. |
+| **DEV Scenario Runner & Resource Governor** | Opt-in [`scripts/run_dev_scenario.bat`](scripts/run_dev_scenario.bat) launches Skyrim straight into your latest save with pre-armed DEV rig, smoothstep keyframed focal/focus/T-stop choreography, custom take/export names, lower-third slate, and `1 Hz` DXGI VRAM / `Present` / working-set telemetry CSV logging; Idle-Zero VRAM releases preview GPU allocations cleanly when panels are closed. |
+| **Conflict-Safe Controls, Watchdog & Console** | `KeyConflictEngine` scans live Skyrim `RE::ControlMap` keyboard bindings to audit hotkeys; atomic `ControlSuspensionTracker` + gameplay watchdog prevents stuck input lockouts; unconditional **`Ctrl+Shift+F12`** panic reset + **Settings** ControlMap live diagnostics + `28`-command `scc` console suite (`scchelp`, `scckeys diag`, `sccreset`, etc.). |
 | **Storage Watchdog & Clean Exit** | Live disk budget monitor (`[OK]`, `[LOW STORAGE]`, `[STORAGE FULL]` automatic partial-take protection) and `WM_CLOSE`/`WM_DESTROY` pre-unload worker teardown before `DLL_PROCESS_DETACH`. |
 
 ---
@@ -154,6 +156,20 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
   </tr>
 </table>
 
+> ### Test 5 — `DevTest01_ZoomRackFocus` (Programmatic DEV Scenario + Lower-Third Broadcast Slate)
+>
+> Verified live in-game via the **Programmatic DEV Scenario Runner** (`.\scripts\run_dev_scenario.bat --stress-telemetry tier0_baseline`):
+>
+> - **Automated Setup (`demo_01_tracking_zoom_rackfocus.json`):** Auto-loaded the latest Skyrim save, armed `dev-test-rig` in Walkable Follow mode, and pre-configured `1080p @ 30fps`, `1.0s` synchronized Master Fade-In/Out, **`DevTest01_ZoomRackFocus.mp4`**, and a burned-in Lower-Third Broadcast Slate (`DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus`).
+> - **Live Keyframed Choreography:** Automatically smoothly interpolated focal length (`24mm -> 50mm -> 85mm -> 35mm`), focus rack (`180u -> 240u -> 320u -> 200u`), and aperture (`f/5.6 -> f/2.8 -> f/1.8 -> f/4.0`) across the walk while capturing clean H.264+AAC video + `1 Hz` `tier0_baseline` DXGI telemetry CSV (`out\stress-reports\`).
+> - **Non-Destructive Lower-Third Burn-In:** Zero-allocation compositor slate rendered crisp headline + subtitle metadata cleanly into the exported `.mp4` with configurable 9-point placement, X/Y % nudging, timing window (`Start / Dur / Fade`), scale, box alpha, and accent themes.
+>
+> ### Unified 31-Shot Cinematic Shot Library &amp; Player POV Mode
+>
+> - **Record Tab Browser (`Cinematic Shot Library (31 Shots)`):** Filter by **Scale** (`EWS -> ECU`), **Moves** (`Dolly`, `Crane`, `Tracking`, `360 Orbit`), **Lens** (`Vertigo Dolly Zoom`, `Rack Focus`, `Crash Zoom`, `f/1.4 Bokeh`), **POV &amp; Special** (`Dragon Soul 1st/3rd POV Free`, `1st-P Immersion/Aim/Torchlight`, `NPC Eye-Line POV`, `Dutch Angle Roll`, `Whip Pan 120°`, `360° Panorama`), and **Multi-Cam** coverage, with 1-click **`Load Shot`** or **`Arm Move on Rec`**.
+> - **Real-Time Live Lens Changes During Recording:** On any active shot (such as **#15 360° Hero Orbit** or **Player POV**), filmmakers can pull focal length (`8mm–200mm` prime detents via `Shift+Ctrl+Z + Scroll` or **Lens Zoom**), rack focus (`Shift+Ctrl+F + Scroll`), and adjust T-stop (`Shift+Ctrl+V + Scroll`) **live in real time mid-take** with zero dropped frames (`Shot_15_Hero360Orbit.mp4`: `01:27.02`, `2,057` frames + `4,175,520` WASAPI audio frames, **`0` dropped**; `Shot_20_DragonSoul_LivePOV.mp4`: `00:18.15`, **`0` dropped**).
+> - **CLI Batch Runner:** List or launch any of the 31 shots directly via `.\scripts\run_dev_scenario.bat --list`, `.\scripts\run_dev_scenario.bat --shot special_01_dragon_soul_live_pov`, or run `.\scripts\run_dev_scenario.bat` for the interactive menu.
+
 ---
 
 ## Illustrative Video &amp; Audio Export Examples
@@ -211,6 +227,20 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
   </tr>
 </table>
 
+> ### Test 5 — `DevTest01_ZoomRackFocus` (Programmatic DEV Scenario + Lower-Third Broadcast Slate)
+>
+> Verified live in-game via the **Programmatic DEV Scenario Runner** (`.\scripts\run_dev_scenario.bat --stress-telemetry tier0_baseline`):
+>
+> - **Automated Setup (`demo_01_tracking_zoom_rackfocus.json`):** Auto-loaded the latest Skyrim save, armed `dev-test-rig` in Walkable Follow mode, and pre-configured `1080p @ 30fps`, `1.0s` synchronized Master Fade-In/Out, **`DevTest01_ZoomRackFocus.mp4`**, and a burned-in Lower-Third Broadcast Slate (`DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus`).
+> - **Live Keyframed Choreography:** Automatically smoothly interpolated focal length (`24mm -> 50mm -> 85mm -> 35mm`), focus rack (`180u -> 240u -> 320u -> 200u`), and aperture (`f/5.6 -> f/2.8 -> f/1.8 -> f/4.0`) across the walk while capturing clean H.264+AAC video + `1 Hz` `tier0_baseline` DXGI telemetry CSV (`out\stress-reports\`).
+> - **Non-Destructive Lower-Third Burn-In:** Zero-allocation compositor slate rendered crisp headline + subtitle metadata cleanly into the exported `.mp4` with configurable 9-point placement, X/Y % nudging, timing window (`Start / Dur / Fade`), scale, box alpha, and accent themes.
+>
+> ### Unified 31-Shot Cinematic Shot Library &amp; Player POV Mode
+>
+> - **Record Tab Browser (`Cinematic Shot Library (31 Shots)`):** Filter by **Scale** (`EWS -> ECU`), **Moves** (`Dolly`, `Crane`, `Tracking`, `360 Orbit`), **Lens** (`Vertigo Dolly Zoom`, `Rack Focus`, `Crash Zoom`, `f/1.4 Bokeh`), **POV &amp; Special** (`Dragon Soul 1st/3rd POV Free`, `1st-P Immersion/Aim/Torchlight`, `NPC Eye-Line POV`, `Dutch Angle Roll`, `Whip Pan 120°`, `360° Panorama`), and **Multi-Cam** coverage, with 1-click **`Load Shot`** or **`Arm Move on Rec`**.
+> - **Real-Time Live Lens Changes During Recording:** On any active shot (such as **#15 360° Hero Orbit** or **Player POV**), filmmakers can pull focal length (`8mm–200mm` prime detents via `Shift+Ctrl+Z + Scroll` or **Lens Zoom**), rack focus (`Shift+Ctrl+F + Scroll`), and adjust T-stop (`Shift+Ctrl+V + Scroll`) **live in real time mid-take** with zero dropped frames (`Shot_15_Hero360Orbit.mp4`: `01:27.02`, `2,057` frames + `4,175,520` WASAPI audio frames, **`0` dropped**; `Shot_20_DragonSoul_LivePOV.mp4`: `00:18.15`, **`0` dropped**).
+> - **CLI Batch Runner:** List or launch any of the 31 shots directly via `.\scripts\run_dev_scenario.bat --list`, `.\scripts\run_dev_scenario.bat --shot special_01_dragon_soul_live_pov`, or run `.\scripts\run_dev_scenario.bat` for the interactive menu.
+
 ---
 
 ## Quickstart Cheat Sheet: Simple Shot to Export (2 Minutes)
@@ -237,6 +267,7 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
 | Start Recording | `Shift+F6` | Checks preflight + storage budget; captures clean backbuffer + game audio |
 | Pause / Resume Recording | `Shift+F7` | Pauses active clock and mutes audio callback without closing take |
 | Stop &amp; Finalize Take | `Shift+F10` | Finalizes H.264+AAC `.mp4` + `.sctake.json` and extracts `A1` waveform peaks |
+| Emergency Panic Reset | `Ctrl+Shift+F12` | Unconditionally closes overlay/Blocking Mode, exits FreeCam, clears `ControlMap::ignoreKeyboardMouse`, and restores all gameplay controls |
 
 ### Scope B — Active NLE Panel Shortcuts
 
@@ -245,7 +276,7 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
 
 ### Skyrim Console Commands (`scchelp`)
 
-Open the native Skyrim console (`~`) and enter **`scchelp`** to list all 28 non-destructive commands (`sccstatus`, `sccopen`, `sccclose`, `sccrec start [label]`, `sccrec stop`, `sccrec pause`, `sccmode [timed|rolling]`, `sccbin`, `sccsplit`, `sccproj save|load`, `sccexport ...`, `scckeys`, `scctrace on|off`, etc.).
+Open the native Skyrim console (`~`) and enter **`scchelp`** to list all 28 non-destructive commands (`sccstatus`, `sccopen`, `sccclose`, `sccrec [timed|rolling] [label]`, `sccstop`, `sccpause`, `sccprofiles`, `sccexport`, `scckeys [check|preset|diag|reset]`, `sccreset`, `scctrace on|off`, etc.).
 
 ---
 
@@ -340,4 +371,6 @@ Rather than requiring a flagship workstation, **Skyrim Cinema** is purpose-built
 - [TRACKS_B_TO_E_PLAN.md](documents/TRACKS_B_TO_E_PLAN.md) — Detailed engineering execution plan (Tracks B–E &amp; Phases 2–4, excluding Nexus Mods)
 - [RD_ARCHITECTURE_DECISIONS.md](documents/RD_ARCHITECTURE_DECISIONS.md) — SKSE ABI, coordinate system contracts, SLERP math, thread ownership, Optical/Blocking, and Legacy Hardware ADRs (`ADR-01`–`ADR-08`)
 - [ROADMAP.md](ROADMAP.md) — Original staged filmmaking design specification &amp; milestone log
+- [MARKET_COMPETITIVE_ANALYSIS.md](documents/MARKET_COMPETITIVE_ANALYSIS.md) — Illustrated competitive landscape (`PrintScreen`, `LightForge`, `Absolute Cinema`, `Auto Camera`, `Photo Mode`, `SAM`, desktop &amp; cross-game tools), 14-capability benchmark matrix, architecture comparison, and Phases 4–5 R&amp;D roadmap
+- [RESOURCE_GOVERNOR_AND_VR_ARCHITECTURE.md](documents/RESOURCE_GOVERNOR_AND_VR_ARCHITECTURE.md) — Engineering spec for the Precision Resource Governor (Idle-Zero VRAM, DXGI watchdog, thread/I/O governance, delta `ControlMap` hygiene), 5-Tier Modlist Stress Plan (`+30` to `+5,000` mods), and Phase 6 Skyrim VR Handheld SimulCam architecture
 - [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT license and static dependency attributions (CommonLibSSE-NG, Dear ImGui, nlohmann/json, spdlog, fmt, rapidcsv)

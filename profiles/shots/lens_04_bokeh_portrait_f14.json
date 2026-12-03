@@ -1,0 +1,80 @@
+{
+    "category":  "lens",
+    "name":  "19 Shallow f/1.4 Bokeh Portrait",
+    "description":  "Creamy 85mm f/1.4 shallow depth-of-field portrait with gentle micro-breathing drift.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "showcase",
+    "selected_rig":  0,
+    "rig_anchor":  "actor_a",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  85,
+    "initial_focus_distance":  132,
+    "initial_f_stop":  1.4,
+    "take_label":  "19 Shallow f/1.4 Bokeh Portrait",
+    "export_filename":  "Shot_19_BokehPortrait_f14.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "SHALLOW BOKEH PORTRAIT",
+    "lower_third_subtitle":  "85MM F/1.4 CINEMA PRIME | AUTO FOCUS",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  85,
+                          "focus_distance":  132,
+                          "f_stop":  1.4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               -32,
+                                               6,
+                                               2
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     2
+                                                 ],
+                          "focal_length_mm":  85,
+                          "focus_distance":  136,
+                          "f_stop":  1.4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           24,
+                           132,
+                           126
+                       ],
+    "id":  "lens_04_bokeh_portrait_f14"
+}

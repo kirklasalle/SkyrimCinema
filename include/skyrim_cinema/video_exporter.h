@@ -3,6 +3,7 @@
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -58,6 +59,7 @@ namespace skyrim_cinema
 
         void cancel();
         void shutdown() noexcept;
+        void set_yield_ms(int yield_ms) noexcept;
         [[nodiscard]] ExportProgress progress() const;
 
     private:
@@ -71,6 +73,7 @@ namespace skyrim_cinema
         mutable std::mutex mutex_;
         ExportProgress progress_{};
         bool cancel_requested_{false};
+        std::atomic<int> yield_ms_{0};
         std::thread worker_;
     };
 } // namespace skyrim_cinema

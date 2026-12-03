@@ -272,29 +272,33 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
   DWORD audio_stream_idx = 0;
   std::string init_err;
 
+  bool hw_active = false;
   if (!mf_init) {
     init_err = "MFStartup failed.";
   } else {
-      if (!create_h264_sink_writer(mp4_path, config_, true, writer, stream_idx,
-                                   audio_ready, audio_stream_idx, init_err)) {
-        std::string sw_err;
-          if (!create_h264_sink_writer(mp4_path, config_, false, writer,
-                                       stream_idx, audio_ready,
-                                       audio_stream_idx, sw_err)) {
-            init_err += " | Software fallback failed: " + sw_err;
-          }
-        }
+    if (create_h264_sink_writer(mp4_path, config_, true, writer, stream_idx,
+                                audio_ready, audio_stream_idx, init_err)) {
+      hw_active = true;
+    } else {
+      std::string sw_err;
+      if (!create_h264_sink_writer(mp4_path, config_, false, writer,
+                                   stream_idx, audio_ready,
+                                   audio_stream_idx, sw_err)) {
+        init_err += " | Software fallback failed: " + sw_err;
       }
+    }
+  }
 
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        worker_init_done_ = true;
-        worker_init_ok_ = (writer != nullptr);
-        audio_stream_ready_ = audio_ready;
-        if (!worker_init_ok_) {
-          last_error_ = init_err;
-        }
-      }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    worker_init_done_ = true;
+    worker_init_ok_ = (writer != nullptr);
+    audio_stream_ready_ = audio_ready;
+    hardware_encoder_active_ = (writer != nullptr) && hw_active;
+    if (!worker_init_ok_) {
+      last_error_ = init_err;
+    }
+  }
       init_cv_.notify_all();
 
       if (!writer) {
@@ -658,10 +662,13 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
             return;
           }
 
+          const int target_slots =
+              std::clamp(desired_staging_slots_.load(std::memory_order_relaxed),
+                         2, 3);
           const int bw = static_cast<int>(desc.Width);
           const int bh = static_cast<int>(desc.Height);
-          if (staging_[0] == nullptr || staging_width_ != bw ||
-              staging_height_ != bh ||
+          if (staging_[0] == nullptr || staging_slot_count_ != target_slots ||
+              staging_width_ != bw || staging_height_ != bh ||
               staging_format_ != static_cast<int>(desc.Format)) {
             release_staging_textures();
             D3D11_TEXTURE2D_DESC st_desc{};
@@ -673,7 +680,7 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
             st_desc.SampleDesc.Count = 1;
             st_desc.Usage = D3D11_USAGE_STAGING;
             st_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < target_slots; ++i) {
               if (FAILED(device->CreateTexture2D(&st_desc, nullptr,
                                                  &staging_[i]))) {
                 release_staging_textures();
@@ -681,15 +688,17 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
               }
               staging_occupied_[i] = false;
             }
+            staging_slot_count_ = target_slots;
             staging_width_ = bw;
             staging_height_ = bh;
             staging_format_ = static_cast<int>(desc.Format);
             staging_write_idx_ = 0;
           }
 
-          const int w_slot = staging_write_idx_;
-          const int r_slot = (staging_write_idx_ + 1) % 3;
-          staging_write_idx_ = (staging_write_idx_ + 1) % 3;
+          const int slots = std::clamp(staging_slot_count_, 2, 3);
+          const int w_slot = staging_write_idx_ % slots;
+          const int r_slot = (staging_write_idx_ + 1) % slots;
+          staging_write_idx_ = (staging_write_idx_ + 1) % slots;
 
           context->CopyResource(staging_[w_slot], backbuffer.Get());
           staging_pts_[w_slot] = pts_us;
@@ -720,10 +729,16 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
             staging_occupied_[i] = false;
             staging_pts_[i] = -1;
           }
+          staging_slot_count_ = 0;
           staging_width_ = 0;
           staging_height_ = 0;
           staging_format_ = 0;
           staging_write_idx_ = 0;
+        }
+
+        void VideoRecorder::set_desired_staging_slots(int slots) noexcept {
+          desired_staging_slots_.store(std::clamp(slots, 2, 3),
+                                       std::memory_order_relaxed);
         }
 
         void VideoRecorder::on_resize_buffers() noexcept {
@@ -763,6 +778,8 @@ void VideoRecorder::worker_main(std::filesystem::path mp4_path) {
           VideoRecorderStats s;
           s.active = active_.load(std::memory_order_relaxed);
           s.audio_enabled = audio_stream_ready_;
+          s.hardware_h264_active = hardware_encoder_active_;
+          s.queue_depth = queue_.size();
           s.frames_encoded = frames_encoded_;
           s.frames_dropped = frames_dropped_;
           s.audio_frames_encoded = audio_frames_encoded_;

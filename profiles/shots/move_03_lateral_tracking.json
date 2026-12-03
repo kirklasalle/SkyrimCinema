@@ -1,0 +1,80 @@
+{
+    "category":  "moves",
+    "name":  "11 Lateral Truck / Tracking",
+    "description":  "Smooth sideways profile tracking shot sweeping left-to-right past subject.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "action",
+    "selected_rig":  1,
+    "rig_anchor":  "player",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  true,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  40,
+    "initial_focus_distance":  245,
+    "initial_f_stop":  3.5,
+    "take_label":  "11 Lateral Truck / Tracking",
+    "export_filename":  "Shot_11_LateralTracking.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "LATERAL TRACKING SHOT",
+    "lower_third_subtitle":  "40MM PARALLAX TRUCK | WALK-SAFE",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  245,
+                          "f_stop":  3.5,
+                          "switch_rig_index":  -1,
+                          "easing":  "linear"
+                      },
+                      {
+                          "time_sec":  12,
+                          "offset_delta":  [
+                                               480,
+                                               0,
+                                               5
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  40,
+                          "focus_distance":  245,
+                          "f_stop":  3.5,
+                          "switch_rig_index":  -1,
+                          "easing":  "linear"
+                      }
+                  ],
+    "initial_offset":  [
+                           -240,
+                           60,
+                           130
+                       ],
+    "id":  "move_03_lateral_tracking"
+}

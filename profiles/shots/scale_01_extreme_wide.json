@@ -1,0 +1,80 @@
+{
+    "category":  "scale",
+    "name":  "01 Extreme Wide / Establishing (18mm)",
+    "description":  "Ultra-wide 18mm high establishing shot showing full Skyrim landscape and scale.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "landscape",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  18,
+    "initial_focus_distance":  1400,
+    "initial_f_stop":  8,
+    "take_label":  "01 Extreme Wide / Establishing (18mm)",
+    "export_filename":  "Shot_01_ExtremeWide_18mm.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "EXTREME WIDE / ESTABLISHING",
+    "lower_third_subtitle":  "18MM ULTRA-WIDE | F/8.0 DEEP LANDSCAPE",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  18,
+                          "focus_distance":  1400,
+                          "f_stop":  8,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  12,
+                          "offset_delta":  [
+                                               160,
+                                               -100,
+                                               45
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     -2,
+                                                     0,
+                                                     -6
+                                                 ],
+                          "focal_length_mm":  18,
+                          "focus_distance":  1500,
+                          "f_stop":  8,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           -780,
+                           360
+                       ],
+    "id":  "scale_01_extreme_wide"
+}

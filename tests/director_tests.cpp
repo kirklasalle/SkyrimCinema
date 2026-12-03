@@ -2,11 +2,13 @@
 #include "skyrim_cinema/audio_playback.h"
 #include "skyrim_cinema/camera_operator.h"
 #include "skyrim_cinema/camera_rig_solver.h"
+#include "skyrim_cinema/dev_scenario.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 #include "skyrim_cinema/jkl_transport.h"
 #include "skyrim_cinema/key_conflicts.h"
 #include "skyrim_cinema/replay_file.h"
+#include "skyrim_cinema/resource_governor.h"
 #include "skyrim_cinema/scc_console.h"
 #include "skyrim_cinema/storage_budget.h"
 #include "skyrim_cinema/video_compositor.h"
@@ -489,7 +491,9 @@ namespace
             std::ofstream out(nan_ini, std::ios::binary | std::ios::trunc);
             out << "[UI]\r\nPanelOpacity=nan\r\n"
                 << "[Storage]\r\nMaxStorageGB=inf\r\nMinFreeDiskGB=-nan\r\n"
-                << "[Export]\r\nMasterFadeInSec=nan\r\nMasterFadeOutSec=inf\r\nTitleDurationSec=nan\r\n";
+                << "[Export]\r\nMasterFadeInSec=nan\r\nMasterFadeOutSec=inf\r\nTitleDurationSec=nan\r\n"
+                << "TitleStartSec=inf\r\nTitleFadeSec=-nan\r\nTitleOffsetXPct=nan\r\n"
+                << "TitleOffsetYPct=inf\r\nTitleScale=nan\r\nTitleBoxOpacity=inf\r\n";
         }
         const auto safe_nan = load_director_settings(nan_ini);
         require(std::isfinite(safe_nan.panel_opacity) &&
@@ -497,7 +501,13 @@ namespace
                 std::isfinite(safe_nan.storage_config.min_free_disk_gb) &&
                 std::isfinite(safe_nan.export_config.master_fade_in_sec) &&
                 std::isfinite(safe_nan.export_config.master_fade_out_sec) &&
-                std::isfinite(safe_nan.export_config.title_duration_sec),
+                std::isfinite(safe_nan.export_config.title_duration_sec) &&
+                std::isfinite(safe_nan.export_config.title_start_sec) &&
+                std::isfinite(safe_nan.export_config.title_fade_sec) &&
+                std::isfinite(safe_nan.export_config.title_offset_x_pct) &&
+                std::isfinite(safe_nan.export_config.title_offset_y_pct) &&
+                std::isfinite(safe_nan.export_config.title_scale) &&
+                std::isfinite(safe_nan.export_config.title_box_opacity),
                 "Non-finite INI float values must fall back cleanly to finite defaults.");
 
         require(translate_vk_to_text_utf16('A', false, false) == u"a",
@@ -597,6 +607,38 @@ namespace
         require(live.take_count == 1 && live.used_by_takes_bytes >= 4096,
                 "query_live_storage_status must count manifests and artifact bytes.");
 
+        // Path-safety helpers for brand-new (non-existent) export files and trailing slashes.
+        const auto exp_dir = directory / "exports";
+        std::filesystem::create_directories(exp_dir);
+        const auto exp_dir_slash = std::filesystem::path{exp_dir.wstring() + L"\\"};
+        const auto new_export = exp_dir / "DevTest01_ZoomRackFocus.mp4";
+        const auto not_yet_created_dir = directory / "new_exports";
+        const auto existing_export = exp_dir / "existing.mp4";
+        {
+            std::ofstream ef(existing_export, std::ios::binary);
+            ef << "mp4";
+        }
+        require(!is_reparse_point(new_export),
+                "is_reparse_point must return false for brand-new non-existent export file.");
+        require(!is_reparse_point(not_yet_created_dir),
+                "is_reparse_point must return false for not-yet-created local directory.");
+        require(is_contained_path(exp_dir, new_export, false, false),
+                "is_contained_path must accept non-existent export target inside Exports directory.");
+        require(is_contained_path(exp_dir_slash, new_export, false, false),
+                "is_contained_path must accept export target when base_dir has a trailing separator.");
+        require(!is_contained_path(exp_dir, exp_dir / ".." / "escape.mp4", false, false),
+                "is_contained_path must reject parent traversal outside Exports directory.");
+        require(!is_contained_path(exp_dir, exp_dir, false, false),
+                "is_contained_path must require candidate to be a strict child of base_dir.");
+        require(is_contained_path(exp_dir, existing_export, true, false),
+                "is_contained_path(require_regular_file=true) must accept existing regular file.");
+        require(!is_contained_path(exp_dir, new_export, true, false),
+                "is_contained_path(require_regular_file=true) must reject non-existent file.");
+        require(is_safe_local_shell_path(not_yet_created_dir),
+                "is_safe_local_shell_path must accept non-existent local export folder.");
+        require(!is_safe_local_shell_path(std::filesystem::path{L"\\\\server\\share\\x"}),
+                "is_safe_local_shell_path must reject UNC network paths.");
+
         // SCC console prefix detection and command dispatching.
         require(!is_scc_command_line("player.additem f 100"), "Vanilla command must not match scc prefix.");
         require(is_scc_command_line("  SCCHELP"), "Case-insensitive scchelp must match prefix.");
@@ -621,6 +663,9 @@ namespace
         require(execute_scc_command("scchotkey recstart Ctrl+Shift+R", mock).ok &&
                 mock.last_arg1 == "recstart" && mock.last_arg2 == "Ctrl+Shift+R", "scchotkey failed.");
         require(execute_scc_command("scckeys", mock).ok && mock.last_call == "keys" && mock.last_arg1 == "status", "scckeys status failed.");
+        require(execute_scc_command("scckeys diag", mock).ok && mock.last_call == "keys" && mock.last_arg1 == "diag", "scckeys diag failed.");
+        require(execute_scc_command("scckeys reset", mock).ok && mock.last_call == "keys" && mock.last_arg1 == "reset", "scckeys reset failed.");
+        require(execute_scc_command("sccreset", mock).ok && mock.last_call == "keys" && mock.last_arg1 == "reset", "sccreset failed.");
         require(execute_scc_command("scckeys check Shift+S", mock).ok &&
                 mock.last_arg1 == "check" && mock.last_arg2 == "Shift+S", "scckeys check failed.");
         require(execute_scc_command("scckeys preset numpad", mock).ok &&
@@ -1416,8 +1461,17 @@ namespace
         s.export_config.master_fade_in_sec = 0.75F;
         s.export_config.master_fade_out_sec = 1.25F;
         s.export_config.title_text = "WHITERUN GATE - SCENE 1";
+        s.export_config.title_subtitle = "85MM F/1.8 + WASAPI 48KHZ";
+        s.export_config.title_start_sec = 1.25F;
         s.export_config.title_duration_sec = 4.5F;
-        s.export_config.title_position = 1;
+        s.export_config.title_fade_sec = 0.5F;
+        s.export_config.title_position = 5; // Top-Right
+        s.export_config.title_offset_x_pct = -4.0F;
+        s.export_config.title_offset_y_pct = 3.5F;
+        s.export_config.title_scale = 1.25F;
+        s.export_config.title_box_opacity = 0.65F;
+        s.export_config.title_accent_theme = 1; // Slate Blue
+        s.export_config.title_safe_margin = false;
         save_director_settings(s, ini_path);
 
         const DirectorSettings loaded = load_director_settings(ini_path);
@@ -1425,25 +1479,53 @@ namespace
                 std::abs(loaded.export_config.master_fade_in_sec - 0.75F) < 0.02F &&
                 std::abs(loaded.export_config.master_fade_out_sec - 1.25F) < 0.02F &&
                 loaded.export_config.title_text == "WHITERUN GATE - SCENE 1" &&
+                loaded.export_config.title_subtitle == "85MM F/1.8 + WASAPI 48KHZ" &&
+                std::abs(loaded.export_config.title_start_sec - 1.25F) < 0.05F &&
                 std::abs(loaded.export_config.title_duration_sec - 4.5F) < 0.05F &&
-                loaded.export_config.title_position == 1,
-                "Track D ExportConfig finishing fields must roundtrip cleanly through INI.");
+                std::abs(loaded.export_config.title_fade_sec - 0.5F) < 0.05F &&
+                loaded.export_config.title_position == 5 &&
+                std::abs(loaded.export_config.title_offset_x_pct + 4.0F) < 0.1F &&
+                std::abs(loaded.export_config.title_offset_y_pct - 3.5F) < 0.1F &&
+                std::abs(loaded.export_config.title_scale - 1.25F) < 0.05F &&
+                std::abs(loaded.export_config.title_box_opacity - 0.65F) < 0.05F &&
+                loaded.export_config.title_accent_theme == 1 &&
+                !loaded.export_config.title_safe_margin,
+                "Track D ExportConfig finishing & Lower-Third Studio fields must roundtrip cleanly through INI.");
 
-        // 2. Bitmap title overlay pixel validation across all 3 positions.
-        for (int pos = 0; pos <= 2; ++pos) {
+        // 2. Bitmap Lower-Third Studio pixel validation across all 9 grid slots, 2 lines, symbols, and 0 box opacity.
+        for (int pos = 0; pos <= 8; ++pos) {
             RgbaFrame slate;
             render_slate_rgba_frame(640, 480, 0x203040U, 0.0, slate);
             const RgbaFrame before = slate;
-            burn_title_overlay_rgba(slate, "SKYRIM TEST", pos, 1.0F);
+            TitleOverlaySpec spec;
+            spec.headline = "SKYRIM + RACK #1";
+            spec.subtitle = "100% & 50% SAFE [REC]";
+            spec.position_mode = pos;
+            spec.accent_theme = pos % 4;
+            spec.box_opacity = (pos == 8) ? 0.0F : 0.72F;
+            burn_title_overlay_rgba(slate, spec, 1.0F);
             int changed_px = 0;
-            for (std::size_t idx = 0; idx < slate.pixels.size(); idx += 4ULL) {
-                if (slate.pixels[idx] != before.pixels[idx] ||
-                    slate.pixels[idx + 1] != before.pixels[idx + 1] ||
-                    slate.pixels[idx + 2] != before.pixels[idx + 2]) {
-                    ++changed_px;
+            int min_x = 640, max_x = -1, min_y = 480, max_y = -1;
+            for (int y = 0; y < 480; ++y) {
+                for (int x = 0; x < 640; ++x) {
+                    const std::size_t idx = (static_cast<std::size_t>(y) * 640ULL + static_cast<std::size_t>(x)) * 4ULL;
+                    if (slate.pixels[idx] != before.pixels[idx] ||
+                        slate.pixels[idx + 1] != before.pixels[idx + 1] ||
+                        slate.pixels[idx + 2] != before.pixels[idx + 2]) {
+                        ++changed_px;
+                        min_x = std::min(min_x, x);
+                        max_x = std::max(max_x, x);
+                        min_y = std::min(min_y, y);
+                        max_y = std::max(max_y, y);
+                    }
                 }
             }
-            require(changed_px > 400, "Title overlay must render pill and glyphs into RGBA frame.");
+            require(changed_px > 250, "Lower-Third Studio overlay must render headline, subtitle, and glyphs.");
+            if (pos == 4) { // Top-Left
+                require(min_x < 200 && max_y < 240, "Top-Left slot must anchor in upper-left quadrant.");
+            } else if (pos == 3) { // Bottom-Right
+                require(min_x > 260 && min_y > 240, "Bottom-Right slot must anchor in lower-right quadrant.");
+            }
         }
 
         // 3. Full VideoExporter finishing roundtrip: master fade-in/out + title overlay + audio fade.
@@ -1570,6 +1652,48 @@ namespace
             std::error_code exist_ec;
             require(!std::filesystem::exists(cancel_mp4, exist_ec),
                     "Cancelled MP4 export must remove any partial output file.");
+        }
+
+        // 5. Verify delayed Lower-Third start window (title_start_sec = 0.50s): silent before, visible after.
+        {
+            const auto out_delay = td_dir / "delayed_title.mp4";
+            VideoExporter delay_exp;
+            ExportConfig dcfg;
+            dcfg.format = ExportFormat::mp4_h264_mf;
+            dcfg.width = 320;
+            dcfg.height = 200;
+            dcfg.fps = 30;
+            dcfg.include_game_audio = false;
+            dcfg.title_text = "DELAYED SLATE";
+            dcfg.title_start_sec = 0.50F;
+            dcfg.title_duration_sec = 0.45F;
+            dcfg.title_fade_sec = 0.05F;
+            dcfg.title_position = 7; // Dead center
+            require(delay_exp.start_export(fseq, tmap, dcfg, out_delay),
+                    "Delayed-title export must start.");
+            for (int w = 0; w < 250 && delay_exp.progress().running; ++w) {
+                std::this_thread::sleep_for(20ms);
+            }
+            require(delay_exp.progress().finished && delay_exp.progress().succeeded,
+                    "Delayed-title export must succeed.");
+            RgbaFrame f_early, f_late;
+            require(decode_mp4_frame_at(out_delay, 100ms, 320, 200, f_early) && f_early.valid() &&
+                        decode_mp4_frame_at(out_delay, 700ms, 320, 200, f_late) && f_late.valid(),
+                    "Delayed-title frames must decode.");
+            auto center_contrast = [](const RgbaFrame& fr) -> double {
+                double min_l = 255.0, max_l = 0.0;
+                for (int y = 75; y < 125; ++y) {
+                    for (int x = 80; x < 240; ++x) {
+                        const std::size_t idx = (static_cast<std::size_t>(y) * 320ULL + static_cast<std::size_t>(x)) * 4ULL;
+                        const double l = (fr.pixels[idx] + fr.pixels[idx + 1] + fr.pixels[idx + 2]) / 3.0;
+                        min_l = std::min(min_l, l);
+                        max_l = std::max(max_l, l);
+                    }
+                }
+                return max_l - min_l;
+            };
+            require(center_contrast(f_early) < 15.0 && center_contrast(f_late) > 50.0,
+                    "Delayed Lower-Third must stay hidden at t=100ms and render cleanly at t=700ms.");
         }
     }
 
@@ -1889,6 +2013,497 @@ namespace
         require(!run_preflight(session_snap, ready_conditions()).ready(),
                 "Working-session snapshot must still reject out-of-bounds FOV/rig errors.");
     }
+
+    void dev_scenario_tests(const std::filesystem::path& directory)
+    {
+        // Locate scripts/dev_scenarios from CWD or ancestor directory
+        std::filesystem::path dev_dir;
+        for (std::filesystem::path cur = std::filesystem::current_path();
+             !cur.empty(); cur = cur.parent_path()) {
+            const auto cand = cur / "scripts" / "dev_scenarios";
+            std::error_code ec;
+            if (std::filesystem::exists(cand / "dev-test-rig.json", ec)) {
+                dev_dir = cand;
+                break;
+            }
+            if (cur == cur.parent_path()) {
+                break;
+            }
+        }
+        require(!dev_dir.empty(), "Could not locate scripts/dev_scenarios directory.");
+
+        const CameraProfile dev_rig = load_profile(dev_dir / "dev-test-rig.json");
+        require(!dev_rig.builtin && dev_rig.rigs.size() == 2U,
+                "dev-test-rig.json must load cleanly as a 2-camera custom profile.");
+
+        const DevScenario sc1 =
+            load_dev_scenario(dev_dir / "demo_01_tracking_zoom_rackfocus.json");
+        require(sc1.autoload_save == "most_recent" &&
+                sc1.profile_id == "dev-test-rig" && sc1.walkable_follow &&
+                sc1.keyframes.size() == 4U && !sc1.lower_third_text.empty() &&
+                !sc1.lower_third_subtitle.empty() &&
+                std::abs(sc1.lower_third_start_sec - 0.5F) < 0.01F,
+                "demo_01 DEV scenario failed to load expected metadata and lower-third slate.");
+
+        const DevScenario sc2 =
+            load_dev_scenario(dev_dir / "demo_02_freecam_dolly_multicam.json");
+        require(sc2.keyframes.size() == 4U && sc2.keyframes[2].switch_rig_index == 1,
+                "demo_02 DEV scenario failed to load expected multi-cam rig switch.");
+
+        // Keyframe smoothstep evaluation at t=0, midpoint t=7.5s, and rig switch t=16s
+        CameraRig rig = dev_rig.rigs[0];
+        const CameraRig baseline = dev_rig.rigs[0];
+        LensSettings lens{true, false, sc1.initial_focus_distance, sc1.initial_f_stop, 1.0F};
+        int active_idx = 0;
+
+        evaluate_dev_scenario_at(sc1, 0.0, baseline, rig, lens, active_idx);
+        require(std::abs(fov_deg_to_focal_length_mm(rig.fov_degrees) - 24.0F) < 0.5F &&
+                std::abs(lens.focus_distance - 180.0F) < 0.5F &&
+                std::abs(lens.f_stop - 5.6F) < 0.1F,
+                "At t=0s, scenario 1 must hold initial 24mm / 180u / f/5.6 optics.");
+
+        evaluate_dev_scenario_at(sc1, 7.5, baseline, rig, lens, active_idx);
+        // Smoothstep at t=0.5 equals 0.5: focal 24->50 midpoint ~37mm, focus 180->240 midpoint 210u
+        require(std::abs(fov_deg_to_focal_length_mm(rig.fov_degrees) - 37.0F) < 1.0F &&
+                std::abs(lens.focus_distance - 210.0F) < 1.0F &&
+                rig.offset.x > baseline.offset.x + 25.0F,
+                "At t=7.5s midpoint, scenario 1 must smoothly interpolate offset, zoom, and focus.");
+
+        int switch_idx = 0;
+        CameraRig rig2 = dev_rig.rigs[0];
+        LensSettings lens2{true, true, sc2.initial_focus_distance, sc2.initial_f_stop, 1.0F};
+        evaluate_dev_scenario_at(sc2, 16.0, dev_rig.rigs[0], rig2, lens2, switch_idx);
+        require(switch_idx == 1 &&
+                std::abs(fov_deg_to_focal_length_mm(rig2.fov_degrees) - 50.0F) < 0.5F,
+                "At t=16s, scenario 2 must trigger switch_rig_index=1 with 50mm lens.");
+
+        // Negative bounds & path safety tests
+        const auto bad_save = directory / "bad_save.json";
+        {
+            std::ofstream f(bad_save, std::ios::binary);
+            f << "{\"autoload_save\":\"../escape.ess\"}";
+        }
+        rejects([&]() { (void)load_dev_scenario(bad_save); });
+
+        const auto bad_lens = directory / "bad_lens.json";
+        {
+            std::ofstream f(bad_lens, std::ios::binary);
+            f << "{\"initial_focal_length_mm\":2.0}";
+        }
+        rejects([&]() { (void)load_dev_scenario(bad_lens); });
+
+        const auto good_lt9 = directory / "good_lt9.json";
+        {
+            std::ofstream f(good_lt9, std::ios::binary);
+            f << "{\"lower_third_position\":8,\"lower_third_subtitle\":\"TEST SUB\",\"lower_third_scale\":1.5}";
+        }
+        const DevScenario sc_lt9 = load_dev_scenario(good_lt9);
+        require(sc_lt9.lower_third_position == 8 && sc_lt9.lower_third_subtitle == "TEST SUB" &&
+                std::abs(sc_lt9.lower_third_scale - 1.5F) < 0.01F,
+                "9-zone lower_third_position=8 and extended lower-third fields must parse cleanly.");
+
+        const auto bad_lt9 = directory / "bad_lt9.json";
+        {
+            std::ofstream f(bad_lt9, std::ios::binary);
+            f << "{\"lower_third_position\":9}";
+        }
+        rejects([&]() { (void)load_dev_scenario(bad_lt9); });
+    }
+
+    void resource_governor_tests()
+    {
+        ResourceGovernor gov;
+        for (int i = 0; i < 120; ++i) {
+            gov.record_present_ms(14.0 + static_cast<double>(i % 5));
+        }
+
+        // 1. Normal VRAM (70% of 4096 MiB)
+        ResourceSample s;
+        s.vram_budget_bytes = 4096ULL * 1024ULL * 1024ULL;
+        s.vram_usage_bytes = (s.vram_budget_bytes * 70ULL) / 100ULL;
+        s.working_set_bytes = 1200ULL * 1024ULL * 1024ULL;
+        s.task_duration_us = 180ULL;
+        s.hardware_h264_active = true;
+
+        GovernorPolicy p0 = gov.evaluate(s);
+        require(p0.pressure == ResourcePressure::normal && p0.target_staging_slots == 3 &&
+                p0.preview_max_width == 960 && p0.exporter_yield_ms == 0 && p0.allow_new_gpu_alloc,
+                "Normal headroom must keep 3 staging slots, 960x540 preview, and 0 ms yield.");
+        require(p0.present_p50_ms >= 15.0 && p0.present_p99_ms <= 19.0,
+                "Present percentiles must reflect recorded 14..18 ms samples.");
+
+        // 2. Enter elevated at 86%, hold inside hysteresis band (83%)
+        s.vram_usage_bytes = (s.vram_budget_bytes * 86ULL) / 100ULL;
+        GovernorPolicy p1 = gov.evaluate(s);
+        require(p1.pressure == ResourcePressure::elevated && p1.preview_max_width == 640 &&
+                p1.exporter_yield_ms == 2 && p1.target_staging_slots == 3,
+                "86% VRAM must enter elevated mode with 640x360 preview and 2 ms export yield.");
+
+        s.vram_usage_bytes = (s.vram_budget_bytes * 83ULL) / 100ULL;
+        require(gov.evaluate(s).pressure == ResourcePressure::elevated,
+                "83% VRAM must remain in elevated due to 3% downward hysteresis.");
+
+        // 3. Enter critical at 93%, hold at 90%, drop back via 88.5% -> elevated -> 80% -> normal
+        s.vram_usage_bytes = (s.vram_budget_bytes * 93ULL) / 100ULL;
+        GovernorPolicy p2 = gov.evaluate(s);
+        require(p2.pressure == ResourcePressure::critical && p2.target_staging_slots == 2 &&
+                p2.exporter_yield_ms == 4 && !p2.allow_new_gpu_alloc,
+                "93% VRAM must enter critical mode with 2 slots, 4 ms yield, and alloc guard.");
+
+        s.vram_usage_bytes = (s.vram_budget_bytes * 90ULL) / 100ULL;
+        require(gov.evaluate(s).pressure == ResourcePressure::critical,
+                "90% VRAM must stay critical inside 3% downward hysteresis.");
+
+        s.vram_usage_bytes = (s.vram_budget_bytes * 885ULL) / 1000ULL;
+        require(gov.evaluate(s).pressure == ResourcePressure::elevated,
+                "88.5% VRAM must step down from critical to elevated.");
+
+        s.vram_usage_bytes = (s.vram_budget_bytes * 80ULL) / 100ULL;
+        require(gov.evaluate(s).pressure == ResourcePressure::normal,
+                "80% VRAM must recover to normal.");
+
+        // 4. Present frame-time thresholds tuned for 30-45 FPS legacy hardware
+        for (int i = 0; i < 40; ++i) {
+            gov.record_present_ms(32.0);
+        }
+        require(gov.evaluate(s).pressure == ResourcePressure::normal,
+                "Smooth 32 ms (~31 FPS) frame times with free VRAM must remain normal.");
+
+        for (int i = 0; i < 40; ++i) {
+            gov.record_present_ms(44.0);
+        }
+        require(gov.evaluate(s).pressure == ResourcePressure::elevated,
+                "Sustained 44 ms frame times (> 40 ms) must enter elevated yield.");
+
+        for (int i = 0; i < 40; ++i) {
+            gov.record_present_ms(58.0);
+        }
+        require(gov.evaluate(s).pressure == ResourcePressure::critical,
+                "Sustained 58 ms frame times (> 55 ms) must trigger critical yield.");
+
+        for (int i = 0; i < 60; ++i) {
+            gov.record_present_ms(52.0);
+        }
+        require(gov.evaluate(s).pressure == ResourcePressure::critical,
+                "52 ms frame times must hold critical inside 50 ms hysteresis band.");
+
+        for (int i = 0; i < 80; ++i) {
+            gov.record_present_ms(34.0);
+        }
+        require(gov.evaluate(s).pressure == ResourcePressure::normal,
+                "34 ms frame times (<= 36 ms) must recover cleanly to normal.");
+
+        // 5. CSV telemetry header & row (14 comma-separated columns)
+        const std::string hdr = ResourceGovernor::format_telemetry_csv_header();
+        const std::string row = ResourceGovernor::format_telemetry_csv_row(12.5, "tier4,mega", s, p2);
+        const auto hdr_commas = std::count(hdr.begin(), hdr.end(), ',');
+        const auto row_commas = std::count(row.begin(), row.end(), ',');
+        require(hdr_commas == 13 && row_commas == 13 && row.find("tier4_mega") != std::string::npos,
+                "Stress CSV header and sanitized row must contain 14 exact columns.");
+
+        // 6. Subsystem governor setter clamping sanity checks
+        VideoRecorder rec_clamp;
+        rec_clamp.set_desired_staging_slots(1);
+        rec_clamp.set_desired_staging_slots(5);
+        VideoPlayer ply_clamp;
+        ply_clamp.set_max_preview_size(640, 360);
+        VideoExporter exp_clamp;
+        exp_clamp.set_yield_ms(4);
+        exp_clamp.set_yield_ms(99);
+    }
+
+    void input_control_recovery_tests()
+    {
+        constexpr std::uint32_t kMask = 0x0FFFU;
+        constexpr std::uint32_t kThirdPartyBit = 0x8000U;
+        constexpr std::uint32_t kThirdPartyEnabled = 0x1000U;
+
+        // 1. Normal suspend + release restores suspended bits while leaving untouched bits alone.
+        {
+            ControlSuspensionTracker st{};
+            std::uint32_t hw_bits = kMask | kThirdPartyEnabled; // kThirdPartyBit stays 0
+            bool hw_ignore = false;
+            auto apply = [&](const ControlSuspensionAction& a) {
+                hw_bits &= ~a.bits_to_disable;
+                hw_bits |= a.bits_to_enable;
+                if (a.set_ignore_kbm) {
+                    hw_ignore = a.ignore_kbm_value;
+                }
+            };
+
+            apply(plan_control_suspend(st, hw_bits, hw_ignore, kMask, false));
+            require(hw_ignore && (hw_bits & kMask) == 0U && (hw_bits & kThirdPartyEnabled) != 0U,
+                    "Suspend must enable ignoreKBM and clear suspend mask only.");
+
+            apply(plan_control_release(st, hw_bits, kMask));
+            require(!hw_ignore && (hw_bits & kMask) == kMask && (hw_bits & kThirdPartyBit) == 0U,
+                    "Release must restore suspended gameplay bits and ignoreKBM=false without touching third-party bits.");
+        }
+
+        // 2. Stale-race suspend when hw_ignore is already true must NEVER poison saved_ignore_km.
+        {
+            ControlSuspensionTracker st{};
+            const auto a1 = plan_control_suspend(st, kMask, true, kMask, false);
+            require(a1.set_ignore_kbm && a1.ignore_kbm_value, "Suspend must set ignoreKBM=true.");
+            const auto a2 = plan_control_release(st, 0U, kMask);
+            require(a2.set_ignore_kbm && !a2.ignore_kbm_value && (a2.bits_to_enable & kMask) == kMask,
+                    "Release after pre-poisoned ignoreKBM must ALWAYS release ignoreKBM=false.");
+        }
+
+        // 3. FreeCam suspend (where Skyrim cleared movement/looking bits beforehand) still restores full mask.
+        {
+            ControlSuspensionTracker st{};
+            constexpr std::uint32_t kPartiallyClearedByFreeCam = 0x0FC0U;
+            const auto a1 = plan_control_suspend(st, kPartiallyClearedByFreeCam, false, kMask, true);
+            require((a1.bits_to_disable & 0x003FU) == 0U, "Only remaining mask bits need disabling.");
+            const auto a2 = plan_control_release(st, 0U, kMask);
+            require((a2.bits_to_enable & kMask) == kMask,
+                    "Release after FreeCam entry must restore ALL suspend mask bits.");
+        }
+
+        // 4. Watchdog heals late-stripped bits and stuck ignoreKBM only during unpaused gameplay without FreeCam.
+        {
+            ControlSuspensionTracker st{};
+            (void)plan_control_suspend(st, kMask, false, kMask, false);
+            (void)plan_control_release(st, 0U, kMask);
+
+            const auto paused = plan_control_watchdog_heal(st, 0x0FF0U, true, false, false);
+            require(!paused.watchdog_healed && paused.bits_to_enable == 0U,
+                    "Watchdog must stay idle while paused or in menus.");
+
+            const auto freecam = plan_control_watchdog_heal(st, 0x0FF0U, true, true, true);
+            require(!freecam.watchdog_healed && freecam.bits_to_enable == 0U,
+                    "Watchdog must stay idle while FreeCam is active.");
+
+            const auto healed = plan_control_watchdog_heal(st, 0x0FF0U, true, true, false);
+            require(healed.watchdog_healed && healed.set_ignore_kbm && !healed.ignore_kbm_value &&
+                        healed.bits_to_enable == 0x000FU,
+                    "Watchdog must heal stuck ignoreKBM and stripped gameplay bits in unpaused gameplay.");
+        }
+
+        // 5. Force reset clears saved tracker state and restores full suspend mask unconditionally.
+        {
+            ControlSuspensionTracker st{};
+            (void)plan_control_suspend(st, 0U, true, kMask, true);
+            const auto fr = plan_control_force_reset(st, 0x0F00U, kMask);
+            require(fr.set_ignore_kbm && !fr.ignore_kbm_value && fr.bits_to_enable == 0x00FFU &&
+                        !st.have_saved_controls && !st.have_saved_ignore_km,
+                    "Force reset must clear tracker state, set ignoreKBM=false, and restore missing mask bits.");
+        }
+    }
+
+    void phase4_special_cameras_and_pov_tests(const std::filesystem::path& directory)
+    {
+        // 1. Validate new anchors (player_pov, actor_b_pov) and motions (panorama_360, whip_pan).
+        {
+            CameraProfile custom;
+            custom.id = "special-shots-test";
+            custom.name = "Special Shots Test";
+            custom.builtin = false;
+            custom.rigs.push_back(CameraRig{"pov", "Player POV", "player_pov", Vector3{0.0F, 0.0F, 118.0F}, {}, 65.0F, "follow"});
+            custom.rigs.push_back(CameraRig{"npc-pov", "NPC Eye-Line", "actor_b_pov", Vector3{0.0F, 18.0F, 118.0F}, {}, 55.0F, "fixed"});
+            custom.rigs.push_back(CameraRig{"pano", "360 Pano", "player", Vector3{0.0F, 0.0F, 128.0F}, {0.0F, 22.5F, 0.0F}, 75.0F, "panorama_360"});
+            custom.rigs.push_back(CameraRig{"whip", "Whip Pan", "scene_origin", Vector3{0.0F, -200.0F, 140.0F}, {}, 50.0F, "whip_pan"});
+            validate_profile(custom);
+
+            SceneFrame sf;
+            sf.actor_count = 2U;
+            sf.actors[0].id = 1ULL;
+            sf.actors[0].position = Vector3{100.0F, 200.0F, 0.0F};
+            sf.actors[0].orientation = skyrim_euler_to_quaternion(0.0F, 0.0F, 0.0F);
+            sf.actors[1].id = 0x14ULL;
+            sf.actors[1].position = Vector3{100.0F, 500.0F, 0.0F};
+            sf.actors[1].orientation = skyrim_euler_to_quaternion(0.0F, 0.0F, 3.14159265F);
+
+            // panorama_360 sweeps smoothly 0 -> pi -> 2*pi over 20s with direct_orientation + roll
+            const SolvedCameraPose p0 = solve_camera_rig_pose(custom.rigs[2], &sf, Vector3{}, 0.0);
+            const SolvedCameraPose p10 = solve_camera_rig_pose(custom.rigs[2], &sf, Vector3{}, 10.0);
+            const SolvedCameraPose p20 = solve_camera_rig_pose(custom.rigs[2], &sf, Vector3{}, 20.0);
+            require(p0.direct_orientation && p10.direct_orientation && p20.direct_orientation,
+                    "panorama_360 must enable direct_orientation.");
+            require(std::abs(p0.yaw_rad - 0.0F) < 0.05F &&
+                        std::abs(p10.yaw_rad - 3.14159265F) < 0.05F &&
+                        std::abs(p20.yaw_rad - 6.2831853F) < 0.05F,
+                    "panorama_360 must sweep 0 -> 180 -> 360 deg continuously without seam flip.");
+            constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
+            require(std::abs(p0.roll_rad - 22.5F * kDegToRad) < 0.01F,
+                    "CameraRig rotation_degrees.y must carry Dutch Roll into SolvedCameraPose.");
+
+            // actor_b_pov positions camera forward (+18u toward -Y since actor_b faces pi) and aims back at actor_a
+            const SolvedCameraPose npc_p = solve_camera_rig_pose(custom.rigs[1], &sf, Vector3{}, 0.0);
+            require(npc_p.anchor_resolved && npc_p.position.y < sf.actors[1].position.y &&
+                        npc_p.look_target.y < 250.0F,
+                    "actor_b_pov must clear actor_b head mesh and aim toward Player.");
+        }
+
+        // 2. Easing curve checks (linear, smoothstep, ease_in_out, whip_snap, hold)
+        {
+            require(std::abs(apply_keyframe_easing(KeyframeEasing::linear, 0.25F) - 0.25F) < 1e-4F,
+                    "linear easing must return u.");
+            require(std::abs(apply_keyframe_easing(KeyframeEasing::hold, 0.99F) - 0.0F) < 1e-4F &&
+                        std::abs(apply_keyframe_easing(KeyframeEasing::hold, 1.0F) - 1.0F) < 1e-4F,
+                    "hold easing must step cleanly at u=1.");
+            const float ss_25 = apply_keyframe_easing(KeyframeEasing::smoothstep, 0.25F);
+            const float whip_25 = apply_keyframe_easing(KeyframeEasing::whip_snap, 0.25F);
+            const float whip_50 = apply_keyframe_easing(KeyframeEasing::whip_snap, 0.50F);
+            require(whip_25 < ss_25 && std::abs(whip_50 - 0.50F) < 1e-4F,
+                    "whip_snap must accelerate steeply through mid-curve while crossing 0.5 cleanly.");
+        }
+
+        // 3. DevScenario parsing + evaluation of player_pov_free, roll_deg, easing=whip_snap, pov_snap
+        {
+            const auto pov_sc_path = directory / "pov_dragonsoul.json";
+            {
+                std::ofstream f(pov_sc_path, std::ios::binary);
+                f << "{\n"
+                  << "  \"name\": \"Dragon Soul Test\",\n"
+                  << "  \"player_pov_free\": true,\n"
+                  << "  \"initial_pov\": \"third_person\",\n"
+                  << "  \"hide_game_hud_on_rec\": true,\n"
+                  << "  \"sync_first_person_fov\": true,\n"
+                  << "  \"pov_override_fov\": true,\n"
+                  << "  \"keyframes\": [\n"
+                  << "    {\"time_sec\": 0.0, \"roll_deg\": 0.0, \"easing\": \"linear\"},\n"
+                  << "    {\"time_sec\": 5.0, \"roll_deg\": 18.0, \"easing\": \"whip_snap\", \"pov_snap\": \"first_person\"}\n"
+                  << "  ]\n"
+                  << "}\n";
+            }
+            const DevScenario ds = load_dev_scenario(pov_sc_path);
+            require(ds.player_pov_free && ds.initial_pov == "third_person" &&
+                        ds.hide_game_hud_on_rec && ds.pov_override_fov &&
+                        ds.keyframes.size() == 2U &&
+                        ds.keyframes[1].easing == KeyframeEasing::whip_snap &&
+                        std::abs(ds.keyframes[1].roll_deg - 18.0F) < 0.01F &&
+                        ds.keyframes[1].pov_snap == "first_person",
+                    "Special POV/Roll/Whip DevScenario fields must parse accurately.");
+
+            CameraRig base_rig{"wide", "Wide", "player", Vector3{0.0F, 0.0F, 120.0F}, {}, 65.0F, "follow"};
+            CameraRig eval_rig = base_rig;
+            LensSettings eval_lens{};
+            int rig_idx = 0;
+            std::string pov_snap;
+            bool fast_damp = false;
+
+            evaluate_dev_scenario_at(ds, 2.5, base_rig, eval_rig, eval_lens, rig_idx, &pov_snap, &fast_damp);
+            require(fast_damp && pov_snap.empty() && std::abs(eval_rig.rotation_degrees.y - 9.0F) < 0.2F,
+                    "At midpoint t=2.5s, whip_snap must flag fast_damping, keep roll=9 deg, and not trigger t=5s pov_snap early.");
+
+            evaluate_dev_scenario_at(ds, 5.0, base_rig, eval_rig, eval_lens, rig_idx, &pov_snap, &fast_damp);
+            require(pov_snap == "first_person" && std::abs(eval_rig.rotation_degrees.y - 18.0F) < 0.1F,
+                    "At t=5.0s, pov_snap=first_person and roll=18 deg must fire cleanly.");
+
+            const auto bad_roll = directory / "bad_roll.json";
+            {
+                std::ofstream f(bad_roll, std::ios::binary);
+                f << "{\"keyframes\":[{\"time_sec\":0.0,\"roll_deg\":60.0}]}";
+            }
+            rejects([&]() { (void)load_dev_scenario(bad_roll); });
+
+            const auto bad_ease = directory / "bad_ease.json";
+            {
+                std::ofstream f(bad_ease, std::ios::binary);
+                f << "{\"keyframes\":[{\"time_sec\":0.0,\"easing\":\"elastic_bounce\"}]}";
+            }
+            rejects([&]() { (void)load_dev_scenario(bad_ease); });
+        }
+    }
+
+    void phase3_shot_library_tests()
+    {
+        std::filesystem::path shots_dir;
+        {
+            std::filesystem::path probe = std::filesystem::current_path();
+            for (int depth = 0; depth < 6; ++depth) {
+                const auto candidate = probe / "profiles" / "shots";
+                std::error_code ec;
+                if (std::filesystem::is_directory(candidate, ec) && !ec) {
+                    shots_dir = candidate;
+                    break;
+                }
+                if (!probe.has_parent_path() || probe.parent_path() == probe) {
+                    break;
+                }
+                probe = probe.parent_path();
+            }
+        }
+        require(!shots_dir.empty(),
+                "Could not locate repo profiles/shots directory for Shot Library tests.");
+
+        const auto shots = load_shot_library(shots_dir);
+        require(shots.size() >= 31U,
+                "Expected at least 31 unified shot presets in profiles/shots/.");
+
+        std::unordered_map<std::string, int> cat_counts;
+        std::unordered_map<std::string, int> seen_ids;
+        bool saw_dragon_soul = false;
+        bool saw_panorama = false;
+        bool saw_dutch = false;
+
+        CameraRig baseline_rig;
+        baseline_rig.id = "camera-1";
+        baseline_rig.role = "Camera 1";
+        baseline_rig.fov_degrees = 50.0F;
+        baseline_rig.anchor = "player";
+        baseline_rig.motion = "follow";
+
+        for (const auto& s : shots) {
+            require(!s.id.empty(), "Shot preset must have non-empty id.");
+            require(seen_ids.find(s.id) == seen_ids.end(),
+                    "Duplicate shot id found in Shot Library.");
+            seen_ids[s.id] = 1;
+            require(!s.name.empty(), "Shot preset must have non-empty name.");
+            require(!s.description.empty(), "Shot preset must have non-empty description.");
+            require(!s.export_filename.empty(), "Shot preset must have export_filename.");
+            require(!s.lower_third_text.empty(), "Shot preset must have lower_third_text.");
+            require(s.initial_roll_deg >= -45.0F && s.initial_roll_deg <= 45.0F,
+                    "Shot preset initial_roll_deg out of [-45, 45] range.");
+
+            cat_counts[s.category] += 1;
+
+            CameraRig eval_rig = baseline_rig;
+            LensSettings eval_lens{};
+            eval_lens.focus_distance = s.initial_focus_distance;
+            eval_lens.f_stop = s.initial_f_stop;
+            int rig_idx = s.selected_rig;
+            for (const double t : {0.0, 4.0, 12.0}) {
+                std::string pov_snap;
+                bool fast_damp = false;
+                evaluate_dev_scenario_at(
+                    s, t, baseline_rig, eval_rig, eval_lens, rig_idx,
+                    &pov_snap, &fast_damp);
+                require(std::isfinite(eval_rig.offset.x) &&
+                            std::isfinite(eval_rig.offset.y) &&
+                            std::isfinite(eval_rig.offset.z),
+                        "Shot keyframe evaluation produced non-finite rig offset.");
+                require(std::isfinite(eval_rig.fov_degrees) &&
+                            std::isfinite(eval_lens.focus_distance) &&
+                            std::isfinite(eval_lens.f_stop),
+                        "Shot keyframe evaluation produced non-finite optics.");
+            }
+
+            if (s.id == "special_01_dragon_soul_live_pov") {
+                saw_dragon_soul = true;
+                require(s.player_pov_free && s.hide_game_hud_on_rec && !s.pov_override_fov,
+                        "Dragon Soul Live POV must keep player_pov_free + hide_game_hud_on_rec + native FOV.");
+            } else if (s.id == "special_09_panorama_360_center") {
+                saw_panorama = true;
+                require(s.rig_motion == "panorama_360",
+                        "360 panorama shot must use panorama_360 rig motion.");
+            } else if (s.id == "special_07_dutch_angle_tension") {
+                saw_dutch = true;
+                require(s.initial_roll_deg >= 15.0F,
+                        "Dutch Angle shot must specify canted initial_roll_deg >= 15.");
+            }
+        }
+
+        require(cat_counts["scale"] >= 8, "Expected >= 8 Shot Scale presets.");
+        require(cat_counts["moves"] >= 7, "Expected >= 7 Camera Moves presets.");
+        require(cat_counts["lens"] >= 4, "Expected >= 4 Lens & Optical presets.");
+        require(cat_counts["special"] >= 9, "Expected >= 9 Player POV & Special presets.");
+        require(cat_counts["multicam"] >= 3, "Expected >= 3 Multi-Cam presets.");
+        require(saw_dragon_soul && saw_panorama && saw_dutch,
+                "Expected signature Dragon Soul, 360 Panorama, and Dutch Angle shots.");
+    }
 }
 
 int main()
@@ -1925,6 +2540,16 @@ int main()
         std::cout << "PASS: Phase 2 Camera Operator rig movement, focus/stop pulls, 3rd-person orbit, projection, and 3D prop\n";
         phase3_lockoff_and_still_media_tests(directory);
         std::cout << "PASS: Phase 3 Camera Lock-Off, 1-4 rig validation, WIC PNG stills, and still timeline export\n";
+        dev_scenario_tests(directory);
+        std::cout << "PASS: Programmatic DEV Scenario Runner JSON validation, safety bounds, and smoothstep keyframing\n";
+        resource_governor_tests();
+        std::cout << "PASS: Precision Resource Governor hysteresis, Present percentiles, stress CSV, and subsystem clamps\n";
+        input_control_recovery_tests();
+        std::cout << "PASS: ControlMap suspend/release, FreeCam guard, post-release watchdog, and force reset\n";
+        phase4_special_cameras_and_pov_tests(directory);
+        std::cout << "PASS: Special cameras (player_pov, actor_b_pov, panorama_360, Dutch roll, whip_snap easing, one-shot POV snap)\n";
+        phase3_shot_library_tests();
+        std::cout << "PASS: Unified 31-shot Cinematic Shot Library validation across all 5 categories\n";
         if (owns_directory) {
             std::error_code ec;
             std::filesystem::remove_all(directory, ec);

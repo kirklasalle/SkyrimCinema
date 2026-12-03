@@ -5,12 +5,14 @@
 #include "skyrim_cinema/camera_operator.h"
 #include "skyrim_cinema/camera_profiles.h"
 #include "skyrim_cinema/camera_rig_solver.h"
+#include "skyrim_cinema/dev_scenario.h"
 #include "skyrim_cinema/edit_sequence.h"
 #include "skyrim_cinema/hotkey_config.h"
 #include "skyrim_cinema/jkl_transport.h"
 #include "skyrim_cinema/key_conflicts.h"
 #include "skyrim_cinema/preflight.h"
 #include "skyrim_cinema/replay_file.h"
+#include "skyrim_cinema/resource_governor.h"
 #include "skyrim_cinema/scc_console.h"
 #include "skyrim_cinema/storage_budget.h"
 #include "skyrim_cinema/video_compositor.h"
@@ -21,6 +23,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -105,6 +108,9 @@ namespace skyrim_cinema
 
         void set_game_key_bindings(std::vector<GameKeyBinding> bindings);
         void set_controlmap_rescan_callback(std::function<std::vector<GameKeyBinding>()> fn);
+        void set_force_reset_controls_callback(std::function<void(const char*, bool)> fn);
+        void set_request_input_diag_callback(std::function<void()> fn);
+        void notify_controls_reset_toast(const char* source);
 
         /// DX11 capture hook called cleanly BEFORE ImGui overlay compositing.
         void capture_backbuffer_if_recording(
@@ -119,6 +125,22 @@ namespace skyrim_cinema
 
         /// Releases transient GPU staging/preview textures on DXGI ResizeBuffers.
         void on_resize_buffers() noexcept;
+
+        /// Releases idle preview textures when panel, Pop-Out, and Blocking Mode are closed (0 MiB idle VRAM).
+        void release_idle_preview_gpu() noexcept;
+
+        /// Records a DX11 Present frame time delta and updates 1 Hz DXGI resource governor policy.
+        void record_present_frame_ms(double ms) noexcept;
+        void update_resource_telemetry(
+            std::uint64_t vram_usage_bytes,
+            std::uint64_t vram_budget_bytes,
+            std::uint64_t working_set_bytes,
+            std::uint64_t task_duration_us);
+        void configure_stress_telemetry(
+            const std::filesystem::path& csv_path,
+            std::string tier_tag);
+        [[nodiscard]] bool is_popout_monitor_open() const noexcept { return popout_monitor_; }
+        [[nodiscard]] const GovernorPolicy& governor_policy() const noexcept { return governor_policy_; }
 
         /// Advances active recording clock and storage watchdog every frame (even when panel is closed).
         void tick_recording(double delta_seconds);
@@ -141,7 +163,8 @@ namespace skyrim_cinema
         [[nodiscard]] bool is_record_tab_active() const noexcept { return record_tab_active_; }
         [[nodiscard]] bool is_live_camera_blocking_enabled() const noexcept {
             return op_state_.active ||
-                   (live_camera_preview_ && !op_state_.walkable_follow_mode);
+                   (live_camera_preview_ &&
+                    op_state_.camera_mode == PlayableCameraMode::free_rig);
         }
         [[nodiscard]] bool is_live_camera_active_any() const noexcept {
             return op_state_.active || live_camera_preview_;
@@ -161,6 +184,10 @@ namespace skyrim_cinema
         [[nodiscard]] bool is_rebinding_hotkey() const noexcept { return rebind_target_ != RebindTarget::none; }
         bool handle_hotkey_rebind(std::uint32_t vk, bool shift, bool ctrl, bool alt);
         void handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held, bool want_text_input);
+
+        /// Opt-in DEV scenario runner (armed from SKYRIM_CINEMA_DEV_SCENARIO).
+        void arm_dev_scenario(const DevScenario& scenario);
+        void on_game_loaded();
 
         // Recording lifecycle
         bool start_recording(std::string_view label, std::string* out_message = nullptr);
@@ -312,6 +339,8 @@ namespace skyrim_cinema
         void toggle_selected_rig_lock();
         void render_record_live_monitor(std::vector<CameraRig>& rigs);
         [[nodiscard]] std::size_t count_sequence_clips_for_take(std::string_view take_id) const noexcept;
+        void apply_dev_scenario_to_ui();
+        void apply_scenario_settings(const DevScenario& sc, bool arm_motion_on_rec);
         void save_project_file();
         void load_project_file();
         void save_settings_safe(const char* success_message);
@@ -394,6 +423,8 @@ namespace skyrim_cinema
         std::string pending_delete_export_name_;
         bool last_export_was_running_{false};
         char title_overlay_buf_[128]{};
+        char title_subtitle_buf_[128]{};
+        bool show_title_preview_{true};
 
         StorageStatus storage_status_{};
         double storage_poll_accum_{0.0};
@@ -450,6 +481,8 @@ namespace skyrim_cinema
         // Assigned-key conflict analysis & interactive resolution
         std::vector<GameKeyBinding> game_key_bindings_;
         std::function<std::vector<GameKeyBinding>()> rescan_controlmap_fn_;
+        std::function<void(const char*, bool)> force_reset_controls_fn_;
+        std::function<void()> request_input_diag_fn_;
         std::vector<ConflictReport> slot_conflict_reports_;
         PendingConflictPrompt conflict_prompt_{};
 
@@ -529,5 +562,29 @@ namespace skyrim_cinema
         std::filesystem::path bg_active_waveform_path_{};
         std::deque<ScreenshotJob> bg_screenshot_queue_{};
         std::vector<ScreenshotResult> bg_screenshot_results_{};
+        std::filesystem::path bg_stress_csv_path_{};
+        std::vector<std::string> bg_stress_csv_lines_{};
+
+        // Opt-in programmatic DEV scenario runner & Shot Library state
+        std::vector<DevScenario> shot_library_{};
+        int shot_cat_filter_{0}; // 0=All, 1=Scale, 2=Moves, 3=Lens, 4=POV & Special, 5=Multi-Cam
+        int selected_shot_index_{-1};
+        bool dev_scenario_armed_{false};
+        DevScenario dev_scenario_{};
+        bool dev_scenario_applied_{false};
+        std::array<CameraRig, kMaxProfileRigs> dev_rec_baselines_{};
+        bool dev_rec_has_baselines_{false};
+        int pending_one_shot_pov_cmd_{0}; // 0=none, 1=first_person, 2=third_person
+        std::string last_dev_pov_snap_{};
+        bool dev_fast_damping_{false};
+
+        // Precision Resource Governor & Stress Telemetry CSV state
+        ResourceGovernor resource_governor_{};
+        GovernorPolicy governor_policy_{};
+        ResourceSample last_resource_sample_{};
+        std::filesystem::path stress_telemetry_path_{};
+        std::string stress_tier_tag_{"tier0"};
+        bool stress_telemetry_header_written_{false};
+        std::chrono::steady_clock::time_point stress_telemetry_start_{};
     };
 } // namespace skyrim_cinema

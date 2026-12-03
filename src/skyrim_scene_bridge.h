@@ -3,6 +3,7 @@
 #include "skyrim_cinema/camera_operator.h"
 #include "skyrim_cinema/camera_profiles.h"
 #include "skyrim_cinema/camera_rig_solver.h"
+#include "skyrim_cinema/key_conflicts.h"
 #include "skyrim_cinema/replay_file.h"
 
 #include <array>
@@ -34,6 +35,24 @@ struct LiveTelemetrySnapshot {
   std::array<SolvedCameraPose, kMaxProfileRigs> all_rig_poses{};
   std::array<std::string, kMaxProfileRigs> all_rig_ids{};
   float active_subject_distance{220.0F};
+  bool engine_first_person{false};
+  bool engine_third_person{false};
+  bool game_hud_hidden_by_cinema{false};
+  float active_roll_deg{0.0F};
+
+  // Live Input & ControlMap diagnostics
+  bool controlmap_valid{false};
+  bool controlmap_ignore_kbm{false};
+  std::uint32_t controlmap_enabled_bits{0U};
+  std::uint32_t controlmap_missing_bits{0U};
+  std::int8_t text_entry_count{0};
+  bool console_open{false};
+  bool menus_or_paused{false};
+  bool engine_freecam_active{false};
+  bool block_kbm_desired{false};
+  bool controls_suspended_by_cinema{false};
+  std::uint32_t watchdog_heal_count{0U};
+  std::uint32_t manual_reset_count{0U};
 };
 
 /// Game-thread SKSE TaskInterface bridge for Phase 1C actor capture and live
@@ -59,13 +78,18 @@ public:
       const std::array<CameraSlotLockState, kMaxProfileRigs> &slot_locks,
       bool live_cam_active, bool operator_mode_active,
       CameraViewMode operator_view_mode,
-      const ObserverOrbitState &observer_orbit, bool walkable_follow_mode,
+      const ObserverOrbitState &observer_orbit, PlayableCameraMode camera_mode,
+      bool sync_first_person_fov, bool pov_override_fov, float dutch_roll_deg,
+      bool fast_damping, int one_shot_pov_cmd, bool want_hide_game_hud,
       const LensSettings &lens_settings, bool release_live_cam,
       const SceneFrame *replay_frame_override, bool apply_replay_actors,
       const Vector3 &scene_origin, double elapsed_seconds,
       bool poll_typing_state);
 
   void set_ignore_keyboard_mouse_async(bool ignore) noexcept;
+  void force_reset_controls_and_camera_async(const char *source) noexcept;
+  void request_diagnostics_refresh_async() noexcept;
+  void set_dev_autoload_save(std::string save_spec);
   void request_controlmap_rescan(
       std::function<void(std::vector<GameKeyBinding>)> on_complete);
   [[nodiscard]] static std::vector<GameKeyBinding>
@@ -78,17 +102,34 @@ public:
   [[nodiscard]] bool is_typing_active() const noexcept {
     return typing_active_.load(std::memory_order_acquire);
   }
+  [[nodiscard]] std::uint64_t last_task_duration_us() const noexcept {
+    return last_task_duration_us_.load(std::memory_order_acquire);
+  }
   [[nodiscard]] LiveTelemetrySnapshot latest_snapshot() const;
 
 private:
   std::atomic<bool> task_in_flight_{false};
   std::atomic<bool> we_enabled_freecam_{false};
   std::atomic<bool> we_modified_third_person_{false};
+  std::atomic<bool> we_modified_first_person_{false};
   std::atomic<bool> we_overrode_imagespace_{false};
+  std::atomic<bool> we_hid_game_hud_{false};
+  std::atomic<int> pending_pov_cmd_{0};
   std::atomic<bool> typing_active_{false};
   std::atomic<bool> block_kbm_desired_{false};
+  std::atomic<bool> controls_suspended_atomic_{false};
+  std::atomic<bool> watchdog_verify_pending_{false};
+  std::atomic<bool> diag_refresh_requested_{false};
+  std::atomic<std::uint32_t> watchdog_heal_count_{0U};
+  std::atomic<std::uint32_t> manual_reset_count_{0U};
+  std::atomic<bool> dev_autoload_pending_{false};
+  std::atomic<std::uint64_t> last_task_duration_us_{0};
+  std::mutex dev_autoload_mutex_{};
+  std::string dev_autoload_save_{};
   mutable std::mutex snapshot_mutex_{};
   LiveTelemetrySnapshot snapshot_{};
+
+  void sync_controls_and_diag_on_game_thread() noexcept;
 
   // Game-thread-only tracking state (accessed strictly inside AddTask lambdas)
   std::uint64_t last_capture_gen_{0};
@@ -96,11 +137,13 @@ private:
   std::uint64_t prev_location_id_{0};
   Vector3 prev_player_pos_{};
   bool have_prev_sample_{false};
-  bool saved_ignore_km_{false};
-  bool have_saved_ignore_km_{false};
-  bool have_saved_controls_{false};
-  std::uint32_t saved_enabled_controls_{0};
+  ControlSuspensionTracker control_tracker_{};
   float saved_world_fov_{80.0F};
+  float saved_fp_fov_{65.0F};
+  bool have_saved_fp_fov_{false};
+  std::vector<std::pair<void *, float>> actor_scan_scratch_{};
+  std::vector<ReplayActorMeta> meta_scratch_{};
+  std::chrono::steady_clock::time_point last_actor_scan_time_{};
 
   // Walkable 3rd-person follow saved state
   float saved_tp_zoom_offset_{0.0F};

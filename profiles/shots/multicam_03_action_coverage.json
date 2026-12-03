@@ -1,0 +1,93 @@
+{
+    "category":  "multicam",
+    "name":  "31 Action Multi-Rig Dynamic Switch",
+    "description":  "Walk-safe dynamic action sequence jumping across rigs with tightening telephoto finish.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "action",
+    "selected_rig":  0,
+    "rig_anchor":  "",
+    "rig_motion":  "",
+    "initial_roll_deg":  0,
+    "walkable_follow":  true,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  28,
+    "initial_focus_distance":  380,
+    "initial_f_stop":  4,
+    "take_label":  "31 Action Multi-Rig Dynamic Switch",
+    "export_filename":  "Shot_31_MultiCam_Action.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "ACTION MULTI-CAM COVERAGE",
+    "lower_third_subtitle":  "28MM WIDE ACTION -\u003e TELEPHOTO CLOSER",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  3,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  28,
+                          "focus_distance":  380,
+                          "f_stop":  4,
+                          "switch_rig_index":  0,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  4,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  50,
+                          "focus_distance":  240,
+                          "f_stop":  2.8,
+                          "switch_rig_index":  1,
+                          "easing":  "hold"
+                      },
+                      {
+                          "time_sec":  8,
+                          "offset_delta":  [
+                                               55,
+                                               -30,
+                                               10
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     -8
+                                                 ],
+                          "focal_length_mm":  75,
+                          "focus_distance":  210,
+                          "f_stop":  2.4,
+                          "switch_rig_index":  0,
+                          "easing":  "whip_snap"
+                      }
+                  ],
+    "id":  "multicam_03_action_coverage"
+}

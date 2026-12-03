@@ -3,10 +3,16 @@
 #include "skyrim_cinema/video_player.h"
 #include "skyrim_cinema/video_recorder.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <thread>
 
 namespace skyrim_cinema
 {
@@ -260,6 +266,11 @@ namespace skyrim_cinema
         }
     }
 
+    void VideoExporter::set_yield_ms(int yield_ms) noexcept
+    {
+        yield_ms_.store(std::clamp(yield_ms, 0, 25), std::memory_order_relaxed);
+    }
+
     ExportProgress VideoExporter::progress() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -273,6 +284,19 @@ namespace skyrim_cinema
         ExportConfig cfg,
         std::filesystem::path output_path)
     {
+        struct BackgroundIoPriorityGuard {
+            bool bg_mode{false};
+            BackgroundIoPriorityGuard() noexcept {
+                (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                bg_mode = (SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE);
+            }
+            ~BackgroundIoPriorityGuard() {
+                if (bg_mode) {
+                    (void)SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+                }
+            }
+        } io_priority_guard;
+
         const int width = std::clamp(cfg.width, 64, 3840) & ~1;
         const int height = std::clamp(cfg.height, 64, 2160) & ~1;
         const int fps = (cfg.fps == 24 || cfg.fps == 60) ? cfg.fps : 30;
@@ -480,15 +504,30 @@ namespace skyrim_cinema
             // Track D: Title / Lower-Third Burn-In & Master Fade-In/Out Video Envelope
             const double seq_dur_sec = static_cast<double>(sequence.duration().count()) / 1'000'000.0;
             const double frame_t_sec = static_cast<double>(pts_us) / 1'000'000.0;
-            if (!cfg.title_text.empty() && cfg.title_duration_sec > 0.1F &&
-                frame_t_sec <= static_cast<double>(cfg.title_duration_sec)) {
-                const float fade_ramp = 0.35F;
-                const float in_alpha = std::clamp(static_cast<float>(frame_t_sec) / fade_ramp, 0.0F, 1.0F);
-                const float out_alpha = std::clamp(
-                    static_cast<float>(static_cast<double>(cfg.title_duration_sec) - frame_t_sec) / fade_ramp,
-                    0.0F, 1.0F);
+            const double title_start_s = std::clamp(static_cast<double>(cfg.title_start_sec), 0.0, 120.0);
+            const double title_dur_s = static_cast<double>(cfg.title_duration_sec);
+            const double title_end_s = title_start_s + title_dur_s;
+            if (!cfg.title_text.empty() && title_dur_s > 0.1 &&
+                frame_t_sec >= title_start_s && frame_t_sec <= title_end_s) {
+                const float fade_ramp = std::clamp(cfg.title_fade_sec, 0.0F, 3.0F);
+                const float in_alpha = (fade_ramp > 0.01F)
+                    ? std::clamp(static_cast<float>(frame_t_sec - title_start_s) / fade_ramp, 0.0F, 1.0F)
+                    : 1.0F;
+                const float out_alpha = (fade_ramp > 0.01F)
+                    ? std::clamp(static_cast<float>(title_end_s - frame_t_sec) / fade_ramp, 0.0F, 1.0F)
+                    : 1.0F;
                 const float t_alpha = std::min(in_alpha, out_alpha);
-                burn_title_overlay_rgba(final_frame, cfg.title_text, cfg.title_position, t_alpha);
+                TitleOverlaySpec spec;
+                spec.headline = cfg.title_text;
+                spec.subtitle = cfg.title_subtitle;
+                spec.position_mode = cfg.title_position;
+                spec.offset_x_pct = cfg.title_offset_x_pct;
+                spec.offset_y_pct = cfg.title_offset_y_pct;
+                spec.scale = cfg.title_scale;
+                spec.box_opacity = cfg.title_box_opacity;
+                spec.accent_theme = cfg.title_accent_theme;
+                spec.safe_margin = cfg.title_safe_margin;
+                burn_title_overlay_rgba(final_frame, spec, t_alpha);
             }
 
             float master_vid_gain = 1.0F;
@@ -567,10 +606,25 @@ namespace skyrim_cinema
                 }
             }
 
-            std::lock_guard<std::mutex> lock(mutex_);
-            progress_.current_frame = f + 1;
-            progress_.message =
-                "Rendering frame " + std::to_string(f + 1) + " / " + std::to_string(total_frames);
+            if (mux_audio && audio_cursor_idx > 0U && audio_cursor_idx <= audio_spans.size()) {
+                for (std::size_t done_i = 0; done_i < audio_cursor_idx; ++done_i) {
+                    if (!audio_spans[done_i].pcm_48k_stereo.empty()) {
+                        std::vector<std::int16_t>{}.swap(audio_spans[done_i].pcm_48k_stereo);
+                    }
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                progress_.current_frame = f + 1;
+                progress_.message =
+                    "Rendering frame " + std::to_string(f + 1) + " / " + std::to_string(total_frames);
+            }
+
+            const int yield_ms = yield_ms_.load(std::memory_order_relaxed);
+            if (yield_ms > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(yield_ms));
+            }
         }
 
         if (cfg.format == ExportFormat::mp4_h264_mf) {

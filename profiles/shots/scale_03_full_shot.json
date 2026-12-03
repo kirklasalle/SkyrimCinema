@@ -1,0 +1,80 @@
+{
+    "category":  "scale",
+    "name":  "03 Full Shot Head-to-Toe (35mm)",
+    "description":  "35mm cinema prime framing the character full-body head to boots cleanly grounded.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "exploration",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "follow",
+    "initial_roll_deg":  0,
+    "walkable_follow":  true,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  false,
+    "lens_fx_enabled":  true,
+    "auto_focus":  false,
+    "initial_focal_length_mm":  35,
+    "initial_focus_distance":  280,
+    "initial_f_stop":  4,
+    "take_label":  "03 Full Shot Head-to-Toe (35mm)",
+    "export_filename":  "Shot_03_FullShot_35mm.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "FULL SHOT (FS)",
+    "lower_third_subtitle":  "35MM CINEMA PRIME | HEAD-TO-TOE",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  280,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      },
+                      {
+                          "time_sec":  10,
+                          "offset_delta":  [
+                                               35,
+                                               20,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     -4
+                                                 ],
+                          "focal_length_mm":  35,
+                          "focus_distance":  260,
+                          "f_stop":  4,
+                          "switch_rig_index":  -1,
+                          "easing":  "smoothstep"
+                      }
+                  ],
+    "initial_offset":  [
+                           45,
+                           -255,
+                           125
+                       ],
+    "id":  "scale_03_full_shot"
+}

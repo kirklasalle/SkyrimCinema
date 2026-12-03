@@ -1,0 +1,80 @@
+{
+    "category":  "moves",
+    "name":  "15 360-Deg Hero Orbit",
+    "description":  "Continuous orbital dolly circling the Dragonborn in dramatic armor lighting.",
+    "autoload_save":  "most_recent",
+    "profile_id":  "showcase",
+    "selected_rig":  0,
+    "rig_anchor":  "player",
+    "rig_motion":  "orbit",
+    "initial_roll_deg":  0,
+    "walkable_follow":  false,
+    "player_pov_free":  false,
+    "initial_pov":  "",
+    "hide_game_hud_on_rec":  true,
+    "sync_first_person_fov":  true,
+    "pov_override_fov":  false,
+    "live_camera_preview":  true,
+    "lens_fx_enabled":  true,
+    "auto_focus":  true,
+    "initial_focal_length_mm":  38,
+    "initial_focus_distance":  230,
+    "initial_f_stop":  2.8,
+    "take_label":  "15 360-Deg Hero Orbit",
+    "export_filename":  "Shot_15_Hero360Orbit.mp4",
+    "resolution":  "1080p",
+    "master_fade_in_sec":  0.5,
+    "master_fade_out_sec":  0.75,
+    "lower_third_text":  "360-DEG HERO ORBIT",
+    "lower_third_subtitle":  "CONTINUOUS RIG ORBIT | 38MM F/2.8",
+    "lower_third_start_sec":  0.35,
+    "lower_third_duration_sec":  4.5,
+    "lower_third_fade_sec":  0.35,
+    "lower_third_position":  0,
+    "lower_third_accent_theme":  0,
+    "auto_queue_take_to_timeline":  true,
+    "keyframes":  [
+                      {
+                          "time_sec":  0,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               0
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  38,
+                          "focus_distance":  230,
+                          "f_stop":  2.8,
+                          "switch_rig_index":  -1,
+                          "easing":  "linear"
+                      },
+                      {
+                          "time_sec":  14,
+                          "offset_delta":  [
+                                               0,
+                                               0,
+                                               15
+                                           ],
+                          "rotation_delta_deg":  [
+                                                     0,
+                                                     0,
+                                                     0
+                                                 ],
+                          "focal_length_mm":  42,
+                          "focus_distance":  235,
+                          "f_stop":  2.4,
+                          "switch_rig_index":  -1,
+                          "easing":  "linear"
+                      }
+                  ],
+    "initial_offset":  [
+                           0,
+                           -230,
+                           138
+                       ],
+    "id":  "move_07_hero_360_orbit"
+}

@@ -359,6 +359,12 @@ namespace skyrim_cinema
         release_dx11_resources();
     }
 
+    void VideoPlayer::set_max_preview_size(int max_w, int max_h) noexcept
+    {
+        max_preview_w_.store(std::clamp(max_w, 320, 960), std::memory_order_relaxed);
+        max_preview_h_.store(std::clamp(max_h, 180, 540), std::memory_order_relaxed);
+    }
+
     void VideoPlayer::request_frame(const PreviewFrameRequest& req)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -468,10 +474,13 @@ namespace skyrim_cinema
                 continue;
             }
 
+            const int cur_max_w = max_preview_w_.load(std::memory_order_relaxed);
+            const int cur_max_h = max_preview_h_.load(std::memory_order_relaxed);
+
             RgbaFrame primary_frame;
             bool primary_ok = false;
             if (!req.primary_mp4.empty()) {
-                primary_ok = primary_slot.decode_at(req.primary_mp4, req.primary_time, 960, 540, primary_frame);
+                primary_ok = primary_slot.decode_at(req.primary_mp4, req.primary_time, cur_max_w, cur_max_h, primary_frame);
             } else {
                 primary_slot.reset();
             }
@@ -498,7 +507,7 @@ namespace skyrim_cinema
                 (req.transition == TransitionType::cross_dissolve ||
                  req.transition == TransitionType::wipe_left ||
                  req.transition == TransitionType::wipe_right)) {
-                if (partner_slot.decode_at(req.partner_mp4, req.partner_time, 960, 540, partner_frame)) {
+                if (partner_slot.decode_at(req.partner_mp4, req.partner_time, cur_max_w, cur_max_h, partner_frame)) {
                     if (req.partner_u0 > 0.001F || req.partner_v0 > 0.001F ||
                         req.partner_u1 < 0.999F || req.partner_v1 < 0.999F) {
                         crop_and_scale_rgba_frame(

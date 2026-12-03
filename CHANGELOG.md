@@ -2,6 +2,29 @@
 
 All notable changes to **Skyrim Cinema** (`SkyrimCinema.dll` for Skyrim SE/AE `1.7.104.0` / SKSE64 `2.3.1`) are documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Unified 31-Shot Cinematic Shot Library (`profiles/shots/*.json`):**
+  - Integrated 31 self-contained cinematic presets across 5 categories (**Scale** EWS→ECU, **Moves** Dolly/Truck/Crane/360° Orbit, **Lens & Optical** Vertigo Contra-Zoom/Rack Focus/Crash Zoom/f1.4 Bokeh, **Player POV & Special**, and **Multi-Cam Coverage**) loaded once at startup into the **Record** tab (`Cinematic Shot Library (31 Shots)`) with 1-click **`Load Shot`**, **`Arm Move on Rec`**, **`Disarm Move`**, and **`Reload`**.
+  - Upgraded `scripts/run_dev_scenario.bat` with `--list`, `--shot <#|id>`, `--menu`, and interactive categorized shot selection alongside `--stress-telemetry` and `--check-only`.
+- **Player POV (`1st/3rd Free`) & Special Cameras (`camera_operator.h`, `camera_rig_solver.cpp`, `skyrim_scene_bridge.cpp`):**
+  - Added 3-mode playable camera selector (`Free 3D`, `3rd Follow`, and **`Player POV (1st/3rd Free)`** — including `#20 Dragon Soul Live`) that preserves Skyrim's native `F` 1st/3rd toggle, scroll-wheel zoom-out, overhead spin, and crane-down motion while recording cleanly.
+  - Added **`Hide Game HUD on Rec`** (`RE::UI::ShowMenus`), safe dual-FOV (`worldFOV` + clamped `firstPersonFOV [55°, 95°]`), gaze-cone **Auto-Focus**, **`actor_b_pov`** (NPC Eye-Line POV), **`panorama_360`**, **`whip_pan`**, live **Dutch Angle Roll (`[-45°, +45°]`)**, and **`KeyframeEasing`** (`smoothstep`, `linear`, `ease_in_out`, `whip_snap`, `hold`).
+- **Real-Time Live Mid-Take Lens Pulling:**
+  - Dynamically pull focal lengths (`8mm–200mm`), Focus Pull, T-stop, and Dutch Roll live while recording (`Shift+Ctrl+Z/F/V + Scroll` or Record tab sliders) — verified at `0` dropped frames across `2,057` frames (`01:27.02` + `4,175,520` WASAPI audio frames) on `#15 360-Deg Hero Orbit`.
+- **Lower-Third Broadcast Studio (`video_compositor.h/.cpp`, `director_ui.cpp`):**
+  - Added 9-point placement grid, X/Y % nudging, `Start / Duration / Fade` timing window, 2-line headline + subtitle burn-in, scale, box opacity, 4 accent themes, expanded ASCII bitmap glyphs, and live NLE Monitor preview.
+- **Precision Resource Governor, Input Recovery & Stress Telemetry (`resource_governor.h/.cpp`, `key_conflicts.h/.cpp`, `scripts/analyze_stress_telemetry.ps1`):**
+  - Added 1 Hz DXGI VRAM/Present/Task telemetry logging (`--stress-telemetry [tier_tag]`), hysteresis governance tuned for 4C/4T + 4 GB VRAM hardware (`NORMAL`/`ELEVATED`/`CRITICAL`, Idle-Zero preview release), and `scripts/analyze_stress_telemetry.ps1` automated scorecard generator.
+  - Added `ControlSuspensionTracker` state machine, post-release gameplay watchdog, Settings Input Diagnostics + `Reset Keys`, `sccreset` / `scckeys diag|reset`, and global **`Ctrl+Shift+F12`** Emergency Panic Reset.
+- **Programmatic DEV Scenario Runner (`dev_scenario.h/.cpp`, `scripts/run_dev_scenario.bat`):**
+  - Opt-in JSON scenario arming (`most_recent` autoload, timed camera/lens keyframes, auto timeline queueing, and lower-third configuration) + `DevTest01_ZoomRackFocus` showcase.
+
+### Fixed
+- **Custom & Default Export Path Containment (`storage_budget.cpp`):** Fixed `is_reparse_point` under MSVC STL where `symlink_status(nonexistent, ec)` returned `ERROR_FILE_NOT_FOUND` on first-time MP4 exports, preventing false `"Refused export target outside Exports directory"` errors.
+- **Batch Preflight Quoting (`launch_and_test_skyrim_cinema.bat`, `scripts/run_dev_scenario.bat`):** Fixed `EnableDelayedExpansion` stripping `!` inside inline PowerShell and fixed delayed-expansion parse issues in telemetry directory creation.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

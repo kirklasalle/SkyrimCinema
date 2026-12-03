@@ -1,0 +1,63 @@
+{
+  "name": "DEV Demo 01 - Tracking 24mm to 85mm Zoom & Rack Focus",
+  "autoload_save": "most_recent",
+  "profile_id": "dev-test-rig",
+  "profile_file": "dev-test-rig.json",
+  "selected_rig": 0,
+  "walkable_follow": true,
+  "live_camera_preview": false,
+  "lens_fx_enabled": true,
+  "auto_focus": false,
+  "initial_focal_length_mm": 24.0,
+  "initial_focus_distance": 180.0,
+  "initial_f_stop": 5.6,
+  "take_label": "DEV_01_Zoom_RackFocus",
+  "export_filename": "DevTest01_ZoomRackFocus.mp4",
+  "resolution": "1080p",
+  "master_fade_in_sec": 1.0,
+  "master_fade_out_sec": 1.0,
+  "lower_third_text": "DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus",
+  "lower_third_subtitle": "SKY-CINEMA DEV RIG | 1080P30 + WASAPI 48KHZ",
+  "lower_third_start_sec": 0.5,
+  "lower_third_duration_sec": 4.0,
+  "lower_third_position": 0,
+  "auto_queue_take_to_timeline": true,
+  "keyframes": [
+    {
+      "time_sec": 0.0,
+      "offset_delta": [0.0, 0.0, 0.0],
+      "rotation_delta_deg": [0.0, 0.0, 0.0],
+      "focal_length_mm": 24.0,
+      "focus_distance": 180.0,
+      "f_stop": 5.6,
+      "switch_rig_index": 0
+    },
+    {
+      "time_sec": 15.0,
+      "offset_delta": [55.0, 35.0, 10.0],
+      "rotation_delta_deg": [0.0, 0.0, 8.0],
+      "focal_length_mm": 50.0,
+      "focus_distance": 240.0,
+      "f_stop": 2.8,
+      "switch_rig_index": -1
+    },
+    {
+      "time_sec": 30.0,
+      "offset_delta": [110.0, 75.0, 18.0],
+      "rotation_delta_deg": [2.0, 0.0, 14.0],
+      "focal_length_mm": 85.0,
+      "focus_distance": 320.0,
+      "f_stop": 1.8,
+      "switch_rig_index": -1
+    },
+    {
+      "time_sec": 45.0,
+      "offset_delta": [0.0, 0.0, 0.0],
+      "rotation_delta_deg": [0.0, 0.0, 0.0],
+      "focal_length_mm": 35.0,
+      "focus_distance": 200.0,
+      "f_stop": 4.0,
+      "switch_rig_index": -1
+    }
+  ]
+}

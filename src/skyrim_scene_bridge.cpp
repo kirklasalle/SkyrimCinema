@@ -16,11 +16,6 @@
 namespace skyrim_cinema {
 namespace {
 
-struct ActorDistPair {
-  RE::Actor *actor{nullptr};
-  float dist_sq{0.0F};
-};
-
 // File-local static storage so ImageSpaceManager::overrideBaseData never
 // points into freed heap memory if shutdown races with an active override.
 RE::ImageSpaceBaseData s_custom_is_base{};
@@ -77,6 +72,53 @@ void restore_third_person_state(
   we_modified_third_person.store(false, std::memory_order_release);
 }
 
+void restore_first_person_fov(RE::PlayerCamera *cam,
+                              std::atomic<bool> &we_modified_first_person,
+                              bool &have_saved_fp_fov, float saved_fp_fov,
+                              float saved_world_fov) noexcept {
+  if (!we_modified_first_person.load(std::memory_order_acquire) ||
+      cam == nullptr) {
+    return;
+  }
+  if (have_saved_fp_fov && saved_fp_fov >= 10.0F && saved_fp_fov <= 140.0F) {
+    cam->GetRuntimeData().firstPersonFOV = saved_fp_fov;
+  }
+  if (saved_world_fov >= 10.0F && saved_world_fov <= 140.0F) {
+    cam->GetRuntimeData().worldFOV = saved_world_fov;
+  }
+  have_saved_fp_fov = false;
+  we_modified_first_person.store(false, std::memory_order_release);
+}
+
+void restore_game_hud_if_hidden(RE::UI *ui,
+                                std::atomic<bool> &we_hid_game_hud) noexcept {
+  if (we_hid_game_hud.exchange(false, std::memory_order_acq_rel) &&
+      ui != nullptr) {
+    ui->ShowMenus(true);
+  }
+}
+
+void apply_dutch_roll_to_camera(RE::PlayerCamera *cam,
+                                float roll_deg) noexcept {
+  const float clamped = std::clamp(roll_deg, -45.0F, 45.0F);
+  if (cam == nullptr || cam->cameraRoot == nullptr ||
+      std::abs(clamped) < 0.05F) {
+    return;
+  }
+  constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
+  const float rad = clamped * kDegToRad;
+  const float cr = std::cos(rad);
+  const float sr = std::sin(rad);
+  RE::NiMatrix3 roll_mat;
+  roll_mat.entry[0][0] = cr;
+  roll_mat.entry[0][2] = sr;
+  roll_mat.entry[1][1] = 1.0F;
+  roll_mat.entry[2][0] = -sr;
+  roll_mat.entry[2][2] = cr;
+  cam->cameraRoot->local.rotate = cam->cameraRoot->local.rotate * roll_mat;
+  cam->cameraRoot->world.rotate = cam->cameraRoot->world.rotate * roll_mat;
+}
+
 constexpr std::uint32_t kSuspendControlMask =
     static_cast<std::uint32_t>(RE::UserEvents::USER_EVENT_FLAG::kMovement) |
     static_cast<std::uint32_t>(RE::UserEvents::USER_EVENT_FLAG::kLooking) |
@@ -90,52 +132,42 @@ constexpr std::uint32_t kSuspendControlMask =
     static_cast<std::uint32_t>(RE::UserEvents::USER_EVENT_FLAG::kJumping) |
     static_cast<std::uint32_t>(RE::UserEvents::USER_EVENT_FLAG::kVATS);
 
-void apply_control_suspension(bool suspend, bool &have_saved_ignore_km,
-                              bool &saved_ignore_km, bool &have_saved_controls,
-                              std::uint32_t &saved_controls) noexcept {
-  auto *control_map = RE::ControlMap::GetSingleton();
+void apply_control_action(RE::ControlMap *control_map,
+                          const ControlSuspensionAction &action) noexcept {
   if (control_map == nullptr) {
     return;
   }
-  auto &data = control_map->GetRuntimeData();
-  if (suspend) {
-    if (!have_saved_ignore_km) {
-      saved_ignore_km = data.ignoreKeyboardMouse;
-      have_saved_ignore_km = true;
-    }
-    if (!have_saved_controls) {
-      saved_controls = data.enabledControls.underlying();
-      have_saved_controls = true;
-    }
-    data.ignoreKeyboardMouse = true;
-    const std::uint32_t cur_bits = data.enabledControls.underlying();
-    const std::uint32_t to_disable = cur_bits & kSuspendControlMask;
-    if (to_disable != 0U) {
-      control_map->ToggleControls(
-          static_cast<RE::UserEvents::USER_EVENT_FLAG>(to_disable), false);
-    }
-  } else {
-    if (have_saved_controls) {
-      const std::uint32_t cur_bits = data.enabledControls.underlying();
-      const std::uint32_t to_enable =
-          (saved_controls & ~cur_bits) & kSuspendControlMask;
-      const std::uint32_t to_disable =
-          (cur_bits & ~saved_controls) & kSuspendControlMask;
-      if (to_enable != 0U) {
-        control_map->ToggleControls(
-            static_cast<RE::UserEvents::USER_EVENT_FLAG>(to_enable), true);
-      }
-      if (to_disable != 0U) {
-        control_map->ToggleControls(
-            static_cast<RE::UserEvents::USER_EVENT_FLAG>(to_disable), false);
-      }
-      have_saved_controls = false;
-    }
-    if (have_saved_ignore_km) {
-      data.ignoreKeyboardMouse = saved_ignore_km;
-      have_saved_ignore_km = false;
-    }
+  if (action.bits_to_disable != 0U) {
+    control_map->ToggleControls(
+        static_cast<RE::UserEvents::USER_EVENT_FLAG>(action.bits_to_disable),
+        false);
   }
+  if (action.bits_to_enable != 0U) {
+    control_map->ToggleControls(
+        static_cast<RE::UserEvents::USER_EVENT_FLAG>(action.bits_to_enable),
+        true);
+  }
+  if (action.set_ignore_kbm) {
+    control_map->GetRuntimeData().ignoreKeyboardMouse = action.ignore_kbm_value;
+  }
+}
+
+[[nodiscard]] bool is_gameplay_unpaused_no_menus(
+    RE::UI *ui, bool console_open, std::int8_t text_entry) noexcept {
+  // Never check !ui->IsShowingMenus(): Skyrim SE keeps HUD menus open in gameplay.
+  const bool blocked =
+      (ui == nullptr) || ui->GameIsPaused() || ui->IsApplicationMenuOpen() ||
+      ui->IsItemMenuOpen() || ui->IsModalMenuOpen() ||
+      ui->IsMenuOpen("Loading Menu") || ui->IsMenuOpen("Main Menu") ||
+      ui->IsMenuOpen("Dialogue Menu") || ui->IsMenuOpen("Crafting Menu") ||
+      ui->IsMenuOpen("Lockpicking Menu") || ui->IsMenuOpen("RaceSex Menu") ||
+      ui->IsMenuOpen("Sleep/Wait Menu") || ui->IsMenuOpen("MapMenu") ||
+      ui->IsMenuOpen("TweenMenu") || ui->IsMenuOpen("FavoritesMenu") ||
+      ui->IsMenuOpen("Journal Menu") || ui->IsMenuOpen("Book Menu") ||
+      ui->IsMenuOpen("ContainerMenu") || ui->IsMenuOpen("BarterMenu") ||
+      ui->IsMenuOpen("GiftMenu") || ui->IsMenuOpen("MessageBoxMenu") ||
+      console_open;
+  return !blocked && (text_entry == 0);
 }
 
 } // namespace
@@ -181,27 +213,228 @@ SkyrimSceneBridge::collect_live_control_map_on_game_thread() {
   return bindings;
 }
 
+void SkyrimSceneBridge::sync_controls_and_diag_on_game_thread() noexcept {
+  auto *control_map = RE::ControlMap::GetSingleton();
+  auto *cam = RE::PlayerCamera::GetSingleton();
+  auto *ui = RE::UI::GetSingleton();
+
+  const bool want_suspend = block_kbm_desired_.load(std::memory_order_acquire);
+  const bool engine_freecam = (cam != nullptr) && cam->IsInFreeCameraMode();
+  const bool console_open = (ui != nullptr) && ui->IsMenuOpen("Console");
+
+  std::int8_t text_entry = 0;
+  bool cm_valid = false;
+  bool cur_ignore = false;
+  std::uint32_t cur_bits = 0U;
+
+  if (control_map != nullptr) {
+    cm_valid = true;
+    const auto &data = control_map->GetRuntimeData();
+    text_entry = data.textEntryCount;
+    cur_ignore = data.ignoreKeyboardMouse;
+    cur_bits = data.enabledControls.underlying();
+  }
+
+  typing_active_.store((text_entry > 0 || console_open),
+                       std::memory_order_release);
+  const bool gameplay_ok =
+      is_gameplay_unpaused_no_menus(ui, console_open, text_entry);
+
+  if (control_map != nullptr) {
+    if (want_suspend) {
+      const ControlSuspensionAction action = plan_control_suspend(
+          control_tracker_, cur_bits, cur_ignore, kSuspendControlMask,
+          engine_freecam);
+      apply_control_action(control_map, action);
+    } else if (control_tracker_.have_saved_controls ||
+               control_tracker_.have_saved_ignore_km) {
+      const ControlSuspensionAction action =
+          plan_control_release(control_tracker_, cur_bits, kSuspendControlMask);
+      apply_control_action(control_map, action);
+    } else {
+      const ControlSuspensionAction action = plan_control_watchdog_heal(
+          control_tracker_, cur_bits, cur_ignore, gameplay_ok, engine_freecam);
+      if (action.watchdog_healed) {
+        apply_control_action(control_map, action);
+        watchdog_heal_count_.fetch_add(1U, std::memory_order_relaxed);
+        SKSE::log::warn(
+            "[InputWatchdog] Self-healed ControlMap (ignoreKBM={}, "
+            "re-enabled=0x{:08X}, prevEnabled=0x{:08X}).",
+            cur_ignore, action.bits_to_enable, cur_bits);
+      }
+    }
+
+    const auto &after = control_map->GetRuntimeData();
+    cur_ignore = after.ignoreKeyboardMouse;
+    cur_bits = after.enabledControls.underlying();
+    text_entry = after.textEntryCount;
+  }
+
+  const bool suspended_now = control_tracker_.have_saved_controls ||
+                             control_tracker_.have_saved_ignore_km;
+  controls_suspended_atomic_.store(suspended_now, std::memory_order_release);
+  watchdog_verify_pending_.store(
+      control_tracker_.post_release_verify_ticks > 0,
+      std::memory_order_release);
+
+  {
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    snapshot_.controlmap_valid = cm_valid;
+    snapshot_.controlmap_ignore_kbm = cur_ignore;
+    snapshot_.controlmap_enabled_bits = cur_bits;
+    snapshot_.controlmap_missing_bits =
+        cm_valid ? (kSuspendControlMask & ~cur_bits) : 0U;
+    snapshot_.text_entry_count = text_entry;
+    snapshot_.console_open = console_open;
+    snapshot_.menus_or_paused = !gameplay_ok;
+    snapshot_.engine_freecam_active = engine_freecam;
+    snapshot_.engine_first_person =
+        (cam != nullptr) && cam->IsInFirstPerson();
+    snapshot_.engine_third_person =
+        (cam != nullptr) && cam->IsInThirdPerson();
+    snapshot_.game_hud_hidden_by_cinema =
+        we_hid_game_hud_.load(std::memory_order_relaxed);
+    snapshot_.block_kbm_desired = want_suspend;
+    snapshot_.controls_suspended_by_cinema = suspended_now;
+    snapshot_.watchdog_heal_count =
+        watchdog_heal_count_.load(std::memory_order_relaxed);
+    snapshot_.manual_reset_count =
+        manual_reset_count_.load(std::memory_order_relaxed);
+  }
+}
+
 void SkyrimSceneBridge::set_ignore_keyboard_mouse_async(bool ignore) noexcept {
   block_kbm_desired_.store(ignore, std::memory_order_release);
   try {
     if (const auto *task_if = SKSE::GetTaskInterface(); task_if != nullptr) {
-      task_if->AddTask([this, alive = alive_, ignore]() {
+      task_if->AddTask([this, alive = alive_]() {
         if (!alive || !alive->load(std::memory_order_acquire)) {
           return;
         }
         try {
-          apply_control_suspension(ignore, have_saved_ignore_km_,
-                                   saved_ignore_km_, have_saved_controls_,
-                                   saved_enabled_controls_);
+          sync_controls_and_diag_on_game_thread();
         } catch (const std::exception &error) {
-          SKSE::log::error("ControlMap ignoreKeyboardMouse error: {}",
-                           error.what());
+          SKSE::log::error("ControlMap sync error: {}", error.what());
         } catch (...) {
         }
       });
     }
   } catch (...) {
   }
+}
+
+void SkyrimSceneBridge::force_reset_controls_and_camera_async(
+    const char *source) noexcept {
+  block_kbm_desired_.store(false, std::memory_order_release);
+  const std::string src_str =
+      (source != nullptr && source[0] != '\0') ? std::string{source}
+                                               : std::string{"ManualReset"};
+  try {
+    if (const auto *task_if = SKSE::GetTaskInterface(); task_if != nullptr) {
+      task_if->AddTask([this, alive = alive_, src_str]() {
+        if (!alive || !alive->load(std::memory_order_acquire)) {
+          return;
+        }
+        try {
+          auto *control_map = RE::ControlMap::GetSingleton();
+          auto *cam = RE::PlayerCamera::GetSingleton();
+          auto *ui = RE::UI::GetSingleton();
+
+          const bool before_freecam =
+              (cam != nullptr) && cam->IsInFreeCameraMode();
+          bool before_ignore = false;
+          std::uint32_t before_bits = 0U;
+          if (control_map != nullptr) {
+            const auto &rd = control_map->GetRuntimeData();
+            before_ignore = rd.ignoreKeyboardMouse;
+            before_bits = rd.enabledControls.underlying();
+          }
+
+          restore_imagespace_override(have_saved_is_override_,
+                                      saved_is_override_,
+                                      we_overrode_imagespace_);
+          restore_game_hud_if_hidden(ui, we_hid_game_hud_);
+          pending_pov_cmd_.store(0, std::memory_order_release);
+          if (cam != nullptr) {
+            restore_first_person_fov(cam, we_modified_first_person_,
+                                     have_saved_fp_fov_, saved_fp_fov_,
+                                     saved_world_fov_);
+            restore_third_person_state(
+                cam, we_modified_third_person_, saved_tp_zoom_offset_,
+                saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
+                saved_world_fov_);
+            if (cam->IsInFreeCameraMode()) {
+              cam->ToggleFreeCameraMode(false);
+            }
+            if (saved_world_fov_ >= 10.0F && saved_world_fov_ <= 140.0F) {
+              cam->GetRuntimeData().worldFOV = saved_world_fov_;
+            }
+            have_smoothed_cam_ = false;
+            we_enabled_freecam_.store(false, std::memory_order_release);
+          }
+          {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            snapshot_.active_roll_deg = 0.0F;
+          }
+
+          if (control_map != nullptr) {
+            const ControlSuspensionAction action = plan_control_force_reset(
+                control_tracker_, before_bits, kSuspendControlMask);
+            apply_control_action(control_map, action);
+          }
+          manual_reset_count_.fetch_add(1U, std::memory_order_relaxed);
+          sync_controls_and_diag_on_game_thread();
+
+          const bool after_freecam =
+              (cam != nullptr) && cam->IsInFreeCameraMode();
+          bool after_ignore = false;
+          std::uint32_t after_bits = 0U;
+          if (control_map != nullptr) {
+            const auto &rd = control_map->GetRuntimeData();
+            after_ignore = rd.ignoreKeyboardMouse;
+            after_bits = rd.enabledControls.underlying();
+          }
+          const bool console_open =
+              (ui != nullptr) && ui->IsMenuOpen("Console");
+          SKSE::log::warn(
+              "[InputReset] Game-thread reset (source={}, console={}) "
+              "Before[ignoreKBM={}, enabled=0x{:08X}, freeCam={}] -> "
+              "After[ignoreKBM={}, enabled=0x{:08X}, freeCam={}].",
+              src_str, console_open, before_ignore, before_bits,
+              before_freecam, after_ignore, after_bits, after_freecam);
+        } catch (const std::exception &error) {
+          SKSE::log::error("Force reset error: {}", error.what());
+        } catch (...) {
+        }
+      });
+    }
+  } catch (...) {
+  }
+}
+
+void SkyrimSceneBridge::request_diagnostics_refresh_async() noexcept {
+  diag_refresh_requested_.store(true, std::memory_order_release);
+  try {
+    if (const auto *task_if = SKSE::GetTaskInterface(); task_if != nullptr) {
+      task_if->AddTask([this, alive = alive_]() {
+        if (!alive || !alive->load(std::memory_order_acquire)) {
+          return;
+        }
+        try {
+          sync_controls_and_diag_on_game_thread();
+        } catch (...) {
+        }
+      });
+    }
+  } catch (...) {
+  }
+}
+
+void SkyrimSceneBridge::set_dev_autoload_save(std::string save_spec) {
+  std::lock_guard<std::mutex> lock(dev_autoload_mutex_);
+  dev_autoload_save_ = std::move(save_spec);
+  dev_autoload_pending_.store(!dev_autoload_save_.empty(),
+                              std::memory_order_release);
 }
 
 void SkyrimSceneBridge::request_controlmap_rescan(
@@ -225,11 +458,16 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
     const std::array<CameraSlotLockState, kMaxProfileRigs> &slot_locks,
     bool live_cam_active, bool operator_mode_active,
     CameraViewMode operator_view_mode,
-    const ObserverOrbitState &observer_orbit, bool walkable_follow_mode,
+    const ObserverOrbitState &observer_orbit, PlayableCameraMode camera_mode,
+    bool sync_first_person_fov, bool pov_override_fov, float dutch_roll_deg,
+    bool fast_damping, int one_shot_pov_cmd, bool want_hide_game_hud,
     const LensSettings &lens_settings, bool release_live_cam,
     const SceneFrame *replay_frame_override, bool apply_replay_actors,
     const Vector3 &scene_origin, double elapsed_seconds,
     bool poll_typing_state) {
+  if (one_shot_pov_cmd != 0) {
+    pending_pov_cmd_.store(one_shot_pov_cmd, std::memory_order_release);
+  }
   const bool have_rigs =
       (profile_rigs != nullptr && !profile_rigs->empty());
   const bool active_cam_request =
@@ -238,12 +476,21 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
       release_live_cam &&
       (we_enabled_freecam_.load(std::memory_order_acquire) ||
        we_modified_third_person_.load(std::memory_order_acquire) ||
-       we_overrode_imagespace_.load(std::memory_order_acquire));
-  const bool need_work = capturing_telemetry || active_cam_request ||
-                         need_cleanup || apply_replay_actors ||
-                         poll_typing_state ||
-                         block_kbm_desired_.load(std::memory_order_acquire) ||
-                         have_saved_controls_ || have_saved_ignore_km_;
+       we_modified_first_person_.load(std::memory_order_acquire) ||
+       we_overrode_imagespace_.load(std::memory_order_acquire) ||
+       we_hid_game_hud_.load(std::memory_order_acquire));
+  const bool hud_state_change =
+      want_hide_game_hud != we_hid_game_hud_.load(std::memory_order_acquire);
+  const bool need_work =
+      capturing_telemetry || active_cam_request || need_cleanup ||
+      hud_state_change ||
+      (pending_pov_cmd_.load(std::memory_order_acquire) != 0) ||
+      apply_replay_actors || poll_typing_state ||
+      dev_autoload_pending_.load(std::memory_order_acquire) ||
+      block_kbm_desired_.load(std::memory_order_acquire) ||
+      controls_suspended_atomic_.load(std::memory_order_acquire) ||
+      watchdog_verify_pending_.load(std::memory_order_acquire) ||
+      diag_refresh_requested_.exchange(false, std::memory_order_acq_rel);
   if (!need_work) {
     return;
   }
@@ -280,12 +527,15 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
                     capture_session_gen, force_discontinuity, capture_elapsed,
                     session, rigs_copy, safe_rig_idx, slot_locks_copy,
                     live_cam_active, operator_mode_active, operator_view_mode,
-                    observer_orbit, walkable_follow_mode, lens_settings,
-                    release_live_cam, has_replay, replay_copy,
-                    apply_replay_actors, scene_origin, elapsed_seconds]() {
+                    observer_orbit, camera_mode, sync_first_person_fov,
+                    pov_override_fov, dutch_roll_deg, fast_damping,
+                    want_hide_game_hud, lens_settings, release_live_cam,
+                    has_replay, replay_copy, apply_replay_actors, scene_origin,
+                    elapsed_seconds]() {
     if (!alive || !alive->load(std::memory_order_acquire)) {
       return;
     }
+    const auto task_t0 = std::chrono::steady_clock::now();
     try {
       auto *ui = RE::UI::GetSingleton();
       auto *control_map = RE::ControlMap::GetSingleton();
@@ -296,6 +546,31 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
       const bool console_open = (ui != nullptr) && ui->IsMenuOpen("Console");
       typing_active_.store((text_entry > 0 || console_open),
                            std::memory_order_release);
+
+      if (dev_autoload_pending_.load(std::memory_order_acquire) &&
+          ui != nullptr && ui->IsMenuOpen(RE::MainMenu::MENU_NAME) &&
+          !ui->IsMenuOpen("Loading Menu")) {
+        if (dev_autoload_pending_.exchange(false, std::memory_order_acq_rel)) {
+          std::string save_target;
+          {
+            std::lock_guard<std::mutex> lock(dev_autoload_mutex_);
+            save_target = dev_autoload_save_;
+          }
+          if (auto *mgr = RE::BGSSaveLoadManager::GetSingleton();
+              mgr != nullptr && !save_target.empty()) {
+            if (save_target == "most_recent") {
+              const bool ok = mgr->LoadMostRecentSaveGame();
+              SKSE::log::info(
+                  "[DEV SCENARIO] MainMenu auto-load most_recent -> {}", ok);
+            } else {
+              mgr->Load(save_target.c_str(), false);
+              SKSE::log::info(
+                  "[DEV SCENARIO] MainMenu auto-load named save '{}'",
+                  save_target);
+            }
+          }
+        }
+      }
 
       if (capturing_telemetry && capture_session_gen != 0ULL &&
           capture_session_gen != last_capture_gen_) {
@@ -318,13 +593,23 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
         const bool active_cam =
             !rigs_copy.empty() && (live_cam_active || operator_mode_active);
         const bool need_actors = capturing_telemetry || active_cam;
+        bool scanned_actors = false;
         SceneFrame live_frame{};
         live_frame.timestamp = std::max(Timestamp::zero(), capture_elapsed);
-        std::vector<ReplayActorMeta> meta_names;
         const RE::NiPoint3 ppos = player->GetPosition();
 
-        if (need_actors) {
-          meta_names.reserve(kMaxActors);
+        const auto actor_now = std::chrono::steady_clock::now();
+        const bool scan_interval_ok =
+            (last_actor_scan_time_ == std::chrono::steady_clock::time_point{}) ||
+            (actor_now - last_actor_scan_time_) >= std::chrono::milliseconds(30);
+
+        if (need_actors && (active_cam || scan_interval_ok)) {
+          scanned_actors = true;
+          last_actor_scan_time_ = actor_now;
+          if (meta_scratch_.capacity() < kMaxActors) {
+            meta_scratch_.reserve(kMaxActors);
+          }
+          meta_scratch_.clear();
 
           auto append_actor = [&](RE::Actor *act, bool is_player,
                                   bool discontinuity) {
@@ -348,7 +633,7 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
             st.discontinuity_before = discontinuity;
 
             const char *disp = act->GetDisplayFullName();
-            meta_names.push_back(ReplayActorMeta{
+            meta_scratch_.push_back(ReplayActorMeta{
                 st.id, (disp != nullptr && disp[0] != '\0')
                            ? std::string{disp}
                            : (is_player ? std::string{"Player"}
@@ -368,8 +653,10 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
           append_actor(player, true, disc);
 
           if (auto *proc = RE::ProcessLists::GetSingleton(); proc != nullptr) {
-            std::vector<ActorDistPair> nearby;
-            nearby.reserve(32U);
+            if (actor_scan_scratch_.capacity() < 256U) {
+              actor_scan_scratch_.reserve(256U);
+            }
+            actor_scan_scratch_.clear();
             for (auto &handle : proc->highActorHandles) {
               auto actor_ptr = handle.get();
               RE::Actor *npc = actor_ptr.get();
@@ -381,17 +668,27 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
               const float dx = npos.x - ppos.x;
               const float dy = npos.y - ppos.y;
               const float dz = npos.z - ppos.z;
-              nearby.push_back(
-                  ActorDistPair{npc, dx * dx + dy * dy + dz * dz});
+              actor_scan_scratch_.emplace_back(
+                  static_cast<void *>(npc), dx * dx + dy * dy + dz * dz);
             }
-            std::sort(nearby.begin(), nearby.end(),
-                      [](const ActorDistPair &a, const ActorDistPair &b) {
-                        return a.dist_sq < b.dist_sq;
-                      });
-            for (std::size_t i = 0;
-                 i < nearby.size() && live_frame.actor_count < kMaxActors;
-                 ++i) {
-              append_actor(nearby[i].actor, false, disc);
+            const std::size_t top_k = std::min<std::size_t>(
+                actor_scan_scratch_.size(), kMaxActors - 1U);
+            if (top_k > 0U) {
+              std::partial_sort(
+                  actor_scan_scratch_.begin(),
+                  actor_scan_scratch_.begin() +
+                      static_cast<std::ptrdiff_t>(top_k),
+                  actor_scan_scratch_.end(),
+                  [](const std::pair<void *, float> &a,
+                     const std::pair<void *, float> &b) {
+                    return a.second < b.second;
+                  });
+              for (std::size_t i = 0;
+                   i < top_k && live_frame.actor_count < kMaxActors; ++i) {
+                append_actor(
+                    static_cast<RE::Actor *>(actor_scan_scratch_[i].first),
+                    false, disc);
+              }
             }
           }
 
@@ -404,7 +701,8 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
             prev_location_id_ = loc_id;
             prev_player_pos_ = Vector3{ppos.x, ppos.y, ppos.z};
             have_prev_sample_ = true;
-            (void)session->push_frame_from_game_thread(live_frame, meta_names);
+            (void)session->push_frame_from_game_thread(live_frame,
+                                                       meta_scratch_);
           }
         }
 
@@ -493,10 +791,101 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
                 std::sqrt(ldx * ldx + ldy * ldy + ldz * ldz), 35.0F, 4000.0F);
           }
 
-          const bool use_walkable_tp =
-              walkable_follow_mode && !operator_mode_active;
+          const bool want_hud_hidden =
+              want_hide_game_hud && !in_menus_or_loading && !console_open;
+          if (want_hud_hidden) {
+            if (!we_hid_game_hud_.exchange(true, std::memory_order_acq_rel)) {
+              ui->ShowMenus(false);
+            }
+          } else {
+            restore_game_hud_if_hidden(ui, we_hid_game_hud_);
+          }
 
-          if (use_walkable_tp) {
+          PlayableCameraMode eff_mode = camera_mode;
+          if (operator_mode_active) {
+            eff_mode = PlayableCameraMode::free_rig;
+          } else if (active_rig.anchor == "player_pov") {
+            eff_mode = PlayableCameraMode::player_pov_free;
+          }
+          const float effective_roll_deg = std::clamp(
+              (std::abs(dutch_roll_deg) > 0.05F) ? dutch_roll_deg
+                                                 : active_rig.rotation_degrees.y,
+              -45.0F, 45.0F);
+          const int pov_cmd =
+              pending_pov_cmd_.exchange(0, std::memory_order_acq_rel);
+
+          if (eff_mode == PlayableCameraMode::player_pov_free) {
+            // Release cinema FreeCam / 3rd-person overrides so the player owns
+            // F toggle, mouse-wheel zoom out, orbit spin & crane freely.
+            if (we_enabled_freecam_.load(std::memory_order_acquire)) {
+              if (cam->IsInFreeCameraMode()) {
+                cam->ToggleFreeCameraMode(false);
+              }
+              we_enabled_freecam_.store(false, std::memory_order_release);
+              have_smoothed_cam_ = false;
+            }
+            restore_third_person_state(
+                cam, we_modified_third_person_, saved_tp_zoom_offset_,
+                saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
+                saved_world_fov_);
+
+            if (pov_cmd == 1) {
+              cam->ForceFirstPerson();
+            } else if (pov_cmd == 2) {
+              cam->ForceThirdPerson();
+            }
+
+            if (pov_override_fov) {
+              if (!we_modified_first_person_.load(std::memory_order_acquire)) {
+                saved_world_fov_ = cam->GetRuntimeData().worldFOV;
+                saved_fp_fov_ = cam->GetRuntimeData().firstPersonFOV;
+                have_saved_fp_fov_ = true;
+                we_modified_first_person_.store(true,
+                                                std::memory_order_release);
+              }
+              cam->GetRuntimeData().worldFOV =
+                  std::clamp(active_rig.fov_degrees, 10.0F, 135.0F);
+              if (cam->IsInFirstPerson() && sync_first_person_fov) {
+                cam->GetRuntimeData().firstPersonFOV =
+                    std::clamp(active_rig.fov_degrees, 55.0F, 95.0F);
+              }
+            } else {
+              restore_first_person_fov(cam, we_modified_first_person_,
+                                       have_saved_fp_fov_, saved_fp_fov_,
+                                       saved_world_fov_);
+            }
+
+            if (cam->IsInFirstPerson()) {
+              float best_gaze_dist = 180.0F;
+              const float paz =
+                  std::isfinite(player->GetAngleZ()) ? player->GetAngleZ() : 0.0F;
+              const float look_vx = std::sin(paz);
+              const float look_vy = std::cos(paz);
+              bool found_npc = false;
+              for (std::size_t ai = 1U; ai < live_frame.actor_count; ++ai) {
+                const float adx = live_frame.actors[ai].position.x - ppos.x;
+                const float ady = live_frame.actors[ai].position.y - ppos.y;
+                const float adz = live_frame.actors[ai].position.z - ppos.z;
+                const float horiz_d = std::hypot(adx, ady);
+                if (horiz_d < 20.0F) {
+                  continue;
+                }
+                const float dot = (adx * look_vx + ady * look_vy) / horiz_d;
+                if (dot > 0.85F) {
+                  const float d3 = std::sqrt(adx * adx + ady * ady + adz * adz);
+                  if (!found_npc || d3 < best_gaze_dist) {
+                    best_gaze_dist = std::clamp(d3, 35.0F, 4000.0F);
+                    found_npc = true;
+                  }
+                }
+              }
+              active_subject_dist = best_gaze_dist;
+            }
+            apply_dutch_roll_to_camera(cam, effective_roll_deg);
+          } else if (eff_mode == PlayableCameraMode::third_person_follow) {
+            restore_first_person_fov(cam, we_modified_first_person_,
+                                     have_saved_fp_fov_, saved_fp_fov_,
+                                     saved_world_fov_);
             // Release FreeCam if active so player has normal walkable WASD
             if (we_enabled_freecam_.load(std::memory_order_acquire)) {
               if (cam->IsInFreeCameraMode()) {
@@ -540,7 +929,11 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
                     std::clamp(active_rig.fov_degrees, 10.0F, 135.0F);
               }
             }
+            apply_dutch_roll_to_camera(cam, effective_roll_deg);
           } else {
+            restore_first_person_fov(cam, we_modified_first_person_,
+                                     have_saved_fp_fov_, saved_fp_fov_,
+                                     saved_world_fov_);
             restore_third_person_state(
                 cam, we_modified_third_person_, saved_tp_zoom_offset_,
                 saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
@@ -587,8 +980,11 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
                 last_cam_view_mode_ = eff_view;
                 have_smoothed_cam_ = true;
               } else {
-                const float rate = operator_mode_active ? 18.0F : 6.0F;
-                const float look_rate = operator_mode_active ? 22.0F : 9.0F;
+                const float rate = fast_damping ? 45.0F
+                                                : (operator_mode_active ? 18.0F : 6.0F);
+                const float look_rate =
+                    fast_damping ? 55.0F
+                                 : (operator_mode_active ? 22.0F : 9.0F);
                 const float a_pos = 1.0F - std::exp(-dt * rate);
                 const float a_look = 1.0F - std::exp(-dt * look_rate);
                 const float a_fov = 1.0F - std::exp(-dt * 10.0F);
@@ -612,28 +1008,37 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
               }
 
               constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
-              const float sdx = smoothed_look_.x - smoothed_pos_.x;
-              const float sdy = smoothed_look_.y - smoothed_pos_.y;
-              const float sdz = smoothed_look_.z - smoothed_pos_.z;
-              const float shoriz = std::hypot(sdx, sdy);
-              const float syaw =
-                  (shoriz > 1e-3F) ? std::atan2(sdx, sdy) : target_pose.yaw_rad;
-              const float spitch =
-                  (shoriz > 1e-3F || std::abs(sdz) > 1e-3F)
-                      ? std::atan2(-sdz, std::max(shoriz, 1e-3F))
-                      : target_pose.pitch_rad;
-              const bool add_rig_aim =
-                  (eff_view == CameraViewMode::first_person) &&
-                  !active_is_world_locked;
-              const float extra_pitch =
-                  add_rig_aim ? (active_rig.rotation_degrees.x * kDegToRad)
-                              : 0.0F;
-              const float extra_yaw =
-                  add_rig_aim ? (active_rig.rotation_degrees.z * kDegToRad)
-                              : 0.0F;
-              const float final_pitch =
-                  std::clamp(spitch + extra_pitch, -1.45F, 1.45F);
-              const float final_yaw = syaw + extra_yaw;
+              float final_pitch = 0.0F;
+              float final_yaw = 0.0F;
+              if (target_pose.direct_orientation &&
+                  eff_view == CameraViewMode::first_person &&
+                  !active_is_world_locked) {
+                final_pitch = std::clamp(target_pose.pitch_rad, -1.45F, 1.45F);
+                final_yaw = target_pose.yaw_rad;
+              } else {
+                const float sdx = smoothed_look_.x - smoothed_pos_.x;
+                const float sdy = smoothed_look_.y - smoothed_pos_.y;
+                const float sdz = smoothed_look_.z - smoothed_pos_.z;
+                const float shoriz = std::hypot(sdx, sdy);
+                const float syaw = (shoriz > 1e-3F) ? std::atan2(sdx, sdy)
+                                                    : target_pose.yaw_rad;
+                const float spitch =
+                    (shoriz > 1e-3F || std::abs(sdz) > 1e-3F)
+                        ? std::atan2(-sdz, std::max(shoriz, 1e-3F))
+                        : target_pose.pitch_rad;
+                const bool add_rig_aim =
+                    (eff_view == CameraViewMode::first_person) &&
+                    !active_is_world_locked;
+                const float extra_pitch =
+                    add_rig_aim ? (active_rig.rotation_degrees.x * kDegToRad)
+                                : 0.0F;
+                const float extra_yaw =
+                    add_rig_aim ? (active_rig.rotation_degrees.z * kDegToRad)
+                                : 0.0F;
+                final_pitch =
+                    std::clamp(spitch + extra_pitch, -1.45F, 1.45F);
+                final_yaw = syaw + extra_yaw;
+              }
 
               if (auto *free_state = static_cast<RE::FreeCameraState *>(
                       cam->GetCameraState(RE::CameraState::kFree));
@@ -646,6 +1051,7 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
               }
               cam->GetRuntimeData().worldFOV =
                   std::clamp(smoothed_fov_, 10.0F, 135.0F);
+              apply_dutch_roll_to_camera(cam, effective_roll_deg);
             }
           }
 
@@ -705,6 +1111,10 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
           restore_imagespace_override(have_saved_is_override_,
                                       saved_is_override_,
                                       we_overrode_imagespace_);
+          restore_game_hud_if_hidden(ui, we_hid_game_hud_);
+          restore_first_person_fov(cam, we_modified_first_person_,
+                                   have_saved_fp_fov_, saved_fp_fov_,
+                                   saved_world_fov_);
           restore_third_person_state(
               cam, we_modified_third_person_, saved_tp_zoom_offset_,
               saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
@@ -725,13 +1135,16 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
         if (need_actors) {
           std::lock_guard<std::mutex> lock(snapshot_mutex_);
           snapshot_.valid = true;
-          snapshot_.actor_count = live_frame.actor_count;
+          if (scanned_actors) {
+            snapshot_.actor_count = live_frame.actor_count;
+            for (std::size_t i = 0; i < kMaxActors; ++i) {
+              snapshot_.actor_names[i] = (i < meta_scratch_.size())
+                                             ? meta_scratch_[i].name
+                                             : std::string{};
+            }
+          }
           snapshot_.location_id = loc_id;
           snapshot_.player_pos = Vector3{ppos.x, ppos.y, ppos.z};
-          for (std::size_t i = 0; i < kMaxActors; ++i) {
-            snapshot_.actor_names[i] =
-                (i < meta_names.size()) ? meta_names[i].name : std::string{};
-          }
           snapshot_.free_cam_active =
               we_enabled_freecam_.load(std::memory_order_acquire) &&
               (cam != nullptr && cam->IsInFreeCameraMode());
@@ -739,6 +1152,14 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
               we_modified_third_person_.load(std::memory_order_acquire);
           snapshot_.lens_override_active =
               we_overrode_imagespace_.load(std::memory_order_acquire);
+          snapshot_.active_roll_deg =
+              active_cam
+                  ? std::clamp((std::abs(dutch_roll_deg) > 0.05F)
+                                   ? dutch_roll_deg
+                                   : rigs_copy[static_cast<std::size_t>(safe_rig_idx)]
+                                         .rotation_degrees.y,
+                               -45.0F, 45.0F)
+                  : 0.0F;
           snapshot_.active_rig_id =
               active_cam ? rigs_copy[static_cast<std::size_t>(safe_rig_idx)].id
                          : std::string{};
@@ -754,7 +1175,11 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
         restore_imagespace_override(have_saved_is_override_,
                                     saved_is_override_,
                                     we_overrode_imagespace_);
+        restore_game_hud_if_hidden(ui, we_hid_game_hud_);
         if (auto *cam = RE::PlayerCamera::GetSingleton(); cam != nullptr) {
+          restore_first_person_fov(cam, we_modified_first_person_,
+                                   have_saved_fp_fov_, saved_fp_fov_,
+                                   saved_world_fov_);
           restore_third_person_state(
               cam, we_modified_third_person_, saved_tp_zoom_offset_,
               saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
@@ -770,28 +1195,48 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
             we_enabled_freecam_.store(false, std::memory_order_release);
           }
         }
+      } else {
+        if (!want_hide_game_hud) {
+          restore_game_hud_if_hidden(ui, we_hid_game_hud_);
+        }
+        const int lone_pov_cmd =
+            pending_pov_cmd_.exchange(0, std::memory_order_acq_rel);
+        if (lone_pov_cmd != 0) {
+          if (auto *cam = RE::PlayerCamera::GetSingleton(); cam != nullptr) {
+            if (lone_pov_cmd == 1) {
+              cam->ForceFirstPerson();
+            } else if (lone_pov_cmd == 2) {
+              cam->ForceThirdPerson();
+            }
+          }
+        }
       }
-      // Re-enforce ControlMap suspension every game-thread tick because
-      // ToggleFreeCameraMode(false) and Skyrim menus can re-enable bits.
-      apply_control_suspension(
-          block_kbm_desired_.load(std::memory_order_acquire),
-          have_saved_ignore_km_, saved_ignore_km_, have_saved_controls_,
-          saved_enabled_controls_);
+      // Re-enforce ControlMap suspension / release / watchdog every tick
+      // because ToggleFreeCameraMode(false) and Skyrim menus mutate bits.
+      sync_controls_and_diag_on_game_thread();
     } catch (const std::exception &err) {
       SKSE::log::warn("SkyrimSceneBridge task exception: {}", err.what());
     } catch (...) {
     }
+    const auto task_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - task_t0)
+            .count());
+    last_task_duration_us_.store(task_us, std::memory_order_release);
     task_in_flight_.store(false, std::memory_order_release);
   });
 }
 
 void SkyrimSceneBridge::release_camera_now() noexcept {
   block_kbm_desired_.store(false, std::memory_order_release);
+  pending_pov_cmd_.store(0, std::memory_order_release);
   try {
     if (!we_enabled_freecam_.load(std::memory_order_acquire) &&
         !we_modified_third_person_.load(std::memory_order_acquire) &&
+        !we_modified_first_person_.load(std::memory_order_acquire) &&
         !we_overrode_imagespace_.load(std::memory_order_acquire) &&
-        !have_saved_controls_ && !have_saved_ignore_km_) {
+        !we_hid_game_hud_.load(std::memory_order_acquire) &&
+        !controls_suspended_atomic_.load(std::memory_order_acquire)) {
       return;
     }
     if (const auto *task_if = SKSE::GetTaskInterface(); task_if != nullptr) {
@@ -817,7 +1262,11 @@ void SkyrimSceneBridge::release_camera_now() noexcept {
           restore_imagespace_override(have_saved_is_override_,
                                       saved_is_override_,
                                       we_overrode_imagespace_);
+          restore_game_hud_if_hidden(RE::UI::GetSingleton(), we_hid_game_hud_);
           if (auto *cam = RE::PlayerCamera::GetSingleton(); cam != nullptr) {
+            restore_first_person_fov(cam, we_modified_first_person_,
+                                     have_saved_fp_fov_, saved_fp_fov_,
+                                     saved_world_fov_);
             restore_third_person_state(
                 cam, we_modified_third_person_, saved_tp_zoom_offset_,
                 saved_tp_pos_x_, saved_tp_pos_y_, saved_tp_pos_z_,
@@ -833,9 +1282,7 @@ void SkyrimSceneBridge::release_camera_now() noexcept {
               we_enabled_freecam_.store(false, std::memory_order_release);
             }
           }
-          apply_control_suspension(false, have_saved_ignore_km_,
-                                   saved_ignore_km_, have_saved_controls_,
-                                   saved_enabled_controls_);
+          sync_controls_and_diag_on_game_thread();
         } catch (...) {
         }
       });
