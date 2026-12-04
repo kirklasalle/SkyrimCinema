@@ -38,6 +38,8 @@ struct LiveTelemetrySnapshot {
   bool engine_first_person{false};
   bool engine_third_person{false};
   bool game_hud_hidden_by_cinema{false};
+  bool game_music_muted_by_cinema{false};
+  bool game_voice_muted_by_cinema{false};
   float active_roll_deg{0.0F};
 
   // Live Input & ControlMap diagnostics
@@ -81,6 +83,7 @@ public:
       const ObserverOrbitState &observer_orbit, PlayableCameraMode camera_mode,
       bool sync_first_person_fov, bool pov_override_fov, float dutch_roll_deg,
       bool fast_damping, int one_shot_pov_cmd, bool want_hide_game_hud,
+      bool want_mute_game_music, bool want_mute_game_voice,
       const LensSettings &lens_settings, bool release_live_cam,
       const SceneFrame *replay_frame_override, bool apply_replay_actors,
       const Vector3 &scene_origin, double elapsed_seconds,
@@ -114,6 +117,10 @@ private:
   std::atomic<bool> we_modified_first_person_{false};
   std::atomic<bool> we_overrode_imagespace_{false};
   std::atomic<bool> we_hid_game_hud_{false};
+  std::atomic<bool> we_muted_game_music_{false};
+  std::atomic<bool> we_muted_game_voice_{false};
+  float saved_music_volume_{1.0F};
+  float saved_voice_volume_{1.0F};
   std::atomic<int> pending_pov_cmd_{0};
   std::atomic<bool> typing_active_{false};
   std::atomic<bool> block_kbm_desired_{false};
@@ -132,6 +139,8 @@ private:
   void sync_controls_and_diag_on_game_thread() noexcept;
 
   // Game-thread-only tracking state (accessed strictly inside AddTask lambdas)
+  bool we_muted_music_mgr_{false};
+  void *last_muted_music_type_{nullptr};
   std::uint64_t last_capture_gen_{0};
   Timestamp last_sample_elapsed_{Timestamp::min()};
   std::uint64_t prev_location_id_{0};

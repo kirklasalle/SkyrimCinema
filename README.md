@@ -33,7 +33,7 @@
 |---|---|
 | **Real-Time DX11 Video & Still Capture** | 3-slot non-blocking `ID3D11Texture2D` staging ring captures clean Skyrim swapchain backbuffers **before** ImGui HUD compositing (`Shift+F6` Start, `Shift+F7` Pause/Resume, `Shift+F10` Stop); HUD-free `Screenshot` captures save lossless WIC `.png` stills (`screencapture-NNN.png`) usable directly as Timeline V1 stills (`DefaultStillDurationSec` `1–15s`). |
 | **Director's Blocking Mode, 31 Shots & Keyframe Studio** | **DIRECTOR'S BLOCKING MODE (`Shift+F11`)** at top of Record tab (`Esc`/`Shift+F8` full-screen flying with icy-blue edge glow, unclipped `Reset Keys`); 2-camera defaults (`1–4` slots); real-time mid-take 35mm prime lens (`8mm–200mm`), focus & T-stop pulls + Dutch Roll (`[-45°, +45°]`); **Player POV (`1st/3rd Free`)**; **Cinematic Shot Library (`31` presets across 5 categories)**; **Keyframe Choreography Studio** (`+ Capture Key`, easing curves, `Live Scrub Preview`, atomic `custom_*.json` save). |
-| **Game-Only WASAPI Audio + Finishing** | Windows 10/11 WASAPI Process Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) isolates Skyrim's process tree at **48 kHz 16-bit stereo PCM**; live bounded `100 ms` NLE monitoring with L/R dBFS meter; single-pass float export mixing with **Master Audio Gain (`0–200%`)**, **`-1.0 dBFS` Peak Normalization**, and synchronized Master Fades. |
+| **Game-Only WASAPI Audio, Sound Category Mutes & Finishing** | Windows 10/11 WASAPI Process Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`) isolates Skyrim's process tree at **48 kHz 16-bit stereo PCM**; live in-panel **`Mute Music`** & **`Mute Voice`** toggles silence Skyrim's Music and Voice dialogue categories via `RE::BGSSoundCategory` while keeping all world SFX, footsteps, and ambience intact; bounded `100 ms` NLE monitoring with L/R dBFS meter; single-pass float export mixing with **Master Audio Gain (`0–200%`)**, **`-1.0 dBFS` Peak Normalization**, and synchronized Master Fades. |
 | **3-Pane Graphical Micro NLE** | **Auto-Fill Media Bin** (full-width filterable list, full-row selection + drag-and-drop onto V1, dynamically measured `+`/`Ren`/`Del` buttons, two-step `Del` lock release) · **2-Row GPU Video Monitor** (Source/Program, `Monitor Audio` + stereo meter, `Pop-Out`, `S/M/L`; `Safe`, `Thirds`, `Golden` + `Rot 90°`, `Screenshot`, `J/K/L`) · **V1/A1 Timeline** (reorder, trim, razor `C`, `Ctrl+D`, zoom/snap, `A1` waveforms). |
 | **Project Management, Themes & Workspaces (`5-Sub-Tab Settings`)** | **Project** tab (`New Project (Create Folders)`, `Save`/`Load .scproj.json`, `6`-entry Recent Projects with auto folder switch, `Apply Slate -> Lower-Third`, 4 folders & Storage gauge) · **Workspace & Theme** (`6` Studio Themes defaulting to **Cinema Dark Studio**, Premiere/Avid `Save`/`Restore`/`Reset Workspace`, `3` Quick Layout Presets, `3` Named Workspace Slots, `680px` Record snap-resize) · **Workflow** automation defaults · **Hotkeys** ControlMap audit · **System & Diagnostics**. |
 | **Non-Destructive Finishing & Export** | **Active Project** banner with auto-synced `<ProjectName>_<SceneSlate>.mp4` output filename + Lower-Third Broadcast Studio (3×3 placement grid, X/Y % nudging, Start/Dur/Fade, scale, box alpha, 4 accent themes); `.scproj.json` project save/load; background Media Foundation H.264+AAC `.mp4` or WIC `.png` sequences; non-clobbering auto-numbering (`Name (1).mp4`). |
@@ -221,19 +221,7 @@ Live captures from `SkyrimSE.exe 1.7.104.0` running with SKSE64 `2.3.1` and `Sky
   </tr>
 </table>
 
-> ### Test 5 — `DevTest01_ZoomRackFocus` (Programmatic DEV Scenario + Lower-Third Broadcast Slate)
->
-> Verified live in-game via the **Programmatic DEV Scenario Runner** (`.\scripts\run_dev_scenario.bat --stress-telemetry tier0_baseline`):
->
-> - **Automated Setup (`demo_01_tracking_zoom_rackfocus.json`):** Auto-loaded the latest Skyrim save, armed `dev-test-rig` in Walkable Follow mode, and pre-configured `1080p @ 30fps`, `1.0s` synchronized Master Fade-In/Out, **`DevTest01_ZoomRackFocus.mp4`**, and a burned-in Lower-Third Broadcast Slate (`DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus`).
-> - **Live Keyframed Choreography:** Automatically smoothly interpolated focal length (`24mm -> 50mm -> 85mm -> 35mm`), focus rack (`180u -> 240u -> 320u -> 200u`), and aperture (`f/5.6 -> f/2.8 -> f/1.8 -> f/4.0`) across the walk while capturing clean H.264+AAC video + `1 Hz` `tier0_baseline` DXGI telemetry CSV (`out\stress-reports\`).
-> - **Non-Destructive Lower-Third Burn-In:** Zero-allocation compositor slate rendered crisp headline + subtitle metadata cleanly into the exported `.mp4` with configurable 9-point placement, X/Y % nudging, timing window (`Start / Dur / Fade`), scale, box alpha, and accent themes.
->
-> ### Unified 31-Shot Cinematic Shot Library &amp; Player POV Mode
->
-> - **Record Tab Browser (`Cinematic Shot Library (31 Shots)`):** Filter by **Scale** (`EWS -> ECU`), **Moves** (`Dolly`, `Crane`, `Tracking`, `360 Orbit`), **Lens** (`Vertigo Dolly Zoom`, `Rack Focus`, `Crash Zoom`, `f/1.4 Bokeh`), **POV &amp; Special** (`Dragon Soul 1st/3rd POV Free`, `1st-P Immersion/Aim/Torchlight`, `NPC Eye-Line POV`, `Dutch Angle Roll`, `Whip Pan 120°`, `360° Panorama`), and **Multi-Cam** coverage, with 1-click **`Load Shot`** or **`Arm Move on Rec`**.
-> - **Real-Time Live Lens Changes During Recording:** On any active shot (such as **#15 360° Hero Orbit** or **Player POV**), filmmakers can pull focal length (`8mm–200mm` prime detents via `Shift+Ctrl+Z + Scroll` or **Lens Zoom**), rack focus (`Shift+Ctrl+F + Scroll`), and adjust T-stop (`Shift+Ctrl+V + Scroll`) **live in real time mid-take** with zero dropped frames (`Shot_15_Hero360Orbit.mp4`: `01:27.02`, `2,057` frames + `4,175,520` WASAPI audio frames, **`0` dropped**; `Shot_20_DragonSoul_LivePOV.mp4`: `00:18.15`, **`0` dropped**).
-> - **CLI Batch Runner:** List or launch any of the 31 shots directly via `.\scripts\run_dev_scenario.bat --list`, `.\scripts\run_dev_scenario.bat --shot special_01_dragon_soul_live_pov`, or run `.\scripts\run_dev_scenario.bat` for the interactive menu.
+<!-- Historic/blocking/concurrency proof captures -->
 
 ---
 
@@ -273,7 +261,8 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
       </a>
       <h4>Test 3 — Fresh Install Verification (Exterior 2-Minute Take)</h4>
       <ul>
-        <li><strong>Showcase Clip:</strong> <a href="documents/assets/demo-test3-fresh-install-1.mp4"><code>demo-test3-fresh-install-1.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.98 MiB)</li>
+        <li><strong>Full Video on YouTube:</strong> <a href="https://www.youtube.com/watch?v=o1o4qsfuoOg"><strong>Watch <code>SkyrimExport_test1.mp4</code> (02:03.58, 1080p30 + AAC) on YouTube</strong></a></li>
+        <li><strong>Compact 12s Repo Preview:</strong> <a href="documents/assets/demo-test3-fresh-install-1.mp4"><code>demo-test3-fresh-install-1.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.98 MiB)</li>
         <li><strong>Full Live Master:</strong> <code>SkyrimExport_test1.mp4</code> (<code>1920×1080</code>, 30 fps, <code>02:03.58</code>, <code>243.3 MB</code>, H.264 + 48 kHz AAC)</li>
         <li><strong>Verified:</strong> Fresh Steam install parity (<code>1.7.104.0</code>), long-form outdoor landscape capture + WASAPI audio muxing, and Media Bin playback/export.</li>
       </ul>
@@ -284,7 +273,8 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
       </a>
       <h4>Test 4 — Multi-Feature Suite (Pause/Resume, Pop-Out, Safe Delete &amp; Export)</h4>
       <ul>
-        <li><strong>Showcase Clip:</strong> <a href="documents/assets/demo-test4-fresh-install-2.mp4"><code>demo-test4-fresh-install-2.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.85 MiB)</li>
+        <li><strong>Full Video on YouTube:</strong> <a href="https://www.youtube.com/watch?v=EVUk5Z7MFNo"><strong>Watch <code>SkyrimCinemaExport_test2.mp4</code> (01:19.74, 1080p30 + AAC) on YouTube</strong></a></li>
+        <li><strong>Compact 12s Repo Preview:</strong> <a href="documents/assets/demo-test4-fresh-install-2.mp4"><code>demo-test4-fresh-install-2.mp4</code></a> (12.01s, 720p @ 30fps + 48 kHz AAC, 3.85 MiB)</li>
         <li><strong>Full Live Master:</strong> <code>SkyrimCinemaExport_test2.mp4</code> (<code>1920×1080</code>, 30 fps, <code>01:19.74</code>, <code>156.7 MB</code>, H.264 + AAC from <code>take-0002.mp4</code>)</li>
         <li><strong>Telemetry:</strong> <code>1,938</code> frames encoded, <strong><code>0</code> dropped</strong>, <code>3,815,520</code> WASAPI audio frames muxed; verified Pause/Resume, Pop-Out Monitor, and synchronous Media Bin delete (<code>231.5 MiB</code> take freed cleanly).</li>
       </ul>
@@ -292,19 +282,46 @@ All four tests below were captured directly inside `SkyrimSE.exe 1.7.104.0` and 
   </tr>
 </table>
 
-> ### Test 5 — `DevTest01_ZoomRackFocus` (Programmatic DEV Scenario + Lower-Third Broadcast Slate)
->
-> Verified live in-game via the **Programmatic DEV Scenario Runner** (`.\scripts\run_dev_scenario.bat --stress-telemetry tier0_baseline`):
->
-> - **Automated Setup (`demo_01_tracking_zoom_rackfocus.json`):** Auto-loaded the latest Skyrim save, armed `dev-test-rig` in Walkable Follow mode, and pre-configured `1080p @ 30fps`, `1.0s` synchronized Master Fade-In/Out, **`DevTest01_ZoomRackFocus.mp4`**, and a burned-in Lower-Third Broadcast Slate (`DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus`).
-> - **Live Keyframed Choreography:** Automatically smoothly interpolated focal length (`24mm -> 50mm -> 85mm -> 35mm`), focus rack (`180u -> 240u -> 320u -> 200u`), and aperture (`f/5.6 -> f/2.8 -> f/1.8 -> f/4.0`) across the walk while capturing clean H.264+AAC video + `1 Hz` `tier0_baseline` DXGI telemetry CSV (`out\stress-reports\`).
-> - **Non-Destructive Lower-Third Burn-In:** Zero-allocation compositor slate rendered crisp headline + subtitle metadata cleanly into the exported `.mp4` with configurable 9-point placement, X/Y % nudging, timing window (`Start / Dur / Fade`), scale, box alpha, and accent themes.
->
-> ### Unified 31-Shot Cinematic Shot Library &amp; Player POV Mode
->
-> - **Record Tab Browser (`Cinematic Shot Library (31 Shots)`):** Filter by **Scale** (`EWS -> ECU`), **Moves** (`Dolly`, `Crane`, `Tracking`, `360 Orbit`), **Lens** (`Vertigo Dolly Zoom`, `Rack Focus`, `Crash Zoom`, `f/1.4 Bokeh`), **POV &amp; Special** (`Dragon Soul 1st/3rd POV Free`, `1st-P Immersion/Aim/Torchlight`, `NPC Eye-Line POV`, `Dutch Angle Roll`, `Whip Pan 120°`, `360° Panorama`), and **Multi-Cam** coverage, with 1-click **`Load Shot`** or **`Arm Move on Rec`**.
-> - **Real-Time Live Lens Changes During Recording:** On any active shot (such as **#15 360° Hero Orbit** or **Player POV**), filmmakers can pull focal length (`8mm–200mm` prime detents via `Shift+Ctrl+Z + Scroll` or **Lens Zoom**), rack focus (`Shift+Ctrl+F + Scroll`), and adjust T-stop (`Shift+Ctrl+V + Scroll`) **live in real time mid-take** with zero dropped frames (`Shot_15_Hero360Orbit.mp4`: `01:27.02`, `2,057` frames + `4,175,520` WASAPI audio frames, **`0` dropped**; `Shot_20_DragonSoul_LivePOV.mp4`: `00:18.15`, **`0` dropped**).
-> - **CLI Batch Runner:** List or launch any of the 31 shots directly via `.\scripts\run_dev_scenario.bat --list`, `.\scripts\run_dev_scenario.bat --shot special_01_dragon_soul_live_pov`, or run `.\scripts\run_dev_scenario.bat` for the interactive menu.
+### Full-Length YouTube Showcases (Test 5, Stress Concurrency &amp; Live 31-Shot Captures)
+
+> Click any preview card below to watch the unedited 1080p in-game Skyrim Cinema capture on YouTube:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="https://www.youtube.com/watch?v=Myz2Mf8AqK0">
+        <img src="https://img.youtube.com/vi/Myz2Mf8AqK0/hqdefault.jpg" alt="DevTest01_ZoomRackFocus — Test 5 Programmatic DEV Scenario + Lower-Third Broadcast Slate" width="100%" />
+      </a>
+      <h4><a href="https://www.youtube.com/watch?v=Myz2Mf8AqK0">Test 5 — <code>DevTest01_ZoomRackFocus</code> (Watch on YouTube)</a></h4>
+      <p>Verified live via <code>.\scripts\run_dev_scenario.bat --stress-telemetry tier0_baseline</code>: auto-loaded latest Skyrim save, animated smoothstep <code>24mm -&gt; 50mm -&gt; 85mm -&gt; 35mm</code> zoom + rack focus + T-stop pulls mid-walk, and exported 1080p30+AAC with Lower-Third slate (<code>DEV TEST 01 - 24mm to 85mm Zoom + Rack Focus</code>).</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://www.youtube.com/watch?v=4WFgbWZ4Twg">
+        <img src="https://img.youtube.com/vi/4WFgbWZ4Twg/hqdefault.jpg" alt="SkyrimCinemaExport_Long_test — 4-Way Concurrent 03:10.87 Export Proof" width="100%" />
+      </a>
+      <h4><a href="https://www.youtube.com/watch?v=4WFgbWZ4Twg">Long Export &amp; 4-Way Concurrent Stress — <code>SkyrimCinemaExport_Long_test</code> (Watch on YouTube)</a></h4>
+      <p>Full <code>03:10.87</code> (<code>5,726</code> frames, ~<code>367.9 MiB</code>) <code>1080p @ 30fps + 48 kHz AAC</code> movie rendered asynchronously in-game on Kirk LaSalle's Haswell <code>i5-4460</code> + <code>4 GB GTX 1050 Ti</code> simultaneously with live DX11 gameplay, Pop-Out Monitor playback, and WASAPI audio monitoring.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="https://www.youtube.com/watch?v=LQuhxelcmlU">
+        <img src="https://img.youtube.com/vi/LQuhxelcmlU/hqdefault.jpg" alt="Shot 15 Hero 360 Orbit — Real-Time Live Mid-Take Lens Pulling" width="100%" />
+      </a>
+      <h4><a href="https://www.youtube.com/watch?v=LQuhxelcmlU">Shot #15 — <code>Shot_15_Hero360Orbit</code> (Live Mid-Take Lens Pulling)</a></h4>
+      <p><code>01:27.02</code>, <code>2,057</code> frames + <code>4,175,520</code> WASAPI audio frames at <strong><code>0</code> dropped frames</strong>: smoothly pulled focal lengths (<code>8mm–200mm</code> detents) and focus live in real time during an unbroken 360° orbital camera move.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="https://www.youtube.com/watch?v=demWmtsR2eo">
+        <img src="https://img.youtube.com/vi/demWmtsR2eo/hqdefault.jpg" alt="Shot 20 DragonSoul LivePOV — Player POV 1st/3rd Free" width="100%" />
+      </a>
+      <h4><a href="https://www.youtube.com/watch?v=demWmtsR2eo">Shot #20 — <code>Shot_20_DragonSoul_LivePOV</code> (Player POV 1st/3rd Free)</a></h4>
+      <p><code>00:18.15</code> at <strong><code>0</code> dropped frames</strong>: demonstrates live <code>Player POV (1st/3rd Free)</code> with hidden game HUD on capture while freely toggling native 1st-person and orbiting 3rd-person unbroken inside Skyrim.</p>
+    </td>
+  </tr>
+</table>
+
+<!-- Historic/blocking/concurrency proof captures -->
 
 ---
 

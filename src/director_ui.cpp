@@ -3583,6 +3583,8 @@ void DirectorUI::tick_scene_bridge(SkyrimSceneBridge &bridge) {
       op_state_.view_mode, op_state_.observer, op_state_.camera_mode,
       op_state_.sync_first_person_fov, op_state_.pov_override_fov,
       op_state_.dutch_roll_deg, dev_fast_damping_, one_shot_cmd, want_hide_hud,
+      settings_.workflow_config.mute_game_music,
+      settings_.workflow_config.mute_game_voice,
       op_state_.lens, !want_live_cam && !op_state_.active, replay_frame_ptr,
       apply_replay_actors, scene_origin, elapsed_sec, poll_typing);
   live_telemetry_ = bridge.latest_snapshot();
@@ -6645,6 +6647,12 @@ void DirectorUI::render_record_tab() {
       ImGui::Checkbox("Hide Game HUD on Rec", &op_state_.hide_game_hud_on_rec);
       ui_tooltip("Automatically hides Skyrim compass/crosshair/bars while recording and restores them on Stop/Pause/Reset.");
     }
+    ImGui::SameLine();
+    ImGui::Checkbox("Mute Music", &settings_.workflow_config.mute_game_music);
+    ui_tooltip("Programmatically mutes Skyrim's Game Music channel while preserving all world SFX, combat, ambient, and footsteps.");
+    ImGui::SameLine();
+    ImGui::Checkbox("Mute Voice", &settings_.workflow_config.mute_game_voice);
+    ui_tooltip("Programmatically mutes Skyrim's Game Voice Dialogue channel while preserving all world SFX, ambient, and footsteps.");
 
     // 3. Camera Blocking ([1]-[4]) & 35mm Optics
 
@@ -10114,6 +10122,20 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
         wf_changed = true;
       }
       ui_tooltip("Unmute live 48 kHz WASAPI monitor audio on startup (toggleable per-session in NLE Monitor).");
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Game Audio Mix (Live Skyrim Categories — Keeps World SFX)");
+      if (ImGui::Checkbox("Mute Game Music (Keep World SFX & Ambience)",
+                          &settings_.workflow_config.mute_game_music)) {
+        wf_changed = true;
+      }
+      ui_tooltip("Programmatically silences Skyrim's Music BGSSoundCategory on the game thread while keeping all world sound effects, footsteps, and ambience intact.");
+      if (ImGui::Checkbox("Mute Game Voice Dialogue (Keep World SFX & Ambience)",
+                          &settings_.workflow_config.mute_game_voice)) {
+        wf_changed = true;
+      }
+      ui_tooltip("Programmatically silences Skyrim's Voice dialogue BGSSoundCategory while keeping all world sound effects, footsteps, and ambience intact.");
 
       ImGui::Separator();
       ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),

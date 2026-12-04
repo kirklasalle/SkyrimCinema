@@ -2764,6 +2764,8 @@ namespace
         s.workflow_config.default_transition_sec = 1.25F;
         s.workflow_config.default_timeline_snap = false;
         s.workflow_config.default_monitor_audio = false;
+        s.workflow_config.mute_game_music = true;
+        s.workflow_config.mute_game_voice = true;
 
         const auto ini = directory / "project_workflow_test.ini";
         save_director_settings(s, ini);
@@ -2783,8 +2785,10 @@ namespace
                     std::abs(loaded.workflow_config.default_still_duration_sec - 7.5F) < 0.01F &&
                     std::abs(loaded.workflow_config.default_transition_sec - 1.25F) < 0.01F &&
                     !loaded.workflow_config.default_timeline_snap &&
-                    !loaded.workflow_config.default_monitor_audio,
-                "Saved [Workflow] automation & editorial defaults must round-trip cleanly.");
+                    !loaded.workflow_config.default_monitor_audio &&
+                    loaded.workflow_config.mute_game_music &&
+                    loaded.workflow_config.mute_game_voice,
+                "Saved [Workflow] automation, editorial defaults, and Game Music/Voice mute flags must round-trip cleanly.");
 
         // Out-of-range float clamping on load
         const auto clamp_ini = directory / "project_workflow_clamp.ini";

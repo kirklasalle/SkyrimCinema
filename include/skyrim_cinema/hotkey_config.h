@@ -88,6 +88,8 @@ namespace skyrim_cinema
         float default_transition_sec{0.50F};
         bool default_timeline_snap{true};
         bool default_monitor_audio{true};
+        bool mute_game_music{false};
+        bool mute_game_voice{false};
     };
 
     struct WorkspaceLayoutConfig

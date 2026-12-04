@@ -677,6 +677,10 @@ namespace skyrim_cinema
                         settings.workflow_config.default_timeline_snap = parse_bool_wf();
                     } else if (key == "defaultmonitoraudio") {
                         settings.workflow_config.default_monitor_audio = parse_bool_wf();
+                    } else if (key == "mutegamemusic") {
+                        settings.workflow_config.mute_game_music = parse_bool_wf();
+                    } else if (key == "mutegamevoice") {
+                        settings.workflow_config.mute_game_voice = parse_bool_wf();
                     }
                 } else if (section == "export") {
                     const std::string lower_val = to_lower(value);
@@ -911,7 +915,9 @@ namespace skyrim_cinema
             << "DefaultTransitionSec="
             << std::clamp(settings.workflow_config.default_transition_sec, 0.10F, 3.0F) << "\r\n"
             << "DefaultTimelineSnap=" << (settings.workflow_config.default_timeline_snap ? 1 : 0) << "\r\n"
-            << "DefaultMonitorAudio=" << (settings.workflow_config.default_monitor_audio ? 1 : 0) << "\r\n";
+            << "DefaultMonitorAudio=" << (settings.workflow_config.default_monitor_audio ? 1 : 0) << "\r\n"
+            << "MuteGameMusic=" << (settings.workflow_config.mute_game_music ? 1 : 0) << "\r\n"
+            << "MuteGameVoice=" << (settings.workflow_config.mute_game_voice ? 1 : 0) << "\r\n";
         atomic_write_text(ini_path, out.str());
     }
 

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -97,6 +98,205 @@ void restore_game_hud_if_hidden(RE::UI *ui,
     ui->ShowMenus(true);
   }
 }
+
+[[nodiscard]] bool equals_ascii_lower(const char *lhs,
+                                      const char *lower_rhs) noexcept {
+  if (lhs == nullptr || lower_rhs == nullptr) {
+    return false;
+  }
+  while (*lhs != '\0' && *lower_rhs != '\0') {
+    const auto c =
+        static_cast<char>(std::tolower(static_cast<unsigned char>(*lhs)));
+    if (c != *lower_rhs) {
+      return false;
+    }
+    ++lhs;
+    ++lower_rhs;
+  }
+  return *lhs == '\0' && *lower_rhs == '\0';
+}
+
+[[nodiscard]] RE::BGSSoundCategory *find_sound_category(
+    RE::FormID skyrim_form_id, const char *lower_name) noexcept {
+  auto *dh = RE::TESDataHandler::GetSingleton();
+  if (dh == nullptr) {
+    return nullptr;
+  }
+  const auto &cats = dh->GetFormArray<RE::BGSSoundCategory>();
+  // Pass 1 (name-first for menu categories): never match root/master categories
+  // where parentCategory == nullptr (e.g. AudioCategoryMaster 0x000EB803).
+  if (lower_name != nullptr && lower_name[0] != '\0') {
+    for (RE::BGSSoundCategory *cat : cats) {
+      if (cat == nullptr || cat->parentCategory == nullptr ||
+          !cat->IsMenuCategory()) {
+        continue;
+      }
+      const char *nm = cat->GetFullName();
+      if (nm != nullptr && nm[0] == '$') {
+        ++nm;
+      }
+      if (nm != nullptr && nm[0] != '\0' && equals_ascii_lower(nm, lower_name)) {
+        return cat;
+      }
+    }
+  }
+  // Pass 2 (FormID fallback for localized non-English Skyrim installs):
+  // still strictly exclude any root/master category (parentCategory == nullptr).
+  for (RE::BGSSoundCategory *cat : cats) {
+    if (cat != nullptr && cat->parentCategory != nullptr &&
+        cat->GetFormID() == skyrim_form_id) {
+      return cat;
+    }
+  }
+  return nullptr;
+}
+
+void sync_game_audio_category_mute(bool want_mute,
+                                   RE::FormID skyrim_form_id,
+                                   const char *lower_name,
+                                   std::atomic<bool> &we_muted,
+                                   float &saved_vol) noexcept {
+  const bool currently_muted = we_muted.load(std::memory_order_acquire);
+  if (!want_mute && !currently_muted) {
+    return;
+  }
+  RE::BGSSoundCategory *cat = find_sound_category(skyrim_form_id, lower_name);
+  if (cat == nullptr) {
+    if (!want_mute) {
+      we_muted.store(false, std::memory_order_release);
+    }
+    return;
+  }
+  const char *cat_name = cat->GetFullName();
+  const char *display_name =
+      (cat_name != nullptr && cat_name[0] != '\0')
+          ? cat_name
+          : ((lower_name != nullptr && lower_name[0] != '\0') ? lower_name
+                                                              : "unknown");
+  const auto form_id = static_cast<std::uint32_t>(cat->GetFormID());
+
+  if (want_mute) {
+    if (!currently_muted) {
+      saved_vol = std::clamp(cat->volumeMult, 0.0F, 1.0F);
+      const float eff_vol = std::clamp(cat->GetCategoryVolume(), 0.0F, 1.0F);
+      we_muted.store(true, std::memory_order_release);
+      try {
+        SKSE::log::info(
+            "[AudioMix] Muted '{}' (FormID=0x{:08X}, savedVolMult={:.2f}, "
+            "effVol={:.2f})",
+            display_name, form_id, saved_vol, eff_vol);
+      } catch (...) {
+      }
+    }
+    if (cat->volumeMult > 0.001F) {
+      cat->SetCategoryVolume(0.0F);
+    }
+  } else {
+    const float restore_vol = std::clamp(saved_vol, 0.0F, 1.0F);
+    cat->SetCategoryVolume(restore_vol);
+    const float eff_vol = std::clamp(cat->GetCategoryVolume(), 0.0F, 1.0F);
+    we_muted.store(false, std::memory_order_release);
+    try {
+      SKSE::log::info(
+          "[AudioMix] Restored '{}' (FormID=0x{:08X}, volMult={:.2f}, "
+          "effVol={:.2f})",
+          display_name, form_id, restore_vol, eff_vol);
+    } catch (...) {
+    }
+  }
+}
+
+void apply_music_track_volume(RE::BSIMusicTrack *track, float volume,
+                              std::uint32_t &handles_touched) noexcept {
+  if (track == nullptr) {
+    return;
+  }
+  const auto type = track->GetType();
+  if (type == RE::BSIMusicTrack::TrackType::kSingleTrack) {
+    auto *single = static_cast<RE::BGSMusicSingleTrack *>(track);
+    if (single->trackHandle.soundID != RE::BSSoundHandle::kInvalidID) {
+      single->trackHandle.SetVolume(volume);
+      ++handles_touched;
+    }
+    if (single->finaleHandle.soundID != RE::BSSoundHandle::kInvalidID) {
+      single->finaleHandle.SetVolume(volume);
+      ++handles_touched;
+    }
+  } else if (type == RE::BSIMusicTrack::TrackType::kPalette) {
+    auto *pal = static_cast<RE::BGSMusicPaletteTrack *>(track);
+    for (auto &layer : pal->layers) {
+      for (RE::BSIMusicTrack *sub : layer) {
+        apply_music_track_volume(sub, volume, handles_touched);
+      }
+    }
+  }
+}
+
+void sync_live_music_manager_mute(bool want_mute, bool &we_muted_music_mgr,
+                                  void *&last_muted_music_type) noexcept {
+  if (!want_mute && !we_muted_music_mgr) {
+    return;
+  }
+  try {
+    auto *mgr = RE::BSMusicManager::GetSingleton();
+    if (mgr == nullptr) {
+      if (!want_mute) {
+        we_muted_music_mgr = false;
+        last_muted_music_type = nullptr;
+      }
+      return;
+    }
+
+    std::vector<RE::BSIMusicType *> unique_types;
+    unique_types.reserve(mgr->musicQueue.size() + 1U);
+    if (mgr->current != nullptr) {
+      unique_types.push_back(mgr->current);
+    }
+    for (RE::BSIMusicType *mt : mgr->musicQueue) {
+      if (mt != nullptr &&
+          std::find(unique_types.begin(), unique_types.end(), mt) ==
+              unique_types.end()) {
+        unique_types.push_back(mt);
+      }
+    }
+
+    std::uint32_t handles_touched = 0U;
+    if (want_mute) {
+      for (RE::BSIMusicType *mt : unique_types) {
+        mt->DoApplyDuckingAttenuation(10000U);
+        for (RE::BSIMusicTrack *track : mt->tracks) {
+          apply_music_track_volume(track, 0.0F, handles_touched);
+        }
+      }
+      void *const cur_ptr = static_cast<void *>(mgr->current);
+      if (!we_muted_music_mgr || cur_ptr != last_muted_music_type) {
+        SKSE::log::info(
+            "[AudioMix] BSMusicManager silenced active music (types={}, "
+            "handles={}, current=0x{:X})",
+            unique_types.size(), handles_touched,
+            reinterpret_cast<std::uintptr_t>(mgr->current));
+        we_muted_music_mgr = true;
+        last_muted_music_type = cur_ptr;
+      }
+    } else {
+      for (RE::BSIMusicType *mt : unique_types) {
+        mt->DoClearDucking();
+        for (RE::BSIMusicTrack *track : mt->tracks) {
+          apply_music_track_volume(track, 1.0F, handles_touched);
+        }
+      }
+      SKSE::log::info(
+          "[AudioMix] BSMusicManager restored music (types={}, handles={})",
+          unique_types.size(), handles_touched);
+      we_muted_music_mgr = false;
+      last_muted_music_type = nullptr;
+    }
+  } catch (...) {
+  }
+}
+
+constexpr RE::FormID kSoundCategoryMusicFormId = 0x00071E64U;
+constexpr RE::FormID kSoundCategoryVoiceFormId = 0x000876BDU;
 
 void apply_dutch_roll_to_camera(RE::PlayerCamera *cam,
                                 float roll_deg) noexcept {
@@ -354,6 +554,14 @@ void SkyrimSceneBridge::force_reset_controls_and_camera_async(
                                       saved_is_override_,
                                       we_overrode_imagespace_);
           restore_game_hud_if_hidden(ui, we_hid_game_hud_);
+          sync_game_audio_category_mute(false, kSoundCategoryMusicFormId,
+                                        "music", we_muted_game_music_,
+                                        saved_music_volume_);
+          sync_live_music_manager_mute(false, we_muted_music_mgr_,
+                                       last_muted_music_type_);
+          sync_game_audio_category_mute(false, kSoundCategoryVoiceFormId,
+                                        "voice", we_muted_game_voice_,
+                                        saved_voice_volume_);
           pending_pov_cmd_.store(0, std::memory_order_release);
           if (cam != nullptr) {
             restore_first_person_fov(cam, we_modified_first_person_,
@@ -461,6 +669,7 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
     const ObserverOrbitState &observer_orbit, PlayableCameraMode camera_mode,
     bool sync_first_person_fov, bool pov_override_fov, float dutch_roll_deg,
     bool fast_damping, int one_shot_pov_cmd, bool want_hide_game_hud,
+    bool want_mute_game_music, bool want_mute_game_voice,
     const LensSettings &lens_settings, bool release_live_cam,
     const SceneFrame *replay_frame_override, bool apply_replay_actors,
     const Vector3 &scene_origin, double elapsed_seconds,
@@ -481,9 +690,15 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
        we_hid_game_hud_.load(std::memory_order_acquire));
   const bool hud_state_change =
       want_hide_game_hud != we_hid_game_hud_.load(std::memory_order_acquire);
+  const bool audio_state_change =
+      (want_mute_game_music !=
+       we_muted_game_music_.load(std::memory_order_acquire)) ||
+      (want_mute_game_voice !=
+       we_muted_game_voice_.load(std::memory_order_acquire));
   const bool need_work =
       capturing_telemetry || active_cam_request || need_cleanup ||
-      hud_state_change ||
+      hud_state_change || audio_state_change || want_mute_game_music ||
+      want_mute_game_voice ||
       (pending_pov_cmd_.load(std::memory_order_acquire) != 0) ||
       apply_replay_actors || poll_typing_state ||
       dev_autoload_pending_.load(std::memory_order_acquire) ||
@@ -529,7 +744,8 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
                     live_cam_active, operator_mode_active, operator_view_mode,
                     observer_orbit, camera_mode, sync_first_person_fov,
                     pov_override_fov, dutch_roll_deg, fast_damping,
-                    want_hide_game_hud, lens_settings, release_live_cam,
+                    want_hide_game_hud, want_mute_game_music,
+                    want_mute_game_voice, lens_settings, release_live_cam,
                     has_replay, replay_copy, apply_replay_actors, scene_origin,
                     elapsed_seconds]() {
     if (!alive || !alive->load(std::memory_order_acquire)) {
@@ -1211,6 +1427,23 @@ void SkyrimSceneBridge::schedule_game_thread_tick(
           }
         }
       }
+      // Synchronize Music / Voice mute toggles on the game thread every tick
+      sync_game_audio_category_mute(want_mute_game_music,
+                                    kSoundCategoryMusicFormId, "music",
+                                    we_muted_game_music_, saved_music_volume_);
+      sync_live_music_manager_mute(want_mute_game_music, we_muted_music_mgr_,
+                                   last_muted_music_type_);
+      sync_game_audio_category_mute(want_mute_game_voice,
+                                    kSoundCategoryVoiceFormId, "voice",
+                                    we_muted_game_voice_, saved_voice_volume_);
+      {
+        std::lock_guard<std::mutex> lock(snapshot_mutex_);
+        snapshot_.game_music_muted_by_cinema =
+            we_muted_game_music_.load(std::memory_order_acquire);
+        snapshot_.game_voice_muted_by_cinema =
+            we_muted_game_voice_.load(std::memory_order_acquire);
+      }
+
       // Re-enforce ControlMap suspension / release / watchdog every tick
       // because ToggleFreeCameraMode(false) and Skyrim menus mutate bits.
       sync_controls_and_diag_on_game_thread();
@@ -1236,6 +1469,8 @@ void SkyrimSceneBridge::release_camera_now() noexcept {
         !we_modified_first_person_.load(std::memory_order_acquire) &&
         !we_overrode_imagespace_.load(std::memory_order_acquire) &&
         !we_hid_game_hud_.load(std::memory_order_acquire) &&
+        !we_muted_game_music_.load(std::memory_order_acquire) &&
+        !we_muted_game_voice_.load(std::memory_order_acquire) &&
         !controls_suspended_atomic_.load(std::memory_order_acquire)) {
       return;
     }
@@ -1263,6 +1498,14 @@ void SkyrimSceneBridge::release_camera_now() noexcept {
                                       saved_is_override_,
                                       we_overrode_imagespace_);
           restore_game_hud_if_hidden(RE::UI::GetSingleton(), we_hid_game_hud_);
+          sync_game_audio_category_mute(false, kSoundCategoryMusicFormId,
+                                        "music", we_muted_game_music_,
+                                        saved_music_volume_);
+          sync_live_music_manager_mute(false, we_muted_music_mgr_,
+                                       last_muted_music_type_);
+          sync_game_audio_category_mute(false, kSoundCategoryVoiceFormId,
+                                        "voice", we_muted_game_voice_,
+                                        saved_voice_volume_);
           if (auto *cam = RE::PlayerCamera::GetSingleton(); cam != nullptr) {
             restore_first_person_fov(cam, we_modified_first_person_,
                                      have_saved_fp_fov_, saved_fp_fov_,
