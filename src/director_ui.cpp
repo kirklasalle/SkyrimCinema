@@ -445,7 +445,13 @@ void DirectorUI::initialize(const std::filesystem::path &ini_path,
     settings_.storage_config.screenshots_folder =
         path_to_utf8(default_screenshots_dir_);
   }
+  if (settings_.project_config.project_file.empty()) {
+    settings_.project_config.project_file = path_to_utf8(
+        resolved_export_dir() / "SkyrimCinemaProject.scproj.json");
+  }
   sync_text_buffers_from_settings();
+  apply_workspace_from_settings(false);
+  apply_workflow_defaults_on_init();
 
   // Always persist v2 schema migration / first-run INI safely.
   try {
@@ -716,6 +722,7 @@ void DirectorUI::drain_picker_result() {
     save_settings_safe("Updated Screenshots folder from folder browser.");
     scan_takes_directory();
   } else if (target == PickerTarget::project_file) {
+    settings_.project_config.project_file = chosen;
     copy_buf(project_path_buf_, sizeof(project_path_buf_), chosen);
     status_banner_ = "Selected project path: " + chosen;
   }
@@ -906,6 +913,260 @@ void DirectorUI::on_game_loaded() {
     return;
   }
   apply_dev_scenario_to_ui();
+}
+
+void DirectorUI::capture_current_as_keyframe() {
+  if (profiles_.empty()) {
+    return;
+  }
+  const int p_idx =
+      std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+  const auto &prof = profiles_[static_cast<std::size_t>(p_idx)];
+  if (prof.rigs.empty()) {
+    return;
+  }
+  const int r_idx =
+      std::clamp(selected_rig_, 0, static_cast<int>(prof.rigs.size()) - 1);
+  const auto &active_rig = prof.rigs[static_cast<std::size_t>(r_idx)];
+
+  if (authored_keyframes_.empty() || !has_authored_kf_baseline_) {
+    authored_kf_baseline_ = active_rig;
+    has_authored_kf_baseline_ = true;
+  }
+
+  DevScenarioKeyframe kf{};
+  kf.time_sec = std::clamp(static_cast<double>(kf_next_time_sec_), 0.0, 120.0);
+  kf.offset_delta = Vector3{
+      active_rig.offset.x - authored_kf_baseline_.offset.x,
+      active_rig.offset.y - authored_kf_baseline_.offset.y,
+      active_rig.offset.z - authored_kf_baseline_.offset.z};
+  kf.rotation_delta_deg = Vector3{
+      active_rig.rotation_degrees.x - authored_kf_baseline_.rotation_degrees.x,
+      0.0F,
+      active_rig.rotation_degrees.z - authored_kf_baseline_.rotation_degrees.z};
+  kf.focal_length_mm = std::clamp(
+      fov_deg_to_focal_length_mm(active_rig.fov_degrees), kMinFocalLengthMm,
+      kMaxFocalLengthMm);
+  kf.focus_distance = std::clamp(op_state_.lens.focus_distance, 15.0F, 4000.0F);
+  kf.f_stop = std::clamp(op_state_.lens.f_stop, 1.4F, 16.0F);
+  kf.switch_rig_index = r_idx;
+  kf.easing =
+      static_cast<KeyframeEasing>(std::clamp(kf_easing_idx_, 0, 4));
+  kf.roll_deg = std::clamp(op_state_.dutch_roll_deg, -45.0F, 45.0F);
+  if (kf_pov_snap_idx_ == 1) {
+    kf.pov_snap = "first_person";
+  } else if (kf_pov_snap_idx_ == 2) {
+    kf.pov_snap = "third_person";
+  }
+
+  authored_keyframes_.push_back(std::move(kf));
+  std::stable_sort(authored_keyframes_.begin(), authored_keyframes_.end(),
+                   [](const DevScenarioKeyframe &a,
+                      const DevScenarioKeyframe &b) {
+                     return a.time_sec < b.time_sec;
+                   });
+  kf_next_time_sec_ = std::min(120.0F, kf_next_time_sec_ + 4.0F);
+  status_banner_ = "[KEYFRAME ADDED] " +
+                   std::to_string(authored_keyframes_.size()) +
+                   " key(s) in Choreography Studio.";
+}
+
+DevScenario DirectorUI::build_authored_shot_scenario() const {
+  DevScenario sc{};
+  static constexpr std::array<const char *, 5> kCatKeys = {
+      "scale", "moves", "lens", "special", "multicam"};
+  sc.category =
+      kCatKeys[static_cast<std::size_t>(std::clamp(kf_category_idx_, 0, 4))];
+
+  std::string clean_name = strip_control_chars(custom_shot_name_buf_);
+  if (clean_name.empty()) {
+    clean_name = "Custom Keyframed Shot";
+  }
+  if (clean_name.size() > 120U) {
+    clean_name.resize(120U);
+  }
+  sc.name = clean_name;
+  sc.id = "custom_" + sanitize_shot_id(clean_name);
+  if (sc.id.size() > 60U) {
+    sc.id.resize(60U);
+  }
+  sc.description = "Custom authored shot (" +
+                   std::to_string(authored_keyframes_.size()) +
+                   " keyframes).";
+  sc.autoload_save = "most_recent";
+
+  CameraRig base = authored_kf_baseline_;
+  if (!profiles_.empty()) {
+    const int p_idx =
+        std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+    const auto &prof = profiles_[static_cast<std::size_t>(p_idx)];
+    sc.profile_id = prof.id;
+    if (!prof.rigs.empty()) {
+      const int r_idx =
+          std::clamp(selected_rig_, 0, static_cast<int>(prof.rigs.size()) - 1);
+      sc.selected_rig = r_idx;
+      if (!has_authored_kf_baseline_) {
+        base = prof.rigs[static_cast<std::size_t>(r_idx)];
+      }
+    }
+  }
+
+  sc.rig_anchor = base.anchor;
+  sc.rig_motion = base.motion;
+  sc.has_initial_offset = true;
+  sc.initial_offset = base.offset;
+  sc.has_initial_rotation = true;
+  sc.initial_rotation_deg = base.rotation_degrees;
+  sc.initial_roll_deg = std::clamp(
+      authored_keyframes_.empty() ? op_state_.dutch_roll_deg
+                                  : authored_keyframes_.front().roll_deg,
+      -45.0F, 45.0F);
+  sc.player_pov_free =
+      (op_state_.camera_mode == PlayableCameraMode::player_pov_free);
+  sc.walkable_follow =
+      (op_state_.camera_mode == PlayableCameraMode::third_person_follow);
+  sc.live_camera_preview = (!sc.player_pov_free && !sc.walkable_follow);
+  sc.hide_game_hud_on_rec = op_state_.hide_game_hud_on_rec;
+  sc.sync_first_person_fov = op_state_.sync_first_person_fov;
+  sc.pov_override_fov = op_state_.pov_override_fov;
+  sc.lens_fx_enabled = op_state_.lens.enabled;
+  sc.auto_focus = op_state_.lens.auto_focus;
+  sc.initial_focal_length_mm =
+      authored_keyframes_.empty()
+          ? std::clamp(fov_deg_to_focal_length_mm(base.fov_degrees),
+                       kMinFocalLengthMm, kMaxFocalLengthMm)
+          : authored_keyframes_.front().focal_length_mm;
+  sc.initial_focus_distance =
+      authored_keyframes_.empty()
+          ? std::clamp(op_state_.lens.focus_distance, 15.0F, 4000.0F)
+          : authored_keyframes_.front().focus_distance;
+  sc.initial_f_stop =
+      authored_keyframes_.empty()
+          ? std::clamp(op_state_.lens.f_stop, 1.4F, 16.0F)
+          : authored_keyframes_.front().f_stop;
+
+  sc.take_label = sc.name;
+  sc.export_filename = sc.id + ".mp4";
+  sc.master_fade_in_sec =
+      std::clamp(settings_.export_config.master_fade_in_sec, 0.0F, 3.0F);
+  sc.master_fade_out_sec =
+      std::clamp(settings_.export_config.master_fade_out_sec, 0.0F, 3.0F);
+  sc.lower_third_text = settings_.export_config.title_text.empty()
+                            ? sc.name
+                            : settings_.export_config.title_text;
+  sc.lower_third_subtitle = settings_.export_config.title_subtitle;
+  sc.lower_third_start_sec = settings_.export_config.title_start_sec;
+  sc.lower_third_duration_sec = settings_.export_config.title_duration_sec;
+  sc.lower_third_fade_sec = settings_.export_config.title_fade_sec;
+  sc.lower_third_position = settings_.export_config.title_position;
+  sc.lower_third_offset_x_pct = settings_.export_config.title_offset_x_pct;
+  sc.lower_third_offset_y_pct = settings_.export_config.title_offset_y_pct;
+  sc.lower_third_scale = settings_.export_config.title_scale;
+  sc.lower_third_box_opacity = settings_.export_config.title_box_opacity;
+  sc.lower_third_accent_theme = settings_.export_config.title_accent_theme;
+  sc.lower_third_safe_margin = settings_.export_config.title_safe_margin;
+  sc.keyframes = authored_keyframes_;
+  return sc;
+}
+
+bool DirectorUI::save_authored_shot_to_library() {
+  if (profiles_dir_.empty()) {
+    return false;
+  }
+  try {
+    const std::filesystem::path shots_dir = profiles_dir_ / "shots";
+    std::error_code ec;
+    std::filesystem::create_directories(shots_dir, ec);
+
+    DevScenario sc = build_authored_shot_scenario();
+    std::string base_id = sc.id;
+    if (base_id.size() > 54U) {
+      base_id.resize(54U);
+    }
+    std::string cand_id = base_id;
+    int suffix = 2;
+    auto id_exists = [&](std::string_view candidate) {
+      if (std::filesystem::exists(shots_dir / (std::string{candidate} + ".json"),
+                                  ec)) {
+        return true;
+      }
+      for (const auto &sh : shot_library_) {
+        if (sh.id == candidate) {
+          return true;
+        }
+      }
+      return false;
+    };
+    while (id_exists(cand_id) && suffix < 100) {
+      cand_id = base_id + "_" + std::to_string(suffix++);
+    }
+    sc.id = cand_id;
+    sc.export_filename = cand_id + ".mp4";
+
+    const std::filesystem::path dst = shots_dir / (sc.id + ".json");
+    save_dev_scenario(sc, dst);
+    shot_library_ = load_shot_library(shots_dir);
+    for (int idx = 0; idx < static_cast<int>(shot_library_.size()); ++idx) {
+      if (shot_library_[static_cast<std::size_t>(idx)].id == sc.id) {
+        selected_shot_index_ = idx;
+        break;
+      }
+    }
+    status_banner_ = "[SHOT SAVED] " + sc.name + " (" + sc.id + ".json)";
+    show_hud_toast(status_banner_, 5.0);
+    spdlog::info("[KEYFRAME STUDIO] Saved custom shot '{}' -> '{}'.", sc.name,
+                 dst.string());
+    return true;
+  } catch (const std::exception &ex) {
+    status_banner_ = std::string{"Shot save failed: "} + ex.what();
+    show_hud_toast(status_banner_, 5.0);
+    return false;
+  }
+}
+
+void DirectorUI::load_keyframes_into_authoring(const DevScenario &sc) {
+  apply_scenario_settings(sc, false);
+  authored_keyframes_ = sc.keyframes;
+  has_authored_kf_baseline_ = false;
+  if (!profiles_.empty()) {
+    const int p_idx =
+        std::clamp(selected_profile_, 0, static_cast<int>(profiles_.size()) - 1);
+    const auto &prof = profiles_[static_cast<std::size_t>(p_idx)];
+    if (!prof.rigs.empty()) {
+      const int r_idx =
+          std::clamp(selected_rig_, 0, static_cast<int>(prof.rigs.size()) - 1);
+      authored_kf_baseline_ = prof.rigs[static_cast<std::size_t>(r_idx)];
+      has_authored_kf_baseline_ = true;
+    }
+  }
+  std::memset(custom_shot_name_buf_, 0, sizeof(custom_shot_name_buf_));
+  const std::string edit_title = sc.name + " (Edit)";
+  const std::size_t n = std::min<std::size_t>(
+      edit_title.size(), sizeof(custom_shot_name_buf_) - 1U);
+  if (n > 0U) {
+    std::memcpy(custom_shot_name_buf_, edit_title.data(), n);
+  }
+  if (sc.category == "scale") {
+    kf_category_idx_ = 0;
+  } else if (sc.category == "moves") {
+    kf_category_idx_ = 1;
+  } else if (sc.category == "lens") {
+    kf_category_idx_ = 2;
+  } else if (sc.category == "special") {
+    kf_category_idx_ = 3;
+  } else if (sc.category == "multicam") {
+    kf_category_idx_ = 4;
+  }
+  kf_preview_scrub_sec_ = 0.0F;
+  kf_next_time_sec_ =
+      authored_keyframes_.empty()
+          ? 0.0F
+          : std::min(120.0F,
+                     static_cast<float>(authored_keyframes_.back().time_sec) +
+                         4.0F);
+  status_banner_ = "[KEYFRAME STUDIO] Loaded " +
+                   std::to_string(authored_keyframes_.size()) +
+                   " keyframes from '" + sc.name + "'.";
 }
 
 const CameraProfile *DirectorUI::active_profile() const noexcept {
@@ -2513,6 +2774,14 @@ bool DirectorUI::stop_recording(bool interrupted_full,
       sync_sequence_transport();
       insert_take_at(static_cast<int>(takes_.size()) - 1, 0U, true);
       preview_sequence_mode_ = true;
+    } else if (!reshoot_angle_active_ && !interrupted_full && !takes_.empty()) {
+      if (settings_.workflow_config.auto_queue_recorded_take) {
+        insert_take_at(static_cast<int>(takes_.size()) - 1,
+                       sequence_.clips().size(), true);
+      }
+      if (settings_.workflow_config.auto_open_edit_after_rec) {
+        pending_tab_select_ = 1;
+      }
     }
   } else {
     dev_rec_has_baselines_ = false;
@@ -3518,13 +3787,42 @@ void DirectorUI::sync_text_buffers_from_settings() {
   std::memcpy(screenshots_folder_buf_,
               settings_.storage_config.screenshots_folder.data(), shot_count);
 
-  const std::filesystem::path proj =
-      resolved_export_dir() / "SkyrimCinemaProject.scproj.json";
+  auto copy_str_buf = [](char *dst, std::size_t cap, const std::string &src) {
+    std::memset(dst, 0, cap);
+    const auto n = std::min<std::size_t>(src.size(), cap - 1);
+    std::memcpy(dst, src.data(), n);
+  };
+
+  std::filesystem::path proj =
+      settings_.project_config.project_file.empty()
+          ? (resolved_export_dir() / "SkyrimCinemaProject.scproj.json")
+          : utf8_to_path(settings_.project_config.project_file);
   const std::string proj_utf8 = path_to_utf8(proj);
-  std::memset(project_path_buf_, 0, sizeof(project_path_buf_));
-  const auto p_count =
-      std::min<std::size_t>(proj_utf8.size(), sizeof(project_path_buf_) - 1);
-  std::memcpy(project_path_buf_, proj_utf8.data(), p_count);
+  copy_str_buf(project_path_buf_, sizeof(project_path_buf_), proj_utf8);
+  copy_str_buf(project_name_buf_, sizeof(project_name_buf_),
+               settings_.project_config.project_name);
+  copy_str_buf(director_name_buf_, sizeof(director_name_buf_),
+               settings_.project_config.director_name);
+  copy_str_buf(scene_slate_buf_, sizeof(scene_slate_buf_),
+               settings_.project_config.scene_slate);
+  copy_str_buf(project_notes_buf_, sizeof(project_notes_buf_),
+               settings_.project_config.notes);
+
+  for (std::size_t si = 0; si < settings_.workspace_slots.size(); ++si) {
+    copy_str_buf(workspace_slot_name_bufs_[si],
+                 sizeof(workspace_slot_name_bufs_[si]),
+                 settings_.workspace_slots[si].name);
+  }
+
+  std::string exp_name = settings_.export_config.output_filename;
+  if (exp_name.empty()) {
+    exp_name = build_project_export_filename(settings_.project_config,
+                                             settings_.export_config.format);
+    if (settings_.export_config.auto_sync_from_project) {
+      settings_.export_config.output_filename = exp_name;
+    }
+  }
+  copy_str_buf(export_filename_buf_, sizeof(export_filename_buf_), exp_name);
 
   std::memset(title_overlay_buf_, 0, sizeof(title_overlay_buf_));
   const auto t_count =
@@ -3831,8 +4129,12 @@ void DirectorUI::insert_take_at(int take_index, std::size_t insert_pos,
         static_cast<std::int64_t>(std::llround(clamped_sec * 1'000'000.0))};
   }
 
+  const Timestamp still_dur{static_cast<std::int64_t>(std::llround(
+      std::clamp(static_cast<double>(settings_.workflow_config.default_still_duration_sec),
+                 1.0, 15.0) *
+      1'000'000.0))};
   const Timestamp out =
-      is_still ? Timestamp{std::chrono::seconds{4}}
+      is_still ? still_dur
                : (full_take
                       ? take_dur
                       : std::min(take_dur, Timestamp{std::chrono::seconds{10}}));
@@ -4212,24 +4514,250 @@ void DirectorUI::delete_selected_clip() {
   }
 }
 
+void DirectorUI::apply_workflow_defaults_on_init() noexcept {
+  op_state_.hide_game_hud_on_rec =
+      settings_.workflow_config.default_hide_hud_on_rec;
+  timeline_snap_ = settings_.workflow_config.default_timeline_snap;
+  monitor_muted_ = !settings_.workflow_config.default_monitor_audio;
+}
+
+void DirectorUI::apply_workspace_preset(int preset_id) {
+  if (preset_id == 0) {
+    // Dual-Pane Studio (1260x850)
+    record_show_takes_pane_ = true;
+    show_record_live_monitor_ = true;
+    popout_monitor_ = false;
+    popout_record_monitor_ = false;
+    record_expanded_width_ = 1260.0F;
+    pending_main_win_w_ = 1260.0F;
+    pending_main_win_h_ = 850.0F;
+    capture_current_workspace_to_settings();
+    settings_.workspace.main_w = 1260.0F;
+    settings_.workspace.main_h = 850.0F;
+    save_settings_safe("Applied Dual-Pane Studio workspace preset (1260x850).");
+  } else if (preset_id == 1) {
+    // Compact Record Bar (690x850)
+    record_show_takes_pane_ = false;
+    show_record_live_monitor_ = true;
+    popout_monitor_ = false;
+    popout_record_monitor_ = false;
+    settings_.workspace.record_compact_w = 690.0F;
+    pending_tab_select_ = 0;
+    pending_main_win_w_ = 690.0F;
+    pending_main_win_h_ = 850.0F;
+    capture_current_workspace_to_settings();
+    settings_.workspace.record_compact_w = 690.0F;
+    save_settings_safe("Applied Compact Record Bar workspace preset (690x850).");
+  } else if (preset_id == 2) {
+    // Pop-Out Dual Monitors
+    record_show_takes_pane_ = true;
+    show_record_live_monitor_ = true;
+    popout_monitor_ = true;
+    popout_record_monitor_ = true;
+    op_state_.show_preview_monitor = true;
+    pending_main_win_w_ = 1180.0F;
+    pending_main_win_h_ = 820.0F;
+    capture_current_workspace_to_settings();
+    save_settings_safe("Applied Pop-Out Dual Monitors workspace preset.");
+  }
+}
+
+void DirectorUI::apply_project_slate_to_lower_third() {
+  sync_export_from_project(true, true);
+  save_settings_safe(
+      "Applied Project Title, Slate & Director to Export Lower-Third & Filename.");
+}
+
+void DirectorUI::sync_export_from_project(bool include_lower_third,
+                                          bool force_filename) {
+  settings_.project_config.project_name = project_name_buf_;
+  settings_.project_config.director_name = director_name_buf_;
+  settings_.project_config.scene_slate = scene_slate_buf_;
+
+  auto copy_exp_buf = [](char *dst, std::size_t cap, const std::string &src) {
+    std::memset(dst, 0, cap);
+    const auto n = std::min<std::size_t>(src.size(), cap - 1);
+    std::memcpy(dst, src.data(), n);
+  };
+
+  if (force_filename || settings_.export_config.auto_sync_from_project) {
+    const std::string fname = build_project_export_filename(
+        settings_.project_config, settings_.export_config.format);
+    settings_.export_config.output_filename = fname;
+    copy_exp_buf(export_filename_buf_, sizeof(export_filename_buf_), fname);
+  }
+  if (!settings_.export_config.output_folder.empty()) {
+    copy_exp_buf(export_folder_buf_, sizeof(export_folder_buf_),
+                 settings_.export_config.output_folder);
+  }
+
+  if (include_lower_third) {
+    settings_.export_config.title_text = settings_.project_config.project_name;
+    std::string sub = settings_.project_config.scene_slate;
+    if (!settings_.project_config.director_name.empty()) {
+      if (!sub.empty()) {
+        sub += " | Dir. ";
+      }
+      sub += settings_.project_config.director_name;
+    }
+    settings_.export_config.title_subtitle = sub;
+    copy_exp_buf(title_overlay_buf_, sizeof(title_overlay_buf_),
+                 settings_.export_config.title_text);
+    copy_exp_buf(title_subtitle_buf_, sizeof(title_subtitle_buf_),
+                 settings_.export_config.title_subtitle);
+  }
+}
+
+void DirectorUI::save_workspace_to_slot(int slot_idx) {
+  if (slot_idx < 0 ||
+      slot_idx >= static_cast<int>(settings_.workspace_slots.size())) {
+    return;
+  }
+  const std::size_t ui = static_cast<std::size_t>(slot_idx);
+  std::string slot_name = workspace_slot_name_bufs_[ui];
+  if (slot_name.empty()) {
+    slot_name = "Workspace " + std::to_string(slot_idx + 1);
+    std::snprintf(workspace_slot_name_bufs_[ui],
+                  sizeof(workspace_slot_name_bufs_[ui]), "%s",
+                  slot_name.c_str());
+  }
+  capture_current_workspace_to_settings();
+  settings_.workspace_slots[ui].name = slot_name;
+  settings_.workspace_slots[ui].layout = settings_.workspace;
+  settings_.workspace_slots[ui].layout.has_saved_layout = true;
+  const std::string msg = "Saved layout to Workspace Slot " +
+                          std::to_string(slot_idx + 1) + " ('" + slot_name +
+                          "').";
+  save_settings_safe(msg.c_str());
+}
+
+void DirectorUI::load_workspace_from_slot(int slot_idx) {
+  if (slot_idx < 0 ||
+      slot_idx >= static_cast<int>(settings_.workspace_slots.size())) {
+    return;
+  }
+  const auto &slot = settings_.workspace_slots[static_cast<std::size_t>(slot_idx)];
+  if (!slot.layout.has_saved_layout) {
+    status_banner_ = "Workspace Slot " + std::to_string(slot_idx + 1) +
+                     " has no saved layout yet.";
+    return;
+  }
+  settings_.workspace = slot.layout;
+  apply_workspace_from_settings(true);
+  status_banner_ = "Loaded Workspace Slot " + std::to_string(slot_idx + 1) +
+                   " ('" + slot.name + "').";
+}
+
+void DirectorUI::create_new_project_scaffold() {
+  try {
+    settings_.project_config.project_name = project_name_buf_;
+    settings_.project_config.director_name = director_name_buf_;
+    settings_.project_config.scene_slate = scene_slate_buf_;
+    settings_.project_config.notes = project_notes_buf_;
+    if (settings_.project_config.project_name.empty()) {
+      settings_.project_config.project_name = "Untitled Skyrim Film";
+    }
+
+    std::string slug = sanitize_shot_id(settings_.project_config.project_name);
+    if (slug.empty()) {
+      slug = "skyrim_project";
+    }
+
+    const std::filesystem::path proj_root =
+        default_takes_dir_.parent_path() / "Projects" / slug;
+    if (!is_safe_local_shell_path(proj_root)) {
+      status_banner_ = "New project failed: unsafe local path.";
+      return;
+    }
+
+    const std::filesystem::path takes_dir = proj_root / "Takes";
+    const std::filesystem::path exports_dir = proj_root / "Exports";
+    const std::filesystem::path shots_dir = proj_root / "Screenshots";
+    const std::filesystem::path projects_dir = proj_root / "Projects";
+    const std::filesystem::path proj_file =
+        projects_dir / (slug + ".scproj.json");
+
+    std::error_code ec;
+    std::filesystem::create_directories(takes_dir, ec);
+    if (!ec) {
+      std::filesystem::create_directories(exports_dir, ec);
+    }
+    if (!ec) {
+      std::filesystem::create_directories(shots_dir, ec);
+    }
+    if (!ec) {
+      std::filesystem::create_directories(projects_dir, ec);
+    }
+    if (ec || is_reparse_point(proj_root)) {
+      status_banner_ = "New project failed: cannot create project folders.";
+      return;
+    }
+
+    settings_.storage_config.takes_folder = path_to_utf8(takes_dir);
+    settings_.export_config.output_folder = path_to_utf8(exports_dir);
+    settings_.storage_config.screenshots_folder = path_to_utf8(shots_dir);
+    settings_.project_config.project_file = path_to_utf8(proj_file);
+
+    sequence_ = EditSequence{};
+    undo_stack_.clear();
+    redo_stack_.clear();
+    selected_clip_ = -1;
+    preview_sequence_mode_ = false;
+    sync_sequence_transport();
+
+    save_sequence_project(sequence_, proj_file);
+    record_recent_project(settings_.project_config,
+                          settings_.project_config.project_file);
+    sync_export_from_project(true, true);
+    sync_text_buffers_from_settings();
+    save_settings_safe("Created new project workspace and folders.");
+    scan_takes_directory();
+    scan_exports_directory();
+    refresh_storage_status();
+    status_banner_ =
+        "Created new project '" + settings_.project_config.project_name +
+        "' at " + path_to_utf8(proj_root) + ".";
+    show_hud_toast("New Project Ready: " + settings_.project_config.project_name,
+                   3.5);
+  } catch (const std::exception &error) {
+    status_banner_ = std::string{"New project failed: "} + error.what();
+  }
+}
+
 void DirectorUI::save_project_file() {
   try {
+    settings_.project_config.project_name = project_name_buf_;
+    settings_.project_config.director_name = director_name_buf_;
+    settings_.project_config.scene_slate = scene_slate_buf_;
+    settings_.project_config.notes = project_notes_buf_;
+
     const auto path = utf8_to_path(project_path_buf_);
     if (!is_safe_local_shell_path(path)) {
       status_banner_ = "Project save failed: unsafe or remote file path.";
       return;
     }
+    if (path.has_parent_path()) {
+      std::error_code dir_ec;
+      std::filesystem::create_directories(path.parent_path(), dir_ec);
+    }
     save_sequence_project(sequence_, path);
+    settings_.project_config.project_file = path_to_utf8(path);
+    record_recent_project(settings_.project_config,
+                          settings_.project_config.project_file);
+    try {
+      save_director_settings(settings_, ini_path_);
+    } catch (const std::exception &) {
+    }
     status_banner_ = "Saved sequence project (" +
-                     std::to_string(sequence_.clips().size()) + " clips).";
+                     std::to_string(sequence_.clips().size()) + " clips) to " +
+                     path_to_utf8(path.filename()) + ".";
   } catch (const std::exception &error) {
     status_banner_ = std::string{"Project save failed: "} + error.what();
   }
 }
 
-void DirectorUI::load_project_file() {
+void DirectorUI::load_project_from_path(const std::filesystem::path &path) {
   try {
-    const auto path = utf8_to_path(project_path_buf_);
     if (!is_safe_local_shell_path(path)) {
       status_banner_ = "Project load failed: unsafe or remote file path.";
       return;
@@ -4254,11 +4782,64 @@ void DirectorUI::load_project_file() {
     selected_clip_ = sequence_.clips().empty() ? -1 : 0;
     preview_sequence_mode_ = !sequence_.clips().empty();
     sync_sequence_transport();
-    status_banner_ = "Loaded sequence project (" +
-                     std::to_string(sequence_.clips().size()) + " clips).";
+
+    settings_.project_config.project_file = path_to_utf8(path);
+    if (to_lower_copy(path.stem().stem().string()) != "" &&
+        (settings_.project_config.project_name.empty() ||
+         settings_.project_config.project_name == "Untitled Skyrim Film")) {
+      std::string derived = path.stem().stem().string();
+      if (!derived.empty() && derived != "SkyrimCinemaProject") {
+        settings_.project_config.project_name = derived;
+      }
+    }
+
+    bool switched_folders = false;
+    if (to_lower_copy(path.parent_path().filename().string()) == "projects") {
+      const std::filesystem::path proj_root = path.parent_path().parent_path();
+      std::error_code ec;
+      if (is_safe_local_shell_path(proj_root) &&
+          std::filesystem::is_directory(proj_root / "Takes", ec) && !ec &&
+          std::filesystem::is_directory(proj_root / "Exports", ec) && !ec) {
+        settings_.storage_config.takes_folder =
+            path_to_utf8(proj_root / "Takes");
+        settings_.export_config.output_folder =
+            path_to_utf8(proj_root / "Exports");
+        if (std::filesystem::is_directory(proj_root / "Screenshots", ec) &&
+            !ec) {
+          settings_.storage_config.screenshots_folder =
+              path_to_utf8(proj_root / "Screenshots");
+        }
+        switched_folders = true;
+      }
+    }
+
+    record_recent_project(settings_.project_config,
+                          settings_.project_config.project_file);
+    if (settings_.export_config.auto_sync_from_project) {
+      sync_export_from_project(false, true);
+    }
+    sync_text_buffers_from_settings();
+    if (switched_folders) {
+      scan_takes_directory();
+      scan_exports_directory();
+      refresh_storage_status();
+    }
+    try {
+      save_director_settings(settings_, ini_path_);
+    } catch (const std::exception &) {
+    }
+    status_banner_ =
+        "Loaded sequence project (" +
+        std::to_string(sequence_.clips().size()) + " clips)" +
+        (switched_folders ? " and switched to project Takes/Exports folders."
+                          : ".");
   } catch (const std::exception &error) {
     status_banner_ = std::string{"Project load failed: "} + error.what();
   }
+}
+
+void DirectorUI::load_project_file() {
+  load_project_from_path(utf8_to_path(project_path_buf_));
 }
 
 void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
@@ -4369,10 +4950,228 @@ void DirectorUI::handle_nle_keydown(std::uint32_t vk, bool ctrl, bool k_held,
   }
 }
 
+void DirectorUI::apply_ui_theme(int theme_id) noexcept {
+  const int clamped = std::clamp(theme_id, 0, 5);
+  applied_ui_theme_ = clamped;
+
+  ImGuiStyle &style = ImGui::GetStyle();
+  ImGui::StyleColorsDark(&style);
+  style.WindowRounding = 5.0F;
+  style.ChildRounding = 4.0F;
+  style.FrameRounding = 4.0F;
+  style.PopupRounding = 4.0F;
+  style.ScrollbarRounding = 4.0F;
+  style.GrabRounding = 3.0F;
+  style.TabRounding = 4.0F;
+  style.FrameBorderSize = 1.0F;
+  style.ChildBorderSize = 1.0F;
+  style.WindowPadding = ImVec2(10.0F, 8.0F);
+  style.FramePadding = ImVec2(7.0F, 4.0F);
+  style.ItemSpacing = ImVec2(7.0F, 5.0F);
+
+  if (clamped == 1) {
+    // Theme 1: Original DEV Blue (classic Dear ImGui dark slate + visible filled frames)
+    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.085F, 0.100F, 0.132F, 0.90F);
+    style.Colors[ImGuiCol_Border] = ImVec4(0.280F, 0.340F, 0.440F, 0.65F);
+    return;
+  }
+
+  ImVec4 *c = style.Colors;
+  auto set_palette = [&](ImVec4 win_bg, ImVec4 child_bg, ImVec4 frame_bg,
+                         ImVec4 frame_hov, ImVec4 border, ImVec4 text,
+                         ImVec4 text_dis, ImVec4 title_bg, ImVec4 title_act,
+                         ImVec4 accent, ImVec4 accent_hov, ImVec4 accent_act) {
+    c[ImGuiCol_WindowBg] = win_bg;
+    c[ImGuiCol_ChildBg] = child_bg;
+    c[ImGuiCol_PopupBg] = ImVec4(child_bg.x, child_bg.y, child_bg.z, 0.96F);
+    c[ImGuiCol_Border] = border;
+    c[ImGuiCol_Text] = text;
+    c[ImGuiCol_TextDisabled] = text_dis;
+    c[ImGuiCol_TitleBg] = title_bg;
+    c[ImGuiCol_TitleBgActive] = title_act;
+    c[ImGuiCol_TitleBgCollapsed] = title_bg;
+    c[ImGuiCol_FrameBg] = frame_bg;
+    c[ImGuiCol_FrameBgHovered] = frame_hov;
+    c[ImGuiCol_FrameBgActive] = accent_act;
+    c[ImGuiCol_Button] = frame_hov;
+    c[ImGuiCol_ButtonHovered] = accent_hov;
+    c[ImGuiCol_ButtonActive] = accent_act;
+    c[ImGuiCol_Header] = ImVec4(accent.x, accent.y, accent.z, 0.42F);
+    c[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.72F);
+    c[ImGuiCol_HeaderActive] = accent;
+    c[ImGuiCol_Tab] = frame_bg;
+    c[ImGuiCol_TabHovered] = accent_hov;
+    c[ImGuiCol_TabSelected] = accent;
+    c[ImGuiCol_TabDimmed] = title_bg;
+    c[ImGuiCol_TabDimmedSelected] =
+        ImVec4(accent.x * 0.75F, accent.y * 0.75F, accent.z * 0.75F, 1.0F);
+    c[ImGuiCol_CheckMark] = accent_hov;
+    c[ImGuiCol_SliderGrab] = accent;
+    c[ImGuiCol_SliderGrabActive] = accent_hov;
+    c[ImGuiCol_ResizeGrip] = ImVec4(accent.x, accent.y, accent.z, 0.30F);
+    c[ImGuiCol_ResizeGripHovered] = ImVec4(accent.x, accent.y, accent.z, 0.72F);
+    c[ImGuiCol_ResizeGripActive] = accent;
+    c[ImGuiCol_TableHeaderBg] = title_act;
+    c[ImGuiCol_TableBorderStrong] = border;
+    c[ImGuiCol_TableBorderLight] =
+        ImVec4(border.x, border.y, border.z, border.w * 0.45F);
+    c[ImGuiCol_Separator] = border;
+    c[ImGuiCol_SeparatorHovered] = accent;
+  };
+
+  if (clamped == 0) {
+    // 0: Cinema Dark Studio (Default) — obsidian slate + subtle Nordic brass accents
+    set_palette(
+        ImVec4(0.063F, 0.075F, 0.102F, 0.96F),
+        ImVec4(0.082F, 0.098F, 0.133F, 0.92F),
+        ImVec4(0.118F, 0.145F, 0.200F, 1.00F),
+        ImVec4(0.165F, 0.204F, 0.282F, 1.00F),
+        ImVec4(0.240F, 0.290F, 0.380F, 0.72F),
+        ImVec4(0.935F, 0.925F, 0.895F, 1.00F),
+        ImVec4(0.560F, 0.600F, 0.670F, 1.00F),
+        ImVec4(0.045F, 0.055F, 0.078F, 1.00F),
+        ImVec4(0.095F, 0.118F, 0.165F, 1.00F),
+        ImVec4(0.620F, 0.470F, 0.210F, 1.00F),
+        ImVec4(0.785F, 0.615F, 0.330F, 1.00F),
+        ImVec4(0.510F, 0.380F, 0.160F, 1.00F));
+  } else if (clamped == 2) {
+    // 2: I. Moth Priest's Codex — dark Apocrypha vellum + parchment & crimson seal accents
+    set_palette(
+        ImVec4(0.095F, 0.078F, 0.063F, 0.96F),
+        ImVec4(0.125F, 0.104F, 0.084F, 0.92F),
+        ImVec4(0.175F, 0.142F, 0.114F, 1.00F),
+        ImVec4(0.240F, 0.192F, 0.150F, 1.00F),
+        ImVec4(0.450F, 0.340F, 0.200F, 0.75F),
+        ImVec4(0.953F, 0.918F, 0.847F, 1.00F),
+        ImVec4(0.660F, 0.590F, 0.490F, 1.00F),
+        ImVec4(0.070F, 0.055F, 0.045F, 1.00F),
+        ImVec4(0.150F, 0.115F, 0.085F, 1.00F),
+        ImVec4(0.550F, 0.176F, 0.100F, 1.00F),
+        ImVec4(0.680F, 0.240F, 0.150F, 1.00F),
+        ImVec4(0.440F, 0.130F, 0.070F, 1.00F));
+  } else if (clamped == 3) {
+    // 3: II. Mzulft Oculory — Blackreach basalt + tonal brass & teal accents
+    set_palette(
+        ImVec4(0.043F, 0.059F, 0.075F, 0.96F),
+        ImVec4(0.065F, 0.090F, 0.118F, 0.92F),
+        ImVec4(0.095F, 0.140F, 0.175F, 1.00F),
+        ImVec4(0.135F, 0.205F, 0.245F, 1.00F),
+        ImVec4(0.550F, 0.430F, 0.220F, 0.72F),
+        ImVec4(0.920F, 0.910F, 0.865F, 1.00F),
+        ImVec4(0.540F, 0.620F, 0.640F, 1.00F),
+        ImVec4(0.030F, 0.045F, 0.060F, 1.00F),
+        ImVec4(0.078F, 0.115F, 0.145F, 1.00F),
+        ImVec4(0.240F, 0.480F, 0.450F, 1.00F),
+        ImVec4(0.785F, 0.615F, 0.330F, 1.00F),
+        ImVec4(0.180F, 0.370F, 0.350F, 1.00F));
+  } else if (clamped == 4) {
+    // 4: III. Solitude Projection Room — 35mm darkroom + tungsten amber accents
+    set_palette(
+        ImVec4(0.039F, 0.039F, 0.051F, 0.97F),
+        ImVec4(0.075F, 0.075F, 0.094F, 0.93F),
+        ImVec4(0.118F, 0.112F, 0.135F, 1.00F),
+        ImVec4(0.170F, 0.155F, 0.175F, 1.00F),
+        ImVec4(0.480F, 0.340F, 0.180F, 0.70F),
+        ImVec4(0.945F, 0.915F, 0.865F, 1.00F),
+        ImVec4(0.600F, 0.560F, 0.520F, 1.00F),
+        ImVec4(0.028F, 0.028F, 0.036F, 1.00F),
+        ImVec4(0.110F, 0.095F, 0.085F, 1.00F),
+        ImVec4(0.720F, 0.440F, 0.170F, 1.00F),
+        ImVec4(0.860F, 0.560F, 0.240F, 1.00F),
+        ImVec4(0.580F, 0.340F, 0.120F, 1.00F));
+  } else {
+    // 5: IV. Sovngarde Sky-Map — midnight High Hrothgar indigo + aurora emerald accents
+    set_palette(
+        ImVec4(0.027F, 0.051F, 0.090F, 0.96F),
+        ImVec4(0.051F, 0.086F, 0.149F, 0.92F),
+        ImVec4(0.082F, 0.133F, 0.220F, 1.00F),
+        ImVec4(0.118F, 0.195F, 0.305F, 1.00F),
+        ImVec4(0.220F, 0.560F, 0.500F, 0.72F),
+        ImVec4(0.895F, 0.925F, 0.960F, 1.00F),
+        ImVec4(0.520F, 0.610F, 0.720F, 1.00F),
+        ImVec4(0.020F, 0.036F, 0.068F, 1.00F),
+        ImVec4(0.065F, 0.120F, 0.200F, 1.00F),
+        ImVec4(0.200F, 0.560F, 0.480F, 1.00F),
+        ImVec4(0.345F, 0.820F, 0.710F, 1.00F),
+        ImVec4(0.150F, 0.440F, 0.380F, 1.00F));
+  }
+}
+
+void DirectorUI::capture_current_workspace_to_settings() {
+  auto &ws = settings_.workspace;
+  ws.has_saved_layout = true;
+  if (cur_main_w_ >= 460.0F && cur_main_h_ >= 360.0F) {
+    ws.main_x = cur_main_x_;
+    ws.main_y = cur_main_y_;
+    ws.main_h = cur_main_h_;
+    if (last_active_tab_ == 0 && !record_show_takes_pane_) {
+      ws.record_compact_w = std::clamp(cur_main_w_, 480.0F, 960.0F);
+      ws.main_w = std::max(record_expanded_width_, 1160.0F);
+    } else {
+      ws.main_w = cur_main_w_;
+      record_expanded_width_ = std::max(cur_main_w_, 1160.0F);
+    }
+  }
+  ws.record_show_takes_pane = record_show_takes_pane_;
+  ws.show_record_live_monitor = show_record_live_monitor_;
+  ws.record_monitor_height = std::clamp(record_monitor_height_, 120.0F, 600.0F);
+  ws.popout_nle_monitor = popout_monitor_;
+  if (cur_pop_nle_w_ >= 320.0F && cur_pop_nle_h_ >= 240.0F) {
+    ws.popout_nle_x = cur_pop_nle_x_;
+    ws.popout_nle_y = cur_pop_nle_y_;
+    ws.popout_nle_w = cur_pop_nle_w_;
+    ws.popout_nle_h = cur_pop_nle_h_;
+  }
+  ws.popout_record_monitor = popout_record_monitor_;
+  if (cur_pop_rec_w_ >= 320.0F && cur_pop_rec_h_ >= 240.0F) {
+    ws.popout_rec_x = cur_pop_rec_x_;
+    ws.popout_rec_y = cur_pop_rec_y_;
+    ws.popout_rec_w = cur_pop_rec_w_;
+    ws.popout_rec_h = cur_pop_rec_h_;
+  }
+  ws.show_viewfinder = op_state_.show_preview_monitor;
+  if (cur_vf_w_ >= 280.0F && cur_vf_h_ >= 220.0F) {
+    ws.viewfinder_x = cur_vf_x_;
+    ws.viewfinder_y = cur_vf_y_;
+    ws.viewfinder_w = cur_vf_w_;
+    ws.viewfinder_h = cur_vf_h_;
+  }
+}
+
+void DirectorUI::apply_workspace_from_settings(bool force_reapply) noexcept {
+  const auto &ws = settings_.workspace;
+  if (!ws.has_saved_layout && !force_reapply) {
+    return;
+  }
+  record_show_takes_pane_ = ws.record_show_takes_pane;
+  show_record_live_monitor_ = ws.show_record_live_monitor;
+  record_monitor_height_ = std::clamp(ws.record_monitor_height, 120.0F, 600.0F);
+  popout_monitor_ = ws.popout_nle_monitor;
+  popout_record_monitor_ = ws.popout_record_monitor;
+  op_state_.show_preview_monitor = ws.show_viewfinder;
+  record_expanded_width_ = std::max(ws.main_w, 1140.0F);
+
+  if (ws.has_saved_layout || force_reapply) {
+    pending_main_win_x_ = ws.main_x;
+    pending_main_win_y_ = ws.main_y;
+    pending_main_win_w_ =
+        (last_active_tab_ == 0 && !ws.record_show_takes_pane)
+            ? std::clamp(ws.record_compact_w, 660.0F, 920.0F)
+            : std::max(ws.main_w, 540.0F);
+    pending_main_win_h_ = std::max(ws.main_h, 420.0F);
+    pending_apply_popout_nle_rect_ = true;
+    pending_apply_popout_rec_rect_ = true;
+    pending_apply_viewfinder_rect_ = true;
+  }
+}
+
 void DirectorUI::render(bool &panel_open, double delta_seconds) {
   panel_open_ref_ = panel_open;
   if (!panel_open) {
     return;
+  }
+  if (applied_ui_theme_ != settings_.ui_theme) {
+    apply_ui_theme(settings_.ui_theme);
   }
 
   source_transport_.advance(delta_seconds);
@@ -4415,14 +5214,36 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
   }
 
   const ImGuiIO &io = ImGui::GetIO();
-  const float width = std::min(1260.0F, io.DisplaySize.x * 0.92F);
-  const float height = std::min(780.0F, io.DisplaySize.y * 0.90F);
-  ImGui::SetNextWindowSizeConstraints(ImVec2(460.0F, 360.0F),
+  const float width = std::min(1260.0F, io.DisplaySize.x * 0.94F);
+  const float height = std::min(860.0F, io.DisplaySize.y * 0.92F);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(540.0F, 420.0F),
                                       ImVec2(FLT_MAX, FLT_MAX));
-  ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
-  ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - width) * 0.5F,
-                                 (io.DisplaySize.y - height) * 0.5F),
-                          ImGuiCond_FirstUseEver);
+  if (pending_main_win_w_ > 0.0F) {
+    const float apply_w = std::clamp(pending_main_win_w_, 540.0F,
+                                     std::max(540.0F, io.DisplaySize.x * 0.98F));
+    const float apply_h = std::clamp(
+        (pending_main_win_h_ > 0.0F) ? pending_main_win_h_ : cur_main_h_,
+        420.0F, std::max(420.0F, io.DisplaySize.y * 0.96F));
+    ImGui::SetNextWindowSize(ImVec2(apply_w, apply_h), ImGuiCond_Always);
+    pending_main_win_w_ = -1.0F;
+    pending_main_win_h_ = -1.0F;
+  } else {
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
+  }
+  if (pending_main_win_x_ >= 0.0F && pending_main_win_y_ >= 0.0F) {
+    ImGui::SetNextWindowPos(
+        ImVec2(std::clamp(pending_main_win_x_, 0.0F,
+                          std::max(0.0F, io.DisplaySize.x - 200.0F)),
+               std::clamp(pending_main_win_y_, 0.0F,
+                          std::max(0.0F, io.DisplaySize.y - 120.0F))),
+        ImGuiCond_Always);
+    pending_main_win_x_ = -1.0F;
+    pending_main_win_y_ = -1.0F;
+  } else {
+    ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - width) * 0.5F,
+                                   (io.DisplaySize.y - height) * 0.5F),
+                            ImGuiCond_FirstUseEver);
+  }
   ImGui::SetNextWindowBgAlpha(settings_.panel_opacity);
 
   if (!ImGui::Begin("Skyrim Cinema - Director NLE", &panel_open,
@@ -4433,9 +5254,34 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
     return;
   }
   panel_open_ref_ = panel_open;
+  {
+    const ImVec2 win_pos = ImGui::GetWindowPos();
+    const ImVec2 win_sz = ImGui::GetWindowSize();
+    cur_main_x_ = win_pos.x;
+    cur_main_y_ = win_pos.y;
+    cur_main_w_ = win_sz.x;
+    cur_main_h_ = win_sz.y;
+    if ((last_active_tab_ != 0 || record_show_takes_pane_) &&
+        win_sz.x >= 960.0F) {
+      record_expanded_width_ = win_sz.x;
+    }
+  }
 
+  const char *proj_title =
+      (project_name_buf_[0] != '\0')
+          ? project_name_buf_
+          : (settings_.project_config.project_name.empty()
+                 ? "Untitled Skyrim Film"
+                 : settings_.project_config.project_name.c_str());
+  const char *slate_lbl =
+      (scene_slate_buf_[0] != '\0')
+          ? scene_slate_buf_
+          : (settings_.project_config.scene_slate.empty()
+                 ? "Scene 01"
+                 : settings_.project_config.scene_slate.c_str());
   ImGui::Text(
-      "Panel: %s  |  Rec Start: %s  |  Pause: %s  |  Stop: %s  |  Esc: Close",
+      "Project: %s [%s]  |  Panel: %s  |  Rec Start: %s  |  Pause: %s  |  Stop: %s  |  Esc: Close",
+      proj_title, slate_lbl,
       format_hotkey(settings_.toggle_hotkey).c_str(),
       format_hotkey(settings_.rec_start_hotkey).c_str(),
       format_hotkey(settings_.rec_pause_hotkey).c_str(),
@@ -4454,25 +5300,48 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
   ImGui::Separator();
 
   record_tab_active_ = false;
+  int active_tab_now = last_active_tab_;
+  const int req_tab = pending_tab_select_;
+  pending_tab_select_ = -1;
   if (ImGui::BeginTabBar("DirectorTabs")) {
-    if (ImGui::BeginTabItem("Record")) {
+    if (ImGui::BeginTabItem("Record", nullptr,
+                            (req_tab == 0) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      active_tab_now = 0;
       record_tab_active_ = true;
       render_record_tab();
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("Edit (NLE)")) {
+    if (ImGui::BeginTabItem("Edit (NLE)", nullptr,
+                            (req_tab == 1) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      active_tab_now = 1;
       render_edit_tab();
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("Export")) {
+    if (ImGui::BeginTabItem("Export", nullptr,
+                            (req_tab == 2) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      active_tab_now = 2;
       render_export_tab();
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("Settings")) {
+    if (ImGui::BeginTabItem("Settings", nullptr,
+                            (req_tab == 3) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      active_tab_now = 3;
       render_settings_tab();
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
+  }
+  if (active_tab_now != last_active_tab_) {
+    if (last_active_tab_ == 0 && !record_show_takes_pane_ &&
+        active_tab_now != 0) {
+      pending_main_win_w_ = std::max(record_expanded_width_, 1160.0F);
+      pending_main_win_h_ = cur_main_h_;
+    } else if (active_tab_now == 0 && !record_show_takes_pane_) {
+      pending_main_win_w_ =
+          std::clamp(settings_.workspace.record_compact_w, 660.0F, 880.0F);
+      pending_main_win_h_ = cur_main_h_;
+    }
+    last_active_tab_ = active_tab_now;
   }
 
   ImGui::End();
@@ -4480,9 +5349,26 @@ void DirectorUI::render(bool &panel_open, double delta_seconds) {
 
 void DirectorUI::render_popout_monitor() {
   if (popout_monitor_ && panel_open_ref_) {
-    ImGui::SetNextWindowSize(ImVec2(680.0F, 480.0F), ImGuiCond_FirstUseEver);
+    if (pending_apply_popout_nle_rect_) {
+      const auto &ws = settings_.workspace;
+      if (ws.popout_nle_x >= 0.0F && ws.popout_nle_y >= 0.0F) {
+        ImGui::SetNextWindowPos(ImVec2(ws.popout_nle_x, ws.popout_nle_y),
+                                ImGuiCond_Always);
+      }
+      ImGui::SetNextWindowSize(ImVec2(ws.popout_nle_w, ws.popout_nle_h),
+                               ImGuiCond_Always);
+      pending_apply_popout_nle_rect_ = false;
+    } else {
+      ImGui::SetNextWindowSize(ImVec2(680.0F, 480.0F), ImGuiCond_FirstUseEver);
+    }
     if (ImGui::Begin("Skyrim Cinema - Video Monitor", &popout_monitor_,
                      ImGuiWindowFlags_NoCollapse)) {
+      const ImVec2 pp = ImGui::GetWindowPos();
+      const ImVec2 ps = ImGui::GetWindowSize();
+      cur_pop_nle_x_ = pp.x;
+      cur_pop_nle_y_ = pp.y;
+      cur_pop_nle_w_ = ps.x;
+      cur_pop_nle_h_ = ps.y;
       const ImVec2 avail = ImGui::GetContentRegionAvail();
       render_video_monitor_pane(std::max(240.0F, avail.y), false);
     }
@@ -4498,9 +5384,26 @@ void DirectorUI::render_popout_monitor() {
           std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
       auto &rig = rigs[static_cast<std::size_t>(selected_rig_)];
       auto &lk = op_state_.slot_locks[static_cast<std::size_t>(selected_rig_)];
-      ImGui::SetNextWindowSize(ImVec2(500.0F, 360.0F), ImGuiCond_FirstUseEver);
+      if (pending_apply_popout_rec_rect_) {
+        const auto &ws = settings_.workspace;
+        if (ws.popout_rec_x >= 0.0F && ws.popout_rec_y >= 0.0F) {
+          ImGui::SetNextWindowPos(ImVec2(ws.popout_rec_x, ws.popout_rec_y),
+                                  ImGuiCond_Always);
+        }
+        ImGui::SetNextWindowSize(ImVec2(ws.popout_rec_w, ws.popout_rec_h),
+                                 ImGuiCond_Always);
+        pending_apply_popout_rec_rect_ = false;
+      } else {
+        ImGui::SetNextWindowSize(ImVec2(500.0F, 360.0F), ImGuiCond_FirstUseEver);
+      }
       if (ImGui::Begin("Skyrim Cinema - Live Camera Monitor",
                        &popout_record_monitor_, ImGuiWindowFlags_NoCollapse)) {
+        const ImVec2 rp = ImGui::GetWindowPos();
+        const ImVec2 rs = ImGui::GetWindowSize();
+        cur_pop_rec_x_ = rp.x;
+        cur_pop_rec_y_ = rp.y;
+        cur_pop_rec_w_ = rs.x;
+        cur_pop_rec_h_ = rs.y;
         if (ImGui::SmallButton("Screenshot##PopLive")) {
           request_screenshot_capture();
         }
@@ -5000,7 +5903,18 @@ void DirectorUI::render_operator_preview_monitor() {
   selected_rig_ =
       std::clamp(selected_rig_, 0, static_cast<int>(rigs.size()) - 1);
 
-  ImGui::SetNextWindowSize(ImVec2(410.0F, 345.0F), ImGuiCond_FirstUseEver);
+  if (pending_apply_viewfinder_rect_) {
+    const auto &ws = settings_.workspace;
+    if (ws.viewfinder_x >= 0.0F && ws.viewfinder_y >= 0.0F) {
+      ImGui::SetNextWindowPos(ImVec2(ws.viewfinder_x, ws.viewfinder_y),
+                              ImGuiCond_Always);
+    }
+    ImGui::SetNextWindowSize(ImVec2(ws.viewfinder_w, ws.viewfinder_h),
+                             ImGuiCond_Always);
+    pending_apply_viewfinder_rect_ = false;
+  } else {
+    ImGui::SetNextWindowSize(ImVec2(410.0F, 345.0F), ImGuiCond_FirstUseEver);
+  }
   ImGui::SetNextWindowBgAlpha(0.92F);
   bool keep_open = op_state_.show_preview_monitor;
   if (!ImGui::Begin("Skyrim Cinema - Camera Viewfinder", &keep_open,
@@ -5008,6 +5922,14 @@ void DirectorUI::render_operator_preview_monitor() {
     ImGui::End();
     op_state_.show_preview_monitor = keep_open;
     return;
+  }
+  {
+    const ImVec2 vp = ImGui::GetWindowPos();
+    const ImVec2 vs = ImGui::GetWindowSize();
+    cur_vf_x_ = vp.x;
+    cur_vf_y_ = vp.y;
+    cur_vf_w_ = vs.x;
+    cur_vf_h_ = vs.y;
   }
   op_state_.show_preview_monitor = keep_open;
 
@@ -5433,19 +6355,29 @@ void DirectorUI::render_record_tab() {
     ImGui::BeginDisabled(!can_start);
     const std::string start_btn =
         "Start Take (" + format_hotkey(settings_.rec_start_hotkey) + ")";
+    if (can_start) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14F, 0.52F, 0.28F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.18F, 0.66F, 0.36F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.11F, 0.42F, 0.22F, 1.0F));
+    }
     if (ImGui::Button(start_btn.c_str())) {
       (void)start_recording(take_label_buf_);
+    }
+    if (can_start) {
+      ImGui::PopStyleColor(3);
     }
     ImGui::EndDisabled();
     ui_tooltip("Start recording clean H.264 video + 48 kHz WASAPI audio + .screplay v2 motion telemetry.");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(175.0F);
+    ImGui::SetNextItemWidth(170.0F);
     ImGui::InputTextWithHint("##TakeLabel", "Scene/take label...",
                              take_label_buf_, sizeof(take_label_buf_));
     ui_tooltip("Optional human-readable scene or slate label attached to the take manifest.");
     ImGui::SameLine();
     const char *cap_presets[]{"Native", "1080p", "720p"};
-    ImGui::SetNextItemWidth(85.0F);
+    ImGui::SetNextItemWidth(82.0F);
     ImGui::Combo("##CaptureRes", &capture_res_preset_, cap_presets, 3);
     ui_tooltip("Capture resolution preset (Native swapchain, 1920x1080, or fast 1280x720 for legacy CPUs).");
     ImGui::SameLine();
@@ -5457,136 +6389,184 @@ void DirectorUI::render_record_tab() {
     ImGui::SameLine();
     if (ImGui::SmallButton(record_show_takes_pane_ ? "Hide Takes >>"
                                                    : "<< Show Takes")) {
-      record_show_takes_pane_ = !record_show_takes_pane_;
+      if (record_show_takes_pane_) {
+        if (cur_main_w_ >= 960.0F) {
+          record_expanded_width_ = cur_main_w_;
+        }
+        record_show_takes_pane_ = false;
+        pending_main_win_w_ =
+            std::clamp(settings_.workspace.record_compact_w, 660.0F, 880.0F);
+        pending_main_win_h_ = cur_main_h_;
+      } else {
+        if (cur_main_w_ >= 480.0F && cur_main_w_ <= 960.0F) {
+          settings_.workspace.record_compact_w = cur_main_w_;
+        }
+        record_show_takes_pane_ = true;
+        pending_main_win_w_ = std::max(record_expanded_width_, 1180.0F);
+        pending_main_win_h_ = cur_main_h_;
+      }
     }
-    ui_tooltip("Collapse or expand the right-hand Storage & Recorded Takes drawer so the Camera Studio fills the window.");
+    ui_tooltip("Snap-collapse or expand the right-hand Storage & Recorded Takes drawer, automatically resizing the window cleanly.");
   }
   ImGui::Separator();
 
   auto draw_camera_studio = [&]() {
-    {
-      char shot_hdr[128]{};
-      std::snprintf(shot_hdr, sizeof(shot_hdr),
-                    dev_scenario_armed_
-                        ? "Cinematic Shot Library (%zu Shots) [ARMED]###ShotLibHdr"
-                        : "Cinematic Shot Library (%zu Shots)###ShotLibHdr",
-                    shot_library_.size());
-      if (ImGui::CollapsingHeader(shot_hdr)) {
-        static constexpr std::array<const char *, 6> kCatLabels = {
-            "All", "Scale", "Moves", "Lens", "POV & Special", "Multi-Cam"};
-        static constexpr std::array<const char *, 6> kCatKeys = {
-            "", "scale", "moves", "lens", "special", "multicam"};
-        for (int c = 0; c < 6; ++c) {
-          if (c > 0) {
-            ImGui::SameLine();
-          }
-          const bool cat_active = (shot_cat_filter_ == c);
-          if (cat_active) {
-            ImGui::PushStyleColor(ImGuiCol_Button,
-                                  ImVec4(0.18F, 0.45F, 0.72F, 1.0F));
-          }
-          if (ImGui::SmallButton(kCatLabels[static_cast<std::size_t>(c)])) {
-            shot_cat_filter_ = c;
-          }
-          if (cat_active) {
-            ImGui::PopStyleColor();
-          }
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Reload##ShotLib")) {
-          shot_library_ = load_shot_library(profiles_dir_ / "shots");
-          selected_shot_index_ = shot_library_.empty() ? -1 : 0;
-        }
-        ui_tooltip("Rescan Data\\SKSE\\Plugins\\SkyrimCinema\\profiles\\shots\\*.json without restarting Skyrim.");
-
-        if (shot_library_.empty()) {
-          ImGui::TextDisabled(
-              "No shot JSONs found in SkyrimCinema\\profiles\\shots\\.");
+    // 1. Primary Studio Card: Director's Blocking Mode (Live 3D Cam)
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0F);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize,
+                        live_camera_preview_ ? 2.0F : 1.5F);
+    ImGui::PushStyleColor(
+        ImGuiCol_ChildBg,
+        live_camera_preview_ ? ImVec4(0.08F, 0.19F, 0.29F, 0.94F)
+                             : ImVec4(0.11F, 0.14F, 0.20F, 0.88F));
+    ImGui::PushStyleColor(
+        ImGuiCol_Border,
+        live_camera_preview_ ? ImVec4(0.45F, 0.84F, 1.0F, 0.98F)
+                             : ImVec4(0.32F, 0.56F, 0.82F, 0.88F));
+    if (ImGui::BeginChild("DirectorBlockingModeCard", ImVec2(0.0F, 68.0F), true,
+                          ImGuiWindowFlags_NoScrollbar |
+                              ImGuiWindowFlags_NoScrollWithMouse)) {
+      ImGui::PushStyleColor(
+          ImGuiCol_FrameBg,
+          live_camera_preview_ ? ImVec4(0.14F, 0.42F, 0.64F, 1.0F)
+                               : ImVec4(0.16F, 0.24F, 0.36F, 1.0F));
+      ImGui::PushStyleColor(
+          ImGuiCol_FrameBgHovered,
+          live_camera_preview_ ? ImVec4(0.20F, 0.56F, 0.82F, 1.0F)
+                               : ImVec4(0.22F, 0.34F, 0.50F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_CheckMark,
+                            ImVec4(0.65F, 0.92F, 1.0F, 1.0F));
+      ImGui::PushStyleColor(
+          ImGuiCol_Text,
+          live_camera_preview_ ? ImVec4(0.85F, 0.96F, 1.0F, 1.0F)
+                               : ImVec4(0.90F, 0.94F, 1.0F, 1.0F));
+      if (ImGui::Checkbox("DIRECTOR'S BLOCKING MODE (Live 3D Cam)",
+                          &live_camera_preview_)) {
+        if (live_camera_preview_) {
+          op_state_.camera_mode = PlayableCameraMode::free_rig;
+          op_state_.walkable_follow_mode = false;
         } else {
-          if (ImGui::BeginChild("ShotLibList", ImVec2(0.0F, 138.0F), true)) {
-            const char *filter_key =
-                kCatKeys[static_cast<std::size_t>(std::clamp(shot_cat_filter_, 0, 5))];
-            for (int s_idx = 0; s_idx < static_cast<int>(shot_library_.size());
-                 ++s_idx) {
-              const auto &sh = shot_library_[static_cast<std::size_t>(s_idx)];
-              if (filter_key[0] != '\0' && sh.category != filter_key) {
-                continue;
-              }
-              std::string badge;
-              if (sh.player_pov_free) {
-                badge = (sh.initial_pov == "first_person") ? "[1ST-P POV]"
-                                                           : "[POV FREE]";
-              } else if (sh.rig_motion == "panorama_360") {
-                badge = "[360 PAN]";
-              } else if (sh.rig_motion == "whip_pan") {
-                badge = "[WHIP PAN]";
-              } else if (std::abs(sh.initial_roll_deg) > 0.5F) {
-                badge = "[DUTCH]";
-              } else if (sh.category == "multicam") {
-                badge = "[MULTI]";
-              } else if (sh.initial_focal_length_mm >= kMinFocalLengthMm) {
-                badge = "[" +
-                        std::to_string(
-                            static_cast<int>(sh.initial_focal_length_mm + 0.5F)) +
-                        "mm]";
-              } else {
-                badge = "[SHOT]";
-              }
-              const std::string row_label =
-                  badge + "  " + sh.name + "##ShotItem_" + std::to_string(s_idx);
-              const bool is_sel = (selected_shot_index_ == s_idx);
-              if (ImGui::Selectable(row_label.c_str(), is_sel)) {
-                selected_shot_index_ = s_idx;
-              }
-              if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
-                selected_shot_index_ = s_idx;
-                apply_scenario_settings(sh, false);
-              }
-            }
-          }
-          ImGui::EndChild();
+          exit_live_cam_completely();
+          status_banner_ =
+              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
+        }
+      }
+      ImGui::PopStyleColor(4);
+      ui_tooltip(
+          "Master toggle for Full Director's Blocking Mode (shortcut: Shift+F11). "
+          "While ON, screen edges glow blue/white and Esc or Shift+F8 hides/reopens this panel so you can fly, frame, and lock cameras unobstructed. "
+          "Uncheck to confirm placement; then press Esc or Shift+F8 to return to normal Skyrim gameplay and standard Record/Pause/Stop controls.");
+      ImGui::SameLine();
+      if (live_camera_preview_) {
+        ImGui::TextColored(ImVec4(0.45F, 0.90F, 1.0F, 1.0F),
+                           "[ACTIVE - Esc/Shift+F8: Fly]");
+      } else {
+        ImGui::TextColored(ImVec4(0.60F, 0.72F, 0.88F, 1.0F),
+                           "[OFF - Shift+F11]");
+      }
+      ImGui::SameLine();
+      const float reset_btn_w = 82.0F;
+      const float avail_x = ImGui::GetWindowContentRegionMax().x;
+      if (avail_x - reset_btn_w > ImGui::GetCursorPosX()) {
+        ImGui::SetCursorPosX(avail_x - reset_btn_w);
+      }
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.60F, 0.20F, 0.15F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.78F, 0.28F, 0.21F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.48F, 0.15F, 0.11F, 1.0F));
+      if (ImGui::SmallButton("Reset Keys")) {
+        if (force_reset_controls_fn_) {
+          force_reset_controls_fn_("RecordResetBtn", true);
+        } else {
+          exit_live_cam_completely();
+          notify_controls_reset_toast("RecordResetBtn");
+        }
+      }
+      ImGui::PopStyleColor(3);
+      ui_tooltip("Force-restore Skyrim keyboard/mouse, ControlMap, and camera immediately (Global hotkey: Ctrl+Shift+F12).");
 
-          if (selected_shot_index_ >= 0 &&
-              selected_shot_index_ < static_cast<int>(shot_library_.size())) {
-            const auto &sel_shot =
-                shot_library_[static_cast<std::size_t>(selected_shot_index_)];
-            if (!sel_shot.description.empty()) {
-              ImGui::TextWrapped("%s", sel_shot.description.c_str());
-            }
-            const char *mode_txt =
-                sel_shot.player_pov_free
-                    ? "Player POV Free"
-                    : (sel_shot.walkable_follow ? "3rd Follow" : "Free 3D Rig");
-            ImGui::TextDisabled(
-                "Cat: %s  |  Mode: %s  |  Keyframes: %zu  |  Slate: %s",
-                sel_shot.category.c_str(), mode_txt, sel_shot.keyframes.size(),
-                sel_shot.lower_third_text.c_str());
-            ImGui::BeginDisabled(is_recording);
-            if (ImGui::Button("Load Shot##ShotLib")) {
-              apply_scenario_settings(sel_shot, false);
-            }
-            ui_tooltip("Apply this shot's camera mode, rig offset, lens optics, and lower-third slate immediately for free manual shooting.");
-            ImGui::SameLine();
-            if (ImGui::Button("Arm Move on Rec##ShotLib")) {
-              apply_scenario_settings(sel_shot, true);
-            }
-            ui_tooltip("Load this shot AND arm its timed keyframes/transitions to execute automatically when you press Start Recording (Shift+F6).");
-            ImGui::EndDisabled();
-            if (dev_scenario_armed_) {
-              ImGui::SameLine();
-              if (ImGui::Button("Disarm Move##ShotLib")) {
-                dev_scenario_armed_ = false;
-                dev_scenario_applied_ = false;
-                status_banner_ = "Shot motion keyframes disarmed.";
-              }
-              ui_tooltip("Cancel the armed automated keyframe choreography while keeping your current framing and lens settings.");
-            }
+      if (live_camera_preview_) {
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.15F, 0.50F, 0.78F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.22F, 0.62F, 0.92F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.12F, 0.42F, 0.68F, 1.0F));
+        if (ImGui::Button("Fly Full-Screen (Esc)")) {
+          enter_live_cam_operator_from_panel();
+          if (panel_open_ref_) {
+            requested_panel_open_ = false;
+            panel_open_request_pending_ = true;
           }
         }
-        ImGui::Separator();
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Hide this panel and fly the active camera full-screen while Blocking Mode remains ON (press Esc or Shift+F8 to reopen panel).");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.68F, 0.28F, 0.16F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.82F, 0.36F, 0.22F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.56F, 0.22F, 0.12F, 1.0F));
+        if (ImGui::Button("Exit Blocking")) {
+          exit_live_cam_completely();
+          status_banner_ =
+              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Confirm blocked cameras and turn off Director's Blocking Mode so Skyrim camera & controls return.");
+      } else {
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.16F, 0.46F, 0.74F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.24F, 0.58F, 0.88F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.12F, 0.38F, 0.62F, 1.0F));
+        if (ImGui::Button("Enter Blocking Mode (Shift+F11)")) {
+          toggle_operator_mode();
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Turn ON Director's Blocking Mode (Shift+F11) to fly and block cameras full-screen with Viewfinder, WASD+Space/C, RMB aim, and Lens pulls.");
       }
+      ImGui::SameLine();
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.20F, 0.34F, 0.54F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.28F, 0.46F, 0.70F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.16F, 0.28F, 0.46F, 1.0F));
+      if (ImGui::Button(op_state_.view_mode == CameraViewMode::first_person
+                            ? "3rd-P View (F)"
+                            : "1st-P View (F)")) {
+        op_state_.view_mode =
+            (op_state_.view_mode == CameraViewMode::first_person)
+                ? CameraViewMode::third_person
+                : CameraViewMode::first_person;
+        op_state_.camera_mode = PlayableCameraMode::free_rig;
+        live_camera_preview_ = true;
+        op_state_.walkable_follow_mode = false;
+      }
+      ImGui::PopStyleColor(3);
+      ui_tooltip("Switch between 1st-Person (through-the-lens framing) and 3rd-Person Set Observer (orbiting around 3D cinema camera props).");
+      ImGui::SameLine();
+      if (ImGui::Button("+ Add Cam") &&
+          current.rigs.size() < kMaxProfileRigs) {
+        add_camera_rig();
+      }
+      ui_tooltip("Add another camera slot (up to 4 total cameras) to this setup.");
+      ImGui::SameLine();
+      if (ImGui::Button("- Remove Cam") && current.rigs.size() > 1U) {
+        remove_active_camera_rig();
+      }
+      ui_tooltip("Remove the currently selected camera slot (minimum 1 camera required).");
     }
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
 
+    // 2. Profile, Recording Mode & Playable Camera Mode
     if (ImGui::BeginCombo("Camera Profile", current.name.c_str())) {
       for (int idx = 0; idx < static_cast<int>(profiles_.size()); ++idx) {
         const bool is_selected = (idx == selected_profile_);
@@ -5666,154 +6646,7 @@ void DirectorUI::render_record_tab() {
       ui_tooltip("Automatically hides Skyrim compass/crosshair/bars while recording and restores them on Stop/Pause/Reset.");
     }
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0F);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize,
-                        live_camera_preview_ ? 2.0F : 1.5F);
-    ImGui::PushStyleColor(
-        ImGuiCol_ChildBg,
-        live_camera_preview_ ? ImVec4(0.08F, 0.19F, 0.29F, 0.94F)
-                             : ImVec4(0.11F, 0.14F, 0.20F, 0.88F));
-    ImGui::PushStyleColor(
-        ImGuiCol_Border,
-        live_camera_preview_ ? ImVec4(0.45F, 0.84F, 1.0F, 0.98F)
-                             : ImVec4(0.32F, 0.56F, 0.82F, 0.88F));
-    if (ImGui::BeginChild("DirectorBlockingModeCard", ImVec2(0.0F, 68.0F), true,
-                          ImGuiWindowFlags_NoScrollbar |
-                              ImGuiWindowFlags_NoScrollWithMouse)) {
-      ImGui::PushStyleColor(
-          ImGuiCol_FrameBg,
-          live_camera_preview_ ? ImVec4(0.14F, 0.42F, 0.64F, 1.0F)
-                               : ImVec4(0.16F, 0.24F, 0.36F, 1.0F));
-      ImGui::PushStyleColor(
-          ImGuiCol_FrameBgHovered,
-          live_camera_preview_ ? ImVec4(0.20F, 0.56F, 0.82F, 1.0F)
-                               : ImVec4(0.22F, 0.34F, 0.50F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_CheckMark,
-                            ImVec4(0.65F, 0.92F, 1.0F, 1.0F));
-      ImGui::PushStyleColor(
-          ImGuiCol_Text,
-          live_camera_preview_ ? ImVec4(0.85F, 0.96F, 1.0F, 1.0F)
-                               : ImVec4(0.90F, 0.94F, 1.0F, 1.0F));
-      if (ImGui::Checkbox("DIRECTOR'S BLOCKING MODE (Live 3D Cam)",
-                          &live_camera_preview_)) {
-        if (live_camera_preview_) {
-          op_state_.camera_mode = PlayableCameraMode::free_rig;
-          op_state_.walkable_follow_mode = false;
-        } else {
-          exit_live_cam_completely();
-          status_banner_ =
-              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
-        }
-      }
-      ImGui::PopStyleColor(4);
-      ui_tooltip(
-          "Master toggle for Full Director's Blocking Mode (shortcut: Shift+F11). "
-          "While ON, screen edges glow blue/white and Esc or Shift+F8 hides/reopens this panel so you can fly, frame, and lock cameras unobstructed. "
-          "Uncheck to confirm placement; then press Esc or Shift+F8 to return to normal Skyrim gameplay and standard Record/Pause/Stop controls.");
-      ImGui::SameLine();
-      if (live_camera_preview_) {
-        ImGui::TextColored(ImVec4(0.45F, 0.90F, 1.0F, 1.0F),
-                           "[ACTIVE - Esc/Shift+F8: Fly]");
-      } else {
-        ImGui::TextColored(ImVec4(0.60F, 0.72F, 0.88F, 1.0F),
-                           "[OFF - Shift+F11]");
-      }
-
-      if (live_camera_preview_) {
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ImVec4(0.15F, 0.50F, 0.78F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                              ImVec4(0.22F, 0.62F, 0.92F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                              ImVec4(0.12F, 0.42F, 0.68F, 1.0F));
-        if (ImGui::Button("Fly Full-Screen (Esc)")) {
-          enter_live_cam_operator_from_panel();
-          if (panel_open_ref_) {
-            requested_panel_open_ = false;
-            panel_open_request_pending_ = true;
-          }
-        }
-        ImGui::PopStyleColor(3);
-        ui_tooltip("Hide this panel and fly the active camera full-screen while Blocking Mode remains ON (press Esc or Shift+F8 to reopen panel).");
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ImVec4(0.68F, 0.28F, 0.16F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                              ImVec4(0.82F, 0.36F, 0.22F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                              ImVec4(0.56F, 0.22F, 0.12F, 1.0F));
-        if (ImGui::Button("Exit Blocking")) {
-          exit_live_cam_completely();
-          status_banner_ =
-              "Director's Blocking Mode OFF - camera confirmed. Press Esc or Shift+F8 to return to gameplay.";
-        }
-        ImGui::PopStyleColor(3);
-        ui_tooltip("Confirm blocked cameras and turn off Director's Blocking Mode so Skyrim camera & controls return.");
-      } else {
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ImVec4(0.16F, 0.46F, 0.74F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                              ImVec4(0.24F, 0.58F, 0.88F, 1.0F));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                              ImVec4(0.12F, 0.38F, 0.62F, 1.0F));
-        if (ImGui::Button("Enter Blocking Mode (Shift+F11)")) {
-          toggle_operator_mode();
-        }
-        ImGui::PopStyleColor(3);
-        ui_tooltip("Turn ON Director's Blocking Mode (Shift+F11) to fly and block cameras full-screen with Viewfinder, WASD+Space/C, RMB aim, and Lens pulls.");
-      }
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Button,
-                            ImVec4(0.20F, 0.34F, 0.54F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                            ImVec4(0.28F, 0.46F, 0.70F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                            ImVec4(0.16F, 0.28F, 0.46F, 1.0F));
-      if (ImGui::Button(op_state_.view_mode == CameraViewMode::first_person
-                            ? "3rd-P View (F)"
-                            : "1st-P View (F)")) {
-        op_state_.view_mode =
-            (op_state_.view_mode == CameraViewMode::first_person)
-                ? CameraViewMode::third_person
-                : CameraViewMode::first_person;
-        op_state_.camera_mode = PlayableCameraMode::free_rig;
-        live_camera_preview_ = true;
-        op_state_.walkable_follow_mode = false;
-      }
-      ImGui::PopStyleColor(3);
-      ui_tooltip("Switch between 1st-Person (through-the-lens framing) and 3rd-Person Set Observer (orbiting around 3D cinema camera props).");
-      ImGui::SameLine();
-      if (ImGui::Button("+ Add Cam") &&
-          current.rigs.size() < kMaxProfileRigs) {
-        add_camera_rig();
-      }
-      ui_tooltip("Add another camera slot (up to 4 total cameras) to this setup.");
-      ImGui::SameLine();
-      if (ImGui::Button("- Remove Cam") && current.rigs.size() > 1U) {
-        remove_active_camera_rig();
-      }
-      ui_tooltip("Remove the currently selected camera slot (minimum 1 camera required).");
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Button,
-                            ImVec4(0.58F, 0.22F, 0.16F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                            ImVec4(0.76F, 0.30F, 0.22F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                            ImVec4(0.48F, 0.16F, 0.12F, 1.0F));
-      if (ImGui::Button("Reset Keys")) {
-        if (force_reset_controls_fn_) {
-          force_reset_controls_fn_("RecordResetBtn", true);
-        } else {
-          exit_live_cam_completely();
-          notify_controls_reset_toast("RecordResetBtn");
-        }
-      }
-      ImGui::PopStyleColor(3);
-      ui_tooltip("Force-restore Skyrim keyboard/mouse, ControlMap, and camera immediately (Global hotkey: Ctrl+Shift+F12).");
-    }
-    ImGui::EndChild();
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(2);
+    // 3. Camera Blocking ([1]-[4]) & 35mm Optics
 
     ImGui::Text("Camera Blocking (%zu / %zu):", current.rigs.size(),
                 kMaxProfileRigs);
@@ -5981,6 +6814,295 @@ void DirectorUI::render_record_tab() {
       ui_tooltip("Save all 1-4 camera rigs, labels, offsets, and focal lengths to a reusable custom profile JSON.");
     }
 
+    // 4. Cinematic Shot Library (31+ Shots) — underneath Camera Blocking
+    ImGui::Separator();
+    {
+      char shot_hdr[128]{};
+      std::snprintf(shot_hdr, sizeof(shot_hdr),
+                    dev_scenario_armed_
+                        ? "Cinematic Shot Library (%zu Shots) [ARMED]###ShotLibHdr"
+                        : "Cinematic Shot Library (%zu Shots)###ShotLibHdr",
+                    shot_library_.size());
+      if (ImGui::CollapsingHeader(shot_hdr)) {
+        static constexpr std::array<const char *, 6> kCatLabels = {
+            "All", "Scale", "Moves", "Lens", "POV & Special", "Multi-Cam"};
+        static constexpr std::array<const char *, 6> kCatKeys = {
+            "", "scale", "moves", "lens", "special", "multicam"};
+        for (int c_idx = 0; c_idx < 6; ++c_idx) {
+          if (c_idx > 0) {
+            ImGui::SameLine();
+          }
+          const bool cat_active = (shot_cat_filter_ == c_idx);
+          if (cat_active) {
+            ImGui::PushStyleColor(ImGuiCol_Button,
+                                  ImVec4(0.18F, 0.45F, 0.72F, 1.0F));
+          }
+          if (ImGui::SmallButton(kCatLabels[static_cast<std::size_t>(c_idx)])) {
+            shot_cat_filter_ = c_idx;
+          }
+          if (cat_active) {
+            ImGui::PopStyleColor();
+          }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reload##ShotLib")) {
+          shot_library_ = load_shot_library(profiles_dir_ / "shots");
+          selected_shot_index_ = shot_library_.empty() ? -1 : 0;
+        }
+        ui_tooltip("Rescan Data\\SKSE\\Plugins\\SkyrimCinema\\profiles\\shots\\*.json without restarting Skyrim.");
+
+        if (shot_library_.empty()) {
+          ImGui::TextDisabled(
+              "No shot JSONs found in SkyrimCinema\\profiles\\shots\\.");
+        } else {
+          if (ImGui::BeginChild("ShotLibList", ImVec2(0.0F, 138.0F), true)) {
+            const char *filter_key =
+                kCatKeys[static_cast<std::size_t>(std::clamp(shot_cat_filter_, 0, 5))];
+            for (int s_idx = 0; s_idx < static_cast<int>(shot_library_.size());
+                 ++s_idx) {
+              const auto &sh = shot_library_[static_cast<std::size_t>(s_idx)];
+              if (filter_key[0] != '\0' && sh.category != filter_key) {
+                continue;
+              }
+              std::string badge;
+              if (sh.player_pov_free) {
+                badge = (sh.initial_pov == "first_person") ? "[1ST-P POV]"
+                                                           : "[POV FREE]";
+              } else if (sh.rig_motion == "panorama_360") {
+                badge = "[360 PAN]";
+              } else if (sh.rig_motion == "whip_pan") {
+                badge = "[WHIP PAN]";
+              } else if (std::abs(sh.initial_roll_deg) > 0.5F) {
+                badge = "[DUTCH]";
+              } else if (sh.category == "multicam") {
+                badge = "[MULTI]";
+              } else if (sh.initial_focal_length_mm >= kMinFocalLengthMm) {
+                badge = "[" +
+                        std::to_string(
+                            static_cast<int>(sh.initial_focal_length_mm + 0.5F)) +
+                        "mm]";
+              } else {
+                badge = "[SHOT]";
+              }
+              const std::string row_label =
+                  badge + "  " + sh.name + "##ShotItem_" + std::to_string(s_idx);
+              const bool is_sel = (selected_shot_index_ == s_idx);
+              if (ImGui::Selectable(row_label.c_str(), is_sel)) {
+                selected_shot_index_ = s_idx;
+              }
+              if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+                selected_shot_index_ = s_idx;
+                apply_scenario_settings(sh, false);
+              }
+            }
+          }
+          ImGui::EndChild();
+
+          if (selected_shot_index_ >= 0 &&
+              selected_shot_index_ < static_cast<int>(shot_library_.size())) {
+            const auto &sel_shot =
+                shot_library_[static_cast<std::size_t>(selected_shot_index_)];
+            if (!sel_shot.description.empty()) {
+              ImGui::TextWrapped("%s", sel_shot.description.c_str());
+            }
+            const char *mode_txt =
+                sel_shot.player_pov_free
+                    ? "Player POV Free"
+                    : (sel_shot.walkable_follow ? "3rd Follow" : "Free 3D Rig");
+            ImGui::TextDisabled(
+                "Cat: %s  |  Mode: %s  |  Keyframes: %zu  |  Slate: %s",
+                sel_shot.category.c_str(), mode_txt, sel_shot.keyframes.size(),
+                sel_shot.lower_third_text.c_str());
+            ImGui::BeginDisabled(is_recording);
+            if (ImGui::Button("Load Shot##ShotLib")) {
+              apply_scenario_settings(sel_shot, false);
+            }
+            ui_tooltip("Apply this shot's camera mode, rig offset, lens optics, and lower-third slate immediately for free manual shooting.");
+            ImGui::SameLine();
+            if (ImGui::Button("Arm Move on Rec##ShotLib")) {
+              apply_scenario_settings(sel_shot, true);
+            }
+            ui_tooltip("Load this shot AND arm its timed keyframes/transitions to execute automatically when you press Start Recording (Shift+F6).");
+            ImGui::SameLine();
+            if (ImGui::Button("Edit Keys##ShotLib")) {
+              load_keyframes_into_authoring(sel_shot);
+            }
+            ui_tooltip("Load this shot's keyframes into the Keyframe Choreography Studio below to customize, scrub, or save a variation.");
+            ImGui::EndDisabled();
+            if (dev_scenario_armed_) {
+              ImGui::SameLine();
+              if (ImGui::Button("Disarm Move##ShotLib")) {
+                dev_scenario_armed_ = false;
+                dev_scenario_applied_ = false;
+                status_banner_ = "Shot motion keyframes disarmed.";
+              }
+              ui_tooltip("Cancel the armed automated keyframe choreography while keeping your current framing and lens settings.");
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Phase 4 Keyframe Choreography Studio — underneath Shot Library
+    {
+      char kf_hdr[128]{};
+      std::snprintf(kf_hdr, sizeof(kf_hdr),
+                    "Keyframe Choreography Studio (%zu Keys)###KfStudioHdr",
+                    authored_keyframes_.size());
+      if (ImGui::CollapsingHeader(kf_hdr)) {
+        ImGui::BeginDisabled(is_recording);
+        if (ImGui::Button("+ Capture Key##KfStudio")) {
+          capture_current_as_keyframe();
+        }
+        ui_tooltip("Capture current camera offset, focal length, Focus Pull, f-Stop, Dutch Roll, and slot into a timed keyframe.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(78.0F);
+        ImGui::DragFloat("Time (s)##KfTime", &kf_next_time_sec_, 0.25F, 0.0F,
+                         120.0F, "%.2fs");
+        ImGui::SameLine();
+        static constexpr const char *kEaseNames[] = {
+            "Smoothstep", "Linear", "Ease In/Out", "Whip Snap", "Hold"};
+        ImGui::SetNextItemWidth(105.0F);
+        ImGui::Combo("Ease##KfEase", &kf_easing_idx_, kEaseNames, 5);
+        ImGui::SameLine();
+        static constexpr const char *kPovNames[] = {
+            "Keep POV", "Snap 1st-P", "Snap 3rd-P"};
+        ImGui::SetNextItemWidth(100.0F);
+        ImGui::Combo("POV##KfPov", &kf_pov_snap_idx_, kPovNames, 3);
+
+        if (!authored_keyframes_.empty()) {
+          if (ImGui::BeginTable("AuthoredKfTable", 7,
+                                ImGuiTableFlags_Borders |
+                                    ImGuiTableFlags_RowBg |
+                                    ImGuiTableFlags_ScrollY,
+                                ImVec2(0.0F, 118.0F))) {
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 54.0F);
+            ImGui::TableSetupColumn("Lens", ImGuiTableColumnFlags_WidthFixed, 50.0F);
+            ImGui::TableSetupColumn("Focus/f#", ImGuiTableColumnFlags_WidthFixed, 86.0F);
+            ImGui::TableSetupColumn("Roll", ImGuiTableColumnFlags_WidthFixed, 52.0F);
+            ImGui::TableSetupColumn("Ease", ImGuiTableColumnFlags_WidthFixed, 76.0F);
+            ImGui::TableSetupColumn("Cam/POV", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Act", ImGuiTableColumnFlags_WidthFixed, 38.0F);
+            ImGui::TableHeadersRow();
+
+            int delete_idx = -1;
+            for (int k_idx = 0;
+                 k_idx < static_cast<int>(authored_keyframes_.size());
+                 ++k_idx) {
+              const auto &kf =
+                  authored_keyframes_[static_cast<std::size_t>(k_idx)];
+              ImGui::PushID(k_idx);
+              ImGui::TableNextRow();
+              ImGui::TableSetColumnIndex(0);
+              char t_lbl[32]{};
+              std::snprintf(t_lbl, sizeof(t_lbl), "%.2fs##KfRow", kf.time_sec);
+              if (ImGui::Selectable(t_lbl, false,
+                                    ImGuiSelectableFlags_AllowOverlap)) {
+                kf_preview_scrub_sec_ = static_cast<float>(kf.time_sec);
+                if (has_authored_kf_baseline_ && !current.rigs.empty()) {
+                  const DevScenario preview_sc = build_authored_shot_scenario();
+                  int next_r = std::clamp(selected_rig_, 0,
+                                          static_cast<int>(current.rigs.size()) - 1);
+                  evaluate_dev_scenario_at(
+                      preview_sc, kf.time_sec, authored_kf_baseline_,
+                      current.rigs[static_cast<std::size_t>(next_r)],
+                      op_state_.lens, next_r);
+                  op_state_.dutch_roll_deg = std::clamp(
+                      current.rigs[static_cast<std::size_t>(next_r)]
+                          .rotation_degrees.y,
+                      -45.0F, 45.0F);
+                }
+              }
+              ImGui::TableSetColumnIndex(1);
+              ImGui::Text("%.0fmm", static_cast<double>(kf.focal_length_mm));
+              ImGui::TableSetColumnIndex(2);
+              ImGui::Text("%.0fu f/%.1f",
+                          static_cast<double>(kf.focus_distance),
+                          static_cast<double>(kf.f_stop));
+              ImGui::TableSetColumnIndex(3);
+              ImGui::Text("%+.0f", static_cast<double>(kf.roll_deg));
+              ImGui::TableSetColumnIndex(4);
+              ImGui::TextUnformatted(keyframe_easing_to_string(kf.easing));
+              ImGui::TableSetColumnIndex(5);
+              ImGui::Text("Cam %d %s", kf.switch_rig_index + 1,
+                          kf.pov_snap.empty() ? "" : kf.pov_snap.c_str());
+              ImGui::TableSetColumnIndex(6);
+              if (ImGui::SmallButton("Del")) {
+                delete_idx = k_idx;
+              }
+              ImGui::PopID();
+            }
+            if (delete_idx >= 0) {
+              authored_keyframes_.erase(authored_keyframes_.begin() + delete_idx);
+              if (authored_keyframes_.empty()) {
+                has_authored_kf_baseline_ = false;
+                kf_next_time_sec_ = 0.0F;
+              }
+            }
+            ImGui::EndTable();
+          }
+
+          if (authored_keyframes_.size() >= 2U && has_authored_kf_baseline_ &&
+              !current.rigs.empty()) {
+            const float max_t = std::max(
+                0.1F, static_cast<float>(authored_keyframes_.back().time_sec));
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::SliderFloat("Live Scrub Preview##KfScrub",
+                                   &kf_preview_scrub_sec_, 0.0F, max_t,
+                                   "%.2fs")) {
+              const DevScenario preview_sc = build_authored_shot_scenario();
+              int next_r = std::clamp(selected_rig_, 0,
+                                      static_cast<int>(current.rigs.size()) - 1);
+              std::string snap;
+              evaluate_dev_scenario_at(
+                  preview_sc, static_cast<double>(kf_preview_scrub_sec_),
+                  authored_kf_baseline_,
+                  current.rigs[static_cast<std::size_t>(next_r)],
+                  op_state_.lens, next_r, &snap);
+              selected_rig_ =
+                  std::clamp(next_r, 0, static_cast<int>(current.rigs.size()) - 1);
+              op_state_.dutch_roll_deg = std::clamp(
+                  current.rigs[static_cast<std::size_t>(selected_rig_)]
+                      .rotation_degrees.y,
+                  -45.0F, 45.0F);
+            }
+            ui_tooltip("Scrub smoothly across your authored keyframes to preview camera position, lens zoom, focus pull, and Dutch roll live.");
+          }
+        }
+
+        ImGui::SetNextItemWidth(175.0F);
+        ImGui::InputTextWithHint("##CustomShotName", "Shot name to save...",
+                                 custom_shot_name_buf_,
+                                 sizeof(custom_shot_name_buf_));
+        ImGui::SameLine();
+        static constexpr const char *kCatUiNames[] = {
+            "Scale", "Moves", "Lens", "POV & Special", "Multi-Cam"};
+        ImGui::SetNextItemWidth(115.0F);
+        ImGui::Combo("Cat##KfCat", &kf_category_idx_, kCatUiNames, 5);
+
+        ImGui::BeginDisabled(authored_keyframes_.empty());
+        if (ImGui::Button("Arm on Rec##KfStudio")) {
+          const DevScenario built = build_authored_shot_scenario();
+          apply_scenario_settings(built, true);
+        }
+        ui_tooltip("Arm these keyframes immediately so pressing Shift+F6 executes the choreography live.");
+        ImGui::SameLine();
+        if (ImGui::Button("Save to Library##KfStudio")) {
+          (void)save_authored_shot_to_library();
+        }
+        ui_tooltip("Save this custom keyframed shot atomically to profiles\\shots\\custom_*.json so it appears in the Cinematic Shot Library.");
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##KfStudio")) {
+          authored_keyframes_.clear();
+          has_authored_kf_baseline_ = false;
+          kf_next_time_sec_ = 0.0F;
+          kf_preview_scrub_sec_ = 0.0F;
+        }
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+      }
+    }
+
     ImGui::Separator();
     ImGui::Text("Preflight: %s  |  %s", report.ready() ? "READY" : "BLOCKED",
                 report.recording_scope.c_str());
@@ -6006,6 +7128,11 @@ void DirectorUI::render_record_tab() {
     render_storage_gauge();
     ImGui::Separator();
     ImGui::Text("Recorded Takes & Stills (%zu):", takes_.size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Edit (NLE) ->##GoEdit")) {
+      pending_tab_select_ = 1;
+    }
+    ui_tooltip("Jump directly to the Edit (NLE) workspace to assemble and cut your takes on Timeline V1/A1.");
     const float tbl_h = std::max(180.0F, ImGui::GetContentRegionAvail().y - 6.0F);
     if (ImGui::BeginTable("TakesTable", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -6096,23 +7223,30 @@ void DirectorUI::render_record_tab() {
   };
 
   if (record_show_takes_pane_) {
-    // Two-Column Body: Camera Studio (Left) | Storage & Recorded Takes (Right)
+    // Two-Column Body: Camera Studio (Left, scrollable) | Storage & Recorded Takes (Right)
     if (ImGui::BeginTable("RecordSplit", 2,
                           ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_BordersInnerV)) {
       ImGui::TableSetupColumn("Camera", ImGuiTableColumnFlags_WidthStretch,
-                              0.48F);
+                              0.55F);
       ImGui::TableSetupColumn("Takes", ImGuiTableColumnFlags_WidthStretch,
-                              0.52F);
+                              0.45F);
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
-      draw_camera_studio();
+      if (ImGui::BeginChild("RecordStudioScroll", ImVec2(0.0F, 0.0F), false)) {
+        draw_camera_studio();
+      }
+      ImGui::EndChild();
       ImGui::TableSetColumnIndex(1);
       draw_takes_pane();
       ImGui::EndTable();
     }
   } else {
-    draw_camera_studio();
+    if (ImGui::BeginChild("RecordStudioScrollCompact", ImVec2(0.0F, 0.0F),
+                          false)) {
+      draw_camera_studio();
+    }
+    ImGui::EndChild();
   }
 }
 
@@ -6121,26 +7255,53 @@ void DirectorUI::render_record_tab() {
 // -------------------------------------------------------------------------
 
 void DirectorUI::render_media_bin(float pane_height) {
-  if (!ImGui::BeginChild("NleMediaBin", ImVec2(0.0F, pane_height), true)) {
+  if (!ImGui::BeginChild("NleMediaBin", ImVec2(0.0F, pane_height), true,
+                         ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoScrollWithMouse)) {
     ImGui::EndChild();
     return;
   }
-  ImGui::TextUnformatted("MEDIA BIN (Drag onto Timeline)");
-  ImGui::SetNextItemWidth(-122.0F);
-  ImGui::InputTextWithHint("##MediaFilter", "Filter takes...",
-                           media_filter_buf_, sizeof(media_filter_buf_));
-  ui_tooltip("Filter recorded takes and [IMG] screenshots by ID or label.");
-  ImGui::SameLine();
-  if (ImGui::Button("Refresh")) {
-    scan_takes_directory();
-    refresh_storage_status();
+  const ImGuiStyle &style = ImGui::GetStyle();
+  const float btn_pad_w = style.FramePadding.x * 2.0F;
+  const float spacing_x = style.ItemSpacing.x;
+  const float refresh_w = ImGui::CalcTextSize("Refresh").x + btn_pad_w;
+  const float folder_w = ImGui::CalcTextSize("Folder").x + btn_pad_w;
+  const float top_btns_w = refresh_w + folder_w + spacing_x * 2.0F;
+  const float avail_top_w = ImGui::GetContentRegionAvail().x;
+
+  ImGui::TextDisabled("MEDIA BIN (%zu)", takes_.size() + 1U);
+  if (avail_top_w - top_btns_w >= 95.0F) {
+    ImGui::SetNextItemWidth(avail_top_w - top_btns_w);
+    ImGui::InputTextWithHint("##MediaFilter", "Filter takes...",
+                             media_filter_buf_, sizeof(media_filter_buf_));
+    ui_tooltip("Filter recorded takes and [IMG] screenshots by ID or label.");
+    ImGui::SameLine();
+    if (ImGui::Button("Refresh")) {
+      scan_takes_directory();
+      refresh_storage_status();
+    }
+    ui_tooltip("Rescan Takes Folder and Screenshots Folder for new captures.");
+    ImGui::SameLine();
+    if (ImGui::Button("Folder")) {
+      open_takes_folder();
+    }
+    ui_tooltip("Open your Recorded Takes folder in Windows Explorer.");
+  } else {
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##MediaFilter", "Filter takes...",
+                             media_filter_buf_, sizeof(media_filter_buf_));
+    ui_tooltip("Filter recorded takes and [IMG] screenshots by ID or label.");
+    if (ImGui::Button("Refresh")) {
+      scan_takes_directory();
+      refresh_storage_status();
+    }
+    ui_tooltip("Rescan Takes Folder and Screenshots Folder for new captures.");
+    ImGui::SameLine();
+    if (ImGui::Button("Folder")) {
+      open_takes_folder();
+    }
+    ui_tooltip("Open your Recorded Takes folder in Windows Explorer.");
   }
-  ui_tooltip("Rescan Takes Folder and Screenshots Folder for new captures.");
-  ImGui::SameLine();
-  if (ImGui::Button("Folder")) {
-    open_takes_folder();
-  }
-  ui_tooltip("Open your Recorded Takes folder in Windows Explorer.");
   ImGui::Separator();
 
   auto find_take_idx = [&](std::string_view id) -> int {
@@ -6161,7 +7322,9 @@ void DirectorUI::render_media_bin(float pane_height) {
       const std::size_t ref_clips = count_sequence_clips_for_take(victim.id);
       ImGui::PushStyleColor(ImGuiCol_ChildBg,
                             ImVec4(0.28F, 0.10F, 0.10F, 0.90F));
-      if (ImGui::BeginChild("ConfirmDeleteTakeBox", ImVec2(0.0F, ref_clips > 0 ? 74.0F : 56.0F), true)) {
+      if (ImGui::BeginChild("ConfirmDeleteTakeBox",
+                            ImVec2(0.0F, ref_clips > 0 ? 74.0F : 56.0F),
+                            true)) {
         ImGui::TextColored(ImVec4(1.0F, 0.72F, 0.72F, 1.0F),
                            "Delete '%s' (%s) from disk?", victim.id.c_str(),
                            format_bytes_human(victim.byte_size).c_str());
@@ -6197,7 +7360,11 @@ void DirectorUI::render_media_bin(float pane_height) {
       renaming_take_id_.clear();
     } else {
       ImGui::Text("Label for %s:", renaming_take_id_.c_str());
-      ImGui::SetNextItemWidth(-108.0F);
+      const float save_w = ImGui::CalcTextSize("Save").x + btn_pad_w;
+      const float cancel_w = ImGui::CalcTextSize("Cancel").x + btn_pad_w;
+      const float ren_btns_w = save_w + cancel_w + spacing_x * 2.0F;
+      const float ren_avail = ImGui::GetContentRegionAvail().x;
+      ImGui::SetNextItemWidth(std::max(80.0F, ren_avail - ren_btns_w));
       const bool enter_pressed = ImGui::InputTextWithHint(
           "##RenameTakeInput", "Scene / take label...", rename_label_buf_,
           sizeof(rename_label_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
@@ -6214,102 +7381,127 @@ void DirectorUI::render_media_bin(float pane_height) {
     }
   }
 
+  const float plus_w = ImGui::CalcTextSize("+").x + btn_pad_w;
+  const float ren_w = ImGui::CalcTextSize("Ren").x + btn_pad_w;
+  const float del_w = ImGui::CalcTextSize("Del").x + btn_pad_w;
+  const float actions_col_w =
+      std::max(96.0F, plus_w + ren_w + del_w + spacing_x * 2.0F + 8.0F);
+
   const std::string filter_lower = to_lower_copy(media_filter_buf_);
-  auto draw_media_row = [&](int idx, const std::string &id,
-                            const std::string &label, double dur_sec,
-                            std::uint64_t byte_size, const char *badge) {
-    const std::string display = id + (label.empty() ? "" : " - " + label);
-    if (!filter_lower.empty() &&
-        to_lower_copy(display).find(filter_lower) == std::string::npos) {
-      return;
-    }
-    ImGui::PushID(idx + 100);
-    const ImVec4 col = clip_accent_color(id);
-    ImGui::ColorButton("##Swatch", col,
-                       ImGuiColorEditFlags_NoTooltip |
-                           ImGuiColorEditFlags_NoPicker,
-                       ImVec2(10.0F, 18.0F));
-    ImGui::SameLine();
+  if (ImGui::BeginTable(
+          "MediaBinTable", 2,
+          ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+              ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+          ImVec2(0.0F, 0.0F))) {
+    ImGui::TableSetupColumn("Clip", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                            actions_col_w);
 
-    const bool selected = (idx == selected_source_take_);
-    const float reserve_w = (idx >= 0) ? 94.0F : 28.0F;
-    if (ImGui::Selectable(
-            display.c_str(), selected, ImGuiSelectableFlags_None,
-            ImVec2(std::max(40.0F, ImGui::GetContentRegionAvail().x - reserve_w),
-                   0.0F))) {
-      select_source_take(idx);
-      preview_sequence_mode_ = false;
-    }
-    if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
-      const int payload_idx = idx;
-      ImGui::SetDragDropPayload("SC_MEDIA_TAKE", &payload_idx,
-                                sizeof(payload_idx));
-      ImGui::Text("Insert %s (%s)", display.c_str(), badge);
-      ImGui::EndDragDropSource();
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+")) {
-      insert_take_at(idx, sequence_.clips().size(), idx >= 0);
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Append full clip to Timeline V1");
-    }
-    if (idx >= 0) {
+    auto draw_media_row = [&](int idx, const std::string &id,
+                              const std::string &label, double dur_sec,
+                              std::uint64_t byte_size, const char *badge) {
+      const std::string display = id + (label.empty() ? "" : " - " + label);
+      if (!filter_lower.empty() &&
+          to_lower_copy(display).find(filter_lower) == std::string::npos) {
+        return;
+      }
+      ImGui::PushID(idx + 100);
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      const ImVec4 col = clip_accent_color(id);
+      ImGui::ColorButton("##Swatch", col,
+                         ImGuiColorEditFlags_NoTooltip |
+                             ImGuiColorEditFlags_NoPicker,
+                         ImVec2(8.0F, 16.0F));
       ImGui::SameLine();
-      if (ImGui::SmallButton("Ren")) {
-        renaming_take_id_ = id;
-        pending_delete_take_id_.clear();
-        std::snprintf(rename_label_buf_, sizeof(rename_label_buf_), "%s",
-                      label.c_str());
+      const bool selected = (idx == selected_source_take_);
+      if (ImGui::Selectable(display.c_str(), selected,
+                            ImGuiSelectableFlags_None,
+                            ImVec2(0.0F, 0.0F))) {
+        select_source_take(idx);
+        preview_sequence_mode_ = false;
       }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Rename clip label");
+        ImGui::SetTooltip("%s\n%s | %s", display.c_str(),
+                          format_timecode(Timestamp{static_cast<std::int64_t>(
+                                              std::llround(dur_sec * 1'000'000.0))})
+                              .c_str(),
+                          badge);
       }
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Button,
-                            ImVec4(0.48F, 0.16F, 0.16F, 0.90F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                            ImVec4(0.78F, 0.22F, 0.22F, 1.0F));
-      if (ImGui::SmallButton("Del")) {
-        pending_delete_take_id_ = id;
-        renaming_take_id_.clear();
+      if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+        const int payload_idx = idx;
+        ImGui::SetDragDropPayload("SC_MEDIA_TAKE", &payload_idx,
+                                  sizeof(payload_idx));
+        ImGui::Text("Insert %s (%s)", display.c_str(), badge);
+        ImGui::EndDragDropSource();
       }
-      ImGui::PopStyleColor(2);
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Delete take files from disk");
+      if (idx >= 0) {
+        ImGui::TextDisabled(
+            "  %s | %s | %s",
+            format_timecode(Timestamp{static_cast<std::int64_t>(
+                                std::llround(dur_sec * 1'000'000.0))})
+                .c_str(),
+            badge, format_bytes_human(byte_size).c_str());
+      } else {
+        ImGui::TextDisabled(
+            "  %s | %s",
+            format_timecode(Timestamp{static_cast<std::int64_t>(
+                                std::llround(dur_sec * 1'000'000.0))})
+                .c_str(),
+            badge);
       }
-    }
-    if (idx >= 0) {
-      ImGui::TextDisabled(
-          "   %s | %s | %s",
-          format_timecode(Timestamp{static_cast<std::int64_t>(
-                              std::llround(dur_sec * 1'000'000.0))})
-              .c_str(),
-          badge, format_bytes_human(byte_size).c_str());
-    } else {
-      ImGui::TextDisabled(
-          "   %s | %s",
-          format_timecode(Timestamp{static_cast<std::int64_t>(
-                              std::llround(dur_sec * 1'000'000.0))})
-              .c_str(),
-          badge);
-    }
-    ImGui::PopID();
-  };
 
-  for (int t_idx = static_cast<int>(takes_.size()) - 1; t_idx >= 0; --t_idx) {
-    const auto &t = takes_[static_cast<std::size_t>(t_idx)];
-    const std::string badge =
-        t.is_still_image
-            ? ("IMG " + std::to_string(t.video_width) + "x" +
-               std::to_string(t.video_height))
-            : (t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p" +
-                              (t.has_audio ? "+AAC" : ""))
-                           : std::string{"Manifest"});
-    draw_media_row(t_idx, t.id, t.label, t.duration_seconds, t.byte_size,
-                   badge.c_str());
+      ImGui::TableSetColumnIndex(1);
+      if (ImGui::SmallButton("+")) {
+        insert_take_at(idx, sequence_.clips().size(), idx >= 0);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Append full clip to Timeline V1");
+      }
+      if (idx >= 0) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Ren")) {
+          renaming_take_id_ = id;
+          pending_delete_take_id_.clear();
+          std::snprintf(rename_label_buf_, sizeof(rename_label_buf_), "%s",
+                        label.c_str());
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Rename clip label");
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.48F, 0.16F, 0.16F, 0.90F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.78F, 0.22F, 0.22F, 1.0F));
+        if (ImGui::SmallButton("Del")) {
+          pending_delete_take_id_ = id;
+          renaming_take_id_.clear();
+        }
+        ImGui::PopStyleColor(2);
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Delete take files from disk");
+        }
+      }
+      ImGui::PopID();
+    };
+
+    for (int t_idx = static_cast<int>(takes_.size()) - 1; t_idx >= 0; --t_idx) {
+      const auto &t = takes_[static_cast<std::size_t>(t_idx)];
+      const std::string badge =
+          t.is_still_image
+              ? ("IMG " + std::to_string(t.video_width) + "x" +
+                 std::to_string(t.video_height))
+              : (t.has_video ? ("MP4 " + std::to_string(t.video_height) + "p" +
+                                (t.has_audio ? "+AAC" : ""))
+                             : std::string{"Manifest"});
+      draw_media_row(t_idx, t.id, t.label, t.duration_seconds, t.byte_size,
+                     badge.c_str());
+    }
+    draw_media_row(-1, "demo-take-01", "Synthetic 60s", 60.0, 0ULL, "Built-in");
+
+    ImGui::EndTable();
   }
-  draw_media_row(-1, "demo-take-01", "Synthetic 60s", 60.0, 0ULL, "Built-in");
 
   ImGui::EndChild();
 }
@@ -6636,7 +7828,9 @@ void DirectorUI::render_video_monitor_canvas(float max_w, float max_h) {
 
 void DirectorUI::render_video_monitor_pane(float pane_height,
                                            bool allow_popout_btn) {
-  if (!ImGui::BeginChild("NleVideoMonitor", ImVec2(0.0F, pane_height), true)) {
+  if (!ImGui::BeginChild("NleVideoMonitor", ImVec2(0.0F, pane_height), true,
+                         ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoScrollWithMouse)) {
     ImGui::EndChild();
     return;
   }
@@ -6651,54 +7845,6 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
   }
   ui_tooltip("Preview the edited V1/A1 Timeline sequence with transitions and speed ramps.");
   ImGui::SameLine();
-  ImGui::Checkbox("Safe Guides", &show_safe_guides_);
-  ui_tooltip("Show 5% Action Safe and 10% Title Safe margin guides.");
-  ImGui::SameLine();
-  ImGui::Checkbox("Thirds", &show_thirds_guide_);
-  ui_tooltip("Show Rule-of-Thirds grid lines and intersection power points.");
-  ImGui::SameLine();
-  ImGui::Checkbox("Golden", &show_golden_guide_);
-  ui_tooltip("Show Golden Ratio (Phi 1.618) grid lines and Golden Spiral guide.");
-  ImGui::SameLine();
-  {
-    char rot_lbl[24]{};
-    std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##NleMon",
-                  (golden_guide_rotation_ % 4) * 90);
-    if (ImGui::SmallButton(rot_lbl)) {
-      show_golden_guide_ = true;
-      golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
-    }
-    ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
-  }
-  ImGui::SameLine();
-  if (ImGui::SmallButton("Screenshot##NleMon")) {
-    capture_nle_monitor_screenshot();
-  }
-  ui_tooltip("Save the current decoded Video Monitor frame as a PNG still (screencapture-NNN.png) into Screenshots Folder.");
-  if (allow_popout_btn) {
-    ImGui::SameLine();
-    if (ImGui::SmallButton(popout_monitor_ ? "Dock Monitor" : "Pop-Out")) {
-      popout_monitor_ = !popout_monitor_;
-    }
-    ui_tooltip("Detach the NLE Video Monitor into an independent movable/resizable window.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("S")) {
-      monitor_size_preset_ = 0;
-    }
-    ui_tooltip("Compact monitor size.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("M")) {
-      monitor_size_preset_ = 1;
-    }
-    ui_tooltip("Medium monitor size.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("L")) {
-      monitor_size_preset_ = 2;
-    }
-    ui_tooltip("Large monitor size.");
-  }
-
-  ImGui::SameLine();
   bool audio_on = !monitor_muted_;
   if (ImGui::Checkbox("Monitor Audio", &audio_on)) {
     monitor_muted_ = !audio_on;
@@ -6711,7 +7857,7 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
         "Play live 48 kHz WASAPI monitor audio during 1x forward playback");
   }
   ImGui::SameLine();
-  ImGui::SetNextItemWidth(86.0F);
+  ImGui::SetNextItemWidth(80.0F);
   float mon_vol_pct = monitor_volume_ * 100.0F;
   if (ImGui::SliderFloat("##MonitorVol", &mon_vol_pct, 0.0F, 150.0F,
                          "Vol %.0f%%")) {
@@ -6761,6 +7907,53 @@ void DirectorUI::render_video_monitor_pane(float pane_height,
                         static_cast<double>(db_l), static_cast<double>(db_r));
     }
   }
+  if (allow_popout_btn) {
+    ImGui::SameLine();
+    if (ImGui::SmallButton(popout_monitor_ ? "Dock Monitor" : "Pop-Out")) {
+      popout_monitor_ = !popout_monitor_;
+    }
+    ui_tooltip("Detach the NLE Video Monitor into an independent movable/resizable window.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("S")) {
+      monitor_size_preset_ = 0;
+    }
+    ui_tooltip("Compact monitor size.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("M")) {
+      monitor_size_preset_ = 1;
+    }
+    ui_tooltip("Medium monitor size.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("L")) {
+      monitor_size_preset_ = 2;
+    }
+    ui_tooltip("Large monitor size.");
+  }
+
+  ImGui::Checkbox("Safe Guides", &show_safe_guides_);
+  ui_tooltip("Show 5% Action Safe and 10% Title Safe margin guides.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Thirds", &show_thirds_guide_);
+  ui_tooltip("Show Rule-of-Thirds grid lines and intersection power points.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Golden", &show_golden_guide_);
+  ui_tooltip("Show Golden Ratio (Phi 1.618) grid lines and Golden Spiral guide.");
+  ImGui::SameLine();
+  {
+    char rot_lbl[24]{};
+    std::snprintf(rot_lbl, sizeof(rot_lbl), "Rot %d##NleMon",
+                  (golden_guide_rotation_ % 4) * 90);
+    if (ImGui::SmallButton(rot_lbl)) {
+      show_golden_guide_ = true;
+      golden_guide_rotation_ = (golden_guide_rotation_ + 1) % 4;
+    }
+    ui_tooltip("Rotate the Golden Ratio spiral 90 degrees clockwise on each click (0 / 90 / 180 / 270 deg).");
+  }
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Screenshot##NleMon")) {
+    capture_nle_monitor_screenshot();
+  }
+  ui_tooltip("Save the current decoded Video Monitor frame as a PNG still (screencapture-NNN.png) into Screenshots Folder.");
 
   // Filmmaker Multi-Camera View Switcher Bar
   {
@@ -7033,6 +8226,19 @@ void DirectorUI::render_clip_inspector() {
     load_project_file();
   }
   ui_tooltip("Load a saved .scproj.json project onto Timeline V1.");
+  ImGui::SameLine();
+  ImGui::BeginDisabled(sequence_.clips().empty());
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14F, 0.50F, 0.30F, 1.0F));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                        ImVec4(0.18F, 0.64F, 0.38F, 1.0F));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                        ImVec4(0.11F, 0.40F, 0.24F, 1.0F));
+  if (ImGui::Button("Proceed to Export ->##GoExport")) {
+    pending_tab_select_ = 2;
+  }
+  ImGui::PopStyleColor(3);
+  ImGui::EndDisabled();
+  ui_tooltip("Move straight to the Export tab to add Master Fades, Lower-Third Titles, and render your finished MP4.");
 
   if (selected_clip_ < 0 ||
       selected_clip_ >= static_cast<int>(sequence_.clips().size())) {
@@ -7133,7 +8339,8 @@ void DirectorUI::render_clip_inspector() {
   if (ImGui::Combo("Start FX", &in_fx, fx_names,
                    static_cast<int>(kTransitionOptions.size()))) {
     if (in_fx > 0 && in_fx_s <= 0.05F) {
-      in_fx_s = 0.5F;
+      in_fx_s = std::clamp(settings_.workflow_config.default_transition_sec,
+                           0.10F, 3.0F);
     }
     props_changed = true;
     should_push_undo = true;
@@ -7153,7 +8360,8 @@ void DirectorUI::render_clip_inspector() {
   if (ImGui::Combo("End FX", &out_fx, fx_names,
                    static_cast<int>(kTransitionOptions.size()))) {
     if (out_fx > 0 && out_fx_s <= 0.05F) {
-      out_fx_s = 0.5F;
+      out_fx_s = std::clamp(settings_.workflow_config.default_transition_sec,
+                            0.10F, 3.0F);
     }
     props_changed = true;
     should_push_undo = true;
@@ -7750,9 +8958,9 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     } else if (ImGui::BeginTable("NleTopSplit", 2,
                                  ImGuiTableFlags_Resizable |
                                      ImGuiTableFlags_BordersInnerV)) {
-      ImGui::TableSetupColumn("Bin", ImGuiTableColumnFlags_WidthStretch, 0.28F);
+      ImGui::TableSetupColumn("Bin", ImGuiTableColumnFlags_WidthStretch, 0.33F);
       ImGui::TableSetupColumn("Monitor", ImGuiTableColumnFlags_WidthStretch,
-                              0.72F);
+                              0.67F);
       ImGui::TableNextRow();
       ImGui::TableSetColumnIndex(0);
       render_media_bin(top_h);
@@ -7778,6 +8986,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       return false;
     }
     settings_.export_config.output_folder = export_folder_buf_;
+    settings_.export_config.output_filename = export_filename_buf_;
     settings_.export_config.title_text = title_overlay_buf_;
     settings_.export_config.title_subtitle = title_subtitle_buf_;
     const std::filesystem::path out_dir = resolved_export_dir();
@@ -7834,6 +9043,25 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       }
     }
 
+    if (settings_.workflow_config.auto_save_project_on_export) {
+      try {
+        const auto auto_proj_path = utf8_to_path(project_path_buf_);
+        if (is_safe_local_shell_path(auto_proj_path)) {
+          if (auto_proj_path.has_parent_path()) {
+            std::error_code proj_dir_ec;
+            std::filesystem::create_directories(auto_proj_path.parent_path(),
+                                                proj_dir_ec);
+          }
+          save_sequence_project(sequence_, auto_proj_path);
+          settings_.project_config.project_file = path_to_utf8(auto_proj_path);
+          record_recent_project(settings_.project_config,
+                                settings_.project_config.project_file);
+          save_director_settings(settings_, ini_path_);
+        }
+      } catch (const std::exception &) {
+      }
+    }
+
     if (!video_exporter_.start_export(sequence_, build_take_mp4_map(),
                                       std::move(cam_map),
                                       settings_.export_config, out_path)) {
@@ -7861,6 +9089,44 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
   // -------------------------------------------------------------------------
 
   void DirectorUI::render_export_tab() {
+    ImGui::BeginChild("ExportTabScroll", ImVec2(0.0F, 0.0F), false);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                          ImVec4(0.11F, 0.14F, 0.19F, 0.85F));
+    if (ImGui::BeginChild("ExportProjectBanner", ImVec2(0.0F, 58.0F),
+                          true)) {
+      ImGui::TextColored(
+          ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+          "Active Project: %s  |  Slate: %s  |  Dir: %s",
+          settings_.project_config.project_name.empty()
+              ? "Untitled Skyrim Film"
+              : settings_.project_config.project_name.c_str(),
+          settings_.project_config.scene_slate.empty()
+              ? "Scene 01"
+              : settings_.project_config.scene_slate.c_str(),
+          settings_.project_config.director_name.empty()
+              ? "Unassigned"
+              : settings_.project_config.director_name.c_str());
+      if (ImGui::Checkbox("Auto-Sync Export Name & Folder from Project",
+                          &settings_.export_config.auto_sync_from_project)) {
+        if (settings_.export_config.auto_sync_from_project) {
+          sync_export_from_project(false, true);
+        }
+      }
+      ui_tooltip("Automatically keep Output Filename synced to <Project>_<Slate>.mp4 when switching or editing projects.");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Sync All from Project (Name + Lower-Third)")) {
+        sync_export_from_project(true, true);
+        save_settings_safe("Synced Export filename, folder & Lower-Third from active Project.");
+      }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Project Settings ->")) {
+        pending_tab_select_ = 3;
+        pending_settings_subtab_ = 0;
+      }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+
     int format_idx =
         settings_.export_config.format == ExportFormat::png_sequence ? 1 : 0;
     const char *formats[]{"MP4 (H.264 Video via Media Foundation)",
@@ -7869,6 +9135,9 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       settings_.export_config.format = (format_idx == 1)
                                            ? ExportFormat::png_sequence
                                            : ExportFormat::mp4_h264_mf;
+      if (settings_.export_config.auto_sync_from_project) {
+        sync_export_from_project(false, true);
+      }
     }
     ui_tooltip("Choose inbox Windows Media Foundation H.264 MP4 video or a lossless frame-by-frame PNG image sequence.");
 
@@ -7960,6 +9229,19 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     ImGui::SameLine();
     ImGui::Checkbox("Preview Title on Monitor", &show_title_preview_);
     ui_tooltip("Overlay a live proportional Lower-Third placement preview on the NLE Video Monitor.");
+
+    ImGui::SetNextItemWidth(175.0F);
+    float gain_pct = settings_.export_config.master_audio_gain * 100.0F;
+    if (ImGui::SliderFloat("Master Audio Gain", &gain_pct, 0.0F, 200.0F,
+                           "%.0f%%")) {
+      settings_.export_config.master_audio_gain =
+          std::clamp(gain_pct / 100.0F, 0.0F, 2.0F);
+    }
+    ui_tooltip("Master audio level multiplier applied evenly during AAC export (single-pass float mix before clamping).");
+    ImGui::SameLine();
+    ImGui::Checkbox("Peak Normalize (-1 dBFS)",
+                    &settings_.export_config.audio_normalize_peak);
+    ui_tooltip("Scan non-muted timeline clips and normalize peak program loudness to -1.0 dBFS before Master Gain & Fades.");
 
     ImGui::SetNextItemWidth(250.0F);
     if (ImGui::InputTextWithHint("Headline", "Primary scene / character slate...",
@@ -8064,8 +9346,10 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     ImGui::EndGroup();
 
     ImGui::Separator();
-    ImGui::InputText("Output Filename", export_filename_buf_,
-                     sizeof(export_filename_buf_));
+    if (ImGui::InputText("Output Filename", export_filename_buf_,
+                         sizeof(export_filename_buf_))) {
+      settings_.export_config.output_filename = export_filename_buf_;
+    }
     ui_tooltip("Filename (inside Output Folder) for the final MP4 or PNG sequence folder.");
     const bool picker_busy = picker_open_.load(std::memory_order_acquire);
     const float field_w =
@@ -8162,12 +9446,29 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
     }
     last_export_was_running_ = prog.running;
 
-    ImGui::BeginDisabled(sequence_.clips().empty() || prog.running);
+    const bool can_export = !sequence_.clips().empty() && !prog.running;
+    ImGui::BeginDisabled(!can_export);
+    if (can_export) {
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.14F, 0.52F, 0.28F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.18F, 0.66F, 0.36F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.11F, 0.42F, 0.22F, 1.0F));
+    }
     if (ImGui::Button("Render Final MP4 / PNG Video")) {
       (void)start_sequence_export();
     }
+    if (can_export) {
+      ImGui::PopStyleColor(3);
+    }
     ImGui::EndDisabled();
     ui_tooltip("Render the entire Timeline V1/A1 sequence in the background while you keep playing or previewing.");
+    ImGui::SameLine();
+    if (ImGui::Button("<- Back to Edit##BackEdit")) {
+      pending_tab_select_ = 1;
+    }
+    ui_tooltip("Return directly to the Edit (NLE) timeline to adjust cuts, speed, or audio mix.");
     if (prog.running) {
       ImGui::SameLine();
       if (ImGui::Button("Cancel Export")) {
@@ -8291,10 +9592,11 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       }
       ImGui::EndTable();
     }
+    ImGui::EndChild();
   }
 
   // -------------------------------------------------------------------------
-  // Tab 4: Settings — Key Conflict Studio & System
+  // Tab 4: Settings — 5-Sub-Tab Pro Studio Hub
   // -------------------------------------------------------------------------
 
   void DirectorUI::render_settings_tab() {
@@ -8302,436 +9604,905 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       refresh_conflict_cache();
     }
 
-    ImGui::TextUnformatted(
-        "Scope A - Global Hotkeys & Live Skyrim ControlMap Conflict Studio");
-    if (ImGui::Button("Apply Function-Key Safe Preset (Recommended)")) {
-      apply_hotkey_preset(settings_, HotkeyPreset::function_keys);
-      conflict_prompt_.active = false;
-      save_settings_safe(
-          "Applied Function-Key Safe Preset (Shift+F8/F6/F7/F10).");
+    if (!ImGui::BeginTabBar("SettingsSubTabs")) {
+      return;
     }
-    ui_tooltip("Bind non-conflicting Function-Key global hotkeys (Shift+F8 Panel, Shift+F6 Rec, Shift+F7 Pause, Shift+F10 Stop).");
-    ImGui::SameLine();
-    if (ImGui::Button("Apply Numpad Filmmaker Preset")) {
-      apply_hotkey_preset(settings_, HotkeyPreset::numpad);
-      conflict_prompt_.active = false;
-      save_settings_safe("Applied Numpad Preset (Shift+F8, NumPad7/8/9).");
-    }
-    ui_tooltip("Bind dedicated Numpad transport hotkeys (Shift+F8 Panel, NumPad7/8/9 Record/Pause/Stop).");
-    ImGui::SameLine();
-    if (ImGui::Button("Rescan Skyrim ControlMap")) {
-      if (rescan_controlmap_fn_) {
-        auto fresh = rescan_controlmap_fn_();
-        if (!fresh.empty()) {
-          set_game_key_bindings(std::move(fresh));
-          status_banner_ = "Rescanned live Skyrim ControlMap (" +
-                           std::to_string(game_key_bindings_.size()) +
-                           " key bindings).";
-        } else {
-          status_banner_ =
-              "Requested live Skyrim ControlMap rescan on game thread...";
+    const int req_subtab = pending_settings_subtab_;
+    pending_settings_subtab_ = -1;
+
+    if (ImGui::BeginTabItem("Project", nullptr,
+                            (req_subtab == 0) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      ImGui::BeginChild("SettingsProjectScroll", ImVec2(0.0F, 0.0F), false);
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Active Production & Project Management");
+
+      const float meta_w =
+          std::max(220.0F, ImGui::GetContentRegionAvail().x * 0.42F);
+      ImGui::SetNextItemWidth(meta_w);
+      if (ImGui::InputText("Project Name", project_name_buf_,
+                           sizeof(project_name_buf_))) {
+        settings_.project_config.project_name = project_name_buf_;
+        if (settings_.export_config.auto_sync_from_project) {
+          sync_export_from_project(false, true);
         }
-      } else {
-        refresh_conflict_cache();
       }
-    }
-    ui_tooltip("Re-scan live Skyrim RE::ControlMap keyboard bindings (including custom mods) to update conflict status.");
+      ui_tooltip("Production title shown in the Director header and synced to Export filename / Lower-Third slate.");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(meta_w * 0.78F);
+      if (ImGui::InputText("Director", director_name_buf_,
+                           sizeof(director_name_buf_))) {
+        settings_.project_config.director_name = director_name_buf_;
+      }
 
-    if (rebind_target_ != RebindTarget::none) {
-      ImGui::TextColored(ImVec4(0.95F, 0.80F, 0.30F, 1.0F),
-                         "Press any key or chord for '%s' (Esc to cancel)...",
-                         hotkey_slot_label(slot_for_target(rebind_target_)));
-    }
-
-    if (conflict_prompt_.active) {
-      ImGui::PushStyleColor(ImGuiCol_ChildBg,
-                            ImVec4(0.22F, 0.10F, 0.10F, 0.90F));
-      if (ImGui::BeginChild("ConflictResolutionBox", ImVec2(0.0F, 108.0F),
-                            true)) {
-        ImGui::TextColored(
-            ImVec4(1.0F, 0.40F, 0.40F, 1.0F),
-            "CONFLICT RESOLUTION: %s -> '%s' [%s]",
-            hotkey_slot_label(conflict_prompt_.slot),
-            format_hotkey(conflict_prompt_.candidate).c_str(),
-            conflict_severity_label(conflict_prompt_.report.worst));
-        for (const auto &f : conflict_prompt_.report.findings) {
-          ImGui::Text("  [%s] %s", f.source.c_str(), f.detail.c_str());
+      ImGui::SetNextItemWidth(meta_w * 0.65F);
+      if (ImGui::InputText("Scene Slate", scene_slate_buf_,
+                           sizeof(scene_slate_buf_))) {
+        settings_.project_config.scene_slate = scene_slate_buf_;
+        if (settings_.export_config.auto_sync_from_project) {
+          sync_export_from_project(false, true);
         }
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(
+          std::max(180.0F, ImGui::GetContentRegionAvail().x - 70.0F));
+      if (ImGui::InputText("Notes", project_notes_buf_,
+                           sizeof(project_notes_buf_))) {
+        settings_.project_config.notes = project_notes_buf_;
+      }
 
-        if (conflict_prompt_.report.has_internal_duplicate) {
-          if (ImGui::Button("Swap Keys")) {
-            HotkeyBinding *a = hotkey_for_slot(conflict_prompt_.slot);
-            HotkeyBinding *b =
-                hotkey_for_slot(conflict_prompt_.report.duplicate_slot);
-            const HotkeyBinding prev = *a;
-            *a = *b;
-            *b = prev;
-            conflict_prompt_.active = false;
-            save_settings_safe("Swapped conflicting internal hotkeys.");
-          }
-          ImGui::SameLine();
-          if (ImGui::Button("Overwrite (Disable Prior)")) {
-            *hotkey_for_slot(conflict_prompt_.slot) =
-                conflict_prompt_.candidate;
-            hotkey_for_slot(conflict_prompt_.report.duplicate_slot)->enabled =
-                false;
-            conflict_prompt_.active = false;
-            save_settings_safe("Assigned hotkey and disabled prior duplicate.");
-          }
-        } else {
-          const std::string sug = "Use Clean Suggestion (" +
-                                  format_hotkey(conflict_prompt_.suggested) +
-                                  ")";
-          if (ImGui::Button(sug.c_str())) {
-            *hotkey_for_slot(conflict_prompt_.slot) =
-                conflict_prompt_.suggested;
-            conflict_prompt_.active = false;
-            save_settings_safe("Applied conflict-free hotkey suggestion.");
-          }
-          if (conflict_prompt_.report.worst != ConflictSeverity::forbidden) {
-            ImGui::SameLine();
-            if (ImGui::Button("Bind Anyway (Override Warning)")) {
-              *hotkey_for_slot(conflict_prompt_.slot) =
-                  conflict_prompt_.candidate;
-              conflict_prompt_.active = false;
-              save_settings_safe(
-                  "Saved hotkey with conflict warning acknowledged.");
+      ImGui::PushStyleColor(ImGuiCol_Button,
+                            ImVec4(0.16F, 0.46F, 0.28F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                            ImVec4(0.22F, 0.58F, 0.36F, 1.0F));
+      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                            ImVec4(0.12F, 0.36F, 0.22F, 1.0F));
+      if (ImGui::Button("New Project (Create Folders)")) {
+        create_new_project_scaffold();
+      }
+      ImGui::PopStyleColor(3);
+      ui_tooltip("Creates a dedicated Projects/<Name>/{Takes,Exports,Screenshots,Projects} folder tree and switches active folders + timeline cleanly.");
+
+      ImGui::SameLine();
+      if (ImGui::Button("Save Project")) {
+        save_project_file();
+      }
+      ui_tooltip("Save current Timeline V1 edit, cuts, transitions, and metadata to the active .scproj.json file.");
+
+      ImGui::SameLine();
+      if (ImGui::Button("Load Project")) {
+        load_project_file();
+      }
+      ui_tooltip("Load the .scproj.json project file into Timeline V1 (auto-detects scaffolded Takes/Exports folders).");
+
+      ImGui::SameLine();
+      if (ImGui::Button("Apply Slate -> Lower-Third")) {
+        apply_project_slate_to_lower_third();
+      }
+      ui_tooltip("Copy Project Name, Scene Slate, and Director into Export Lower-Third Title & Subtitle.");
+
+      ImGui::SameLine();
+      if (ImGui::Button("Save All Settings##Proj")) {
+        settings_.export_config.output_folder = export_folder_buf_;
+        settings_.storage_config.takes_folder = takes_folder_buf_;
+        settings_.storage_config.screenshots_folder = screenshots_folder_buf_;
+        settings_.project_config.project_name = project_name_buf_;
+        settings_.project_config.director_name = director_name_buf_;
+        settings_.project_config.scene_slate = scene_slate_buf_;
+        settings_.project_config.notes = project_notes_buf_;
+        settings_.project_config.project_file = project_path_buf_;
+        save_settings_safe("Saved project metadata and Director settings to SkyrimCinema.ini.");
+        scan_takes_directory();
+        scan_exports_directory();
+        refresh_storage_status();
+      }
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Project Folders & Locations");
+      const bool proj_picker_busy =
+          picker_open_.load(std::memory_order_acquire);
+      const float proj_field_w =
+          std::max(220.0F, ImGui::GetContentRegionAvail().x * 0.50F);
+
+      ImGui::SetNextItemWidth(proj_field_w);
+      ImGui::InputText("##ProjTakesFolder", takes_folder_buf_,
+                       sizeof(takes_folder_buf_));
+      ImGui::SameLine();
+      ImGui::BeginDisabled(proj_picker_busy);
+      if (ImGui::Button("Browse...##ProjTakesDir")) {
+        launch_path_picker(PickerTarget::takes_folder, resolved_takes_dir());
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button("Default##ProjTakesDir")) {
+        const std::string def = path_to_utf8(default_takes_dir_);
+        std::memset(takes_folder_buf_, 0, sizeof(takes_folder_buf_));
+        std::memcpy(takes_folder_buf_, def.data(),
+                    std::min<std::size_t>(def.size(),
+                                          sizeof(takes_folder_buf_) - 1));
+        settings_.storage_config.takes_folder = def;
+        save_settings_safe("Restored default Takes folder.");
+        scan_takes_directory();
+        refresh_storage_status();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Open##ProjTakesDir")) {
+        open_takes_folder();
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted("Takes Folder");
+
+      ImGui::SetNextItemWidth(proj_field_w);
+      ImGui::InputText("##ProjExportsFolder", export_folder_buf_,
+                       sizeof(export_folder_buf_));
+      ImGui::SameLine();
+      ImGui::BeginDisabled(proj_picker_busy);
+      if (ImGui::Button("Browse...##ProjExpDir")) {
+        launch_path_picker(PickerTarget::export_folder, resolved_export_dir());
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button("Default##ProjExpDir")) {
+        const std::string def = path_to_utf8(default_export_dir_);
+        std::memset(export_folder_buf_, 0, sizeof(export_folder_buf_));
+        std::memcpy(export_folder_buf_, def.data(),
+                    std::min<std::size_t>(def.size(),
+                                          sizeof(export_folder_buf_) - 1));
+        settings_.export_config.output_folder = def;
+        save_settings_safe("Restored default Exports folder.");
+        scan_exports_directory();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Open##ProjExpDir")) {
+        open_exports_folder();
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted("Exports Folder");
+
+      ImGui::SetNextItemWidth(proj_field_w);
+      ImGui::InputText("##ProjShotsFolder", screenshots_folder_buf_,
+                       sizeof(screenshots_folder_buf_));
+      ImGui::SameLine();
+      ImGui::BeginDisabled(proj_picker_busy);
+      if (ImGui::Button("Browse...##ProjShotsDir")) {
+        launch_path_picker(PickerTarget::screenshots_folder,
+                           resolved_screenshots_dir());
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button("Default##ProjShotsDir")) {
+        const std::string def = path_to_utf8(default_screenshots_dir_);
+        std::memset(screenshots_folder_buf_, 0, sizeof(screenshots_folder_buf_));
+        std::memcpy(screenshots_folder_buf_, def.data(),
+                    std::min<std::size_t>(def.size(),
+                                          sizeof(screenshots_folder_buf_) - 1));
+        settings_.storage_config.screenshots_folder = def;
+        save_settings_safe("Restored default Screenshots folder.");
+        scan_takes_directory();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Open##ProjShotsDir")) {
+        open_screenshots_folder();
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted("Screenshots Folder");
+
+      ImGui::SetNextItemWidth(proj_field_w);
+      if (ImGui::InputText("##ProjFileBuf", project_path_buf_,
+                           sizeof(project_path_buf_))) {
+        settings_.project_config.project_file = project_path_buf_;
+      }
+      ImGui::SameLine();
+      ImGui::BeginDisabled(proj_picker_busy);
+      if (ImGui::Button("Browse...##ProjFileBrowse")) {
+        const auto cur_proj_p = utf8_to_path(project_path_buf_);
+        const auto seed_p = cur_proj_p.has_parent_path()
+                                ? cur_proj_p.parent_path()
+                                : resolved_export_dir();
+        launch_path_picker(PickerTarget::project_file, seed_p);
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      if (ImGui::Button("Default##ProjFileDef")) {
+        const std::string def = path_to_utf8(
+            resolved_export_dir() / "SkyrimCinemaProject.scproj.json");
+        std::memset(project_path_buf_, 0, sizeof(project_path_buf_));
+        std::memcpy(project_path_buf_, def.data(),
+                    std::min<std::size_t>(def.size(),
+                                          sizeof(project_path_buf_) - 1));
+        settings_.project_config.project_file = def;
+        save_settings_safe("Reset project file path to Exports\\SkyrimCinemaProject.scproj.json.");
+      }
+      ImGui::SameLine();
+      ImGui::TextUnformatted("Project File (.scproj.json)");
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Storage Budget Policy");
+      render_storage_gauge();
+      float max_gb =
+          static_cast<float>(settings_.storage_config.max_storage_gb);
+      if (ImGui::SliderFloat("Max Take Storage (GB)", &max_gb, 0.25F, 250.0F,
+                             "%.2f GB")) {
+        settings_.storage_config.max_storage_gb = static_cast<double>(max_gb);
+      }
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        refresh_storage_status();
+      }
+      float min_free_gb =
+          static_cast<float>(settings_.storage_config.min_free_disk_gb);
+      if (ImGui::SliderFloat("Min Free Disk Reserve (GB)", &min_free_gb, 0.10F,
+                             50.0F, "%.2f GB")) {
+        settings_.storage_config.min_free_disk_gb =
+            static_cast<double>(min_free_gb);
+      }
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        refresh_storage_status();
+      }
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Recent Projects (%zu / 6)",
+                         settings_.project_config.recent_projects.size());
+      if (settings_.project_config.recent_projects.empty()) {
+        ImGui::TextDisabled(
+            "No recent projects recorded yet. Click 'New Project' or 'Save Project' to track recent productions here.");
+      } else {
+        int load_recent_idx = -1;
+        int remove_recent_idx = -1;
+        if (ImGui::BeginTable("RecentProjectsTable", 4,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+          ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 26.0F);
+          ImGui::TableSetupColumn("Project File",
+                                  ImGuiTableColumnFlags_WidthFixed, 220.0F);
+          ImGui::TableSetupColumn("Full Path",
+                                  ImGuiTableColumnFlags_WidthStretch);
+          ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                                  92.0F);
+          ImGui::TableHeadersRow();
+          for (int ri = 0;
+               ri < static_cast<int>(
+                        settings_.project_config.recent_projects.size());
+               ++ri) {
+            const std::string &rp =
+                settings_.project_config.recent_projects[static_cast<std::size_t>(
+                    ri)];
+            const std::filesystem::path rpath = utf8_to_path(rp);
+            const std::string fname = path_to_utf8(rpath.filename());
+            ImGui::PushID(ri + 7200);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Text("%d", ri + 1);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(fname.empty() ? rp.c_str() : fname.c_str());
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextDisabled("%s", rp.c_str());
+            ImGui::TableSetColumnIndex(3);
+            if (ImGui::SmallButton("Load")) {
+              load_recent_idx = ri;
             }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) {
+              remove_recent_idx = ri;
+            }
+            ImGui::PopID();
           }
+          ImGui::EndTable();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-          conflict_prompt_.active = false;
+        if (load_recent_idx >= 0 &&
+            load_recent_idx <
+                static_cast<int>(
+                    settings_.project_config.recent_projects.size())) {
+          const std::string target_rp =
+              settings_.project_config
+                  .recent_projects[static_cast<std::size_t>(load_recent_idx)];
+          load_project_from_path(utf8_to_path(target_rp));
+        } else if (remove_recent_idx >= 0 &&
+                   remove_recent_idx <
+                       static_cast<int>(
+                           settings_.project_config.recent_projects.size())) {
+          settings_.project_config.recent_projects.erase(
+              settings_.project_config.recent_projects.begin() +
+              remove_recent_idx);
+          save_settings_safe("Removed entry from Recent Projects list.");
         }
       }
       ImGui::EndChild();
-      ImGui::PopStyleColor();
+      ImGui::EndTabItem();
     }
 
-    struct SlotRow {
-      HotkeySlot slot;
-      RebindTarget target;
-      HotkeyBinding default_val;
-    };
-    const std::array<SlotRow, 4> rows = {{
-        {HotkeySlot::toggle, RebindTarget::toggle,
-         HotkeyBinding{VK_F8, true, false, false, true}},
-        {HotkeySlot::rec_start, RebindTarget::rec_start,
-         HotkeyBinding{VK_F6, true, false, false, true}},
-        {HotkeySlot::rec_pause, RebindTarget::rec_pause,
-         HotkeyBinding{VK_F7, true, false, false, true}},
-        {HotkeySlot::rec_stop, RebindTarget::rec_stop,
-         HotkeyBinding{VK_F10, true, false, false, true}},
-    }};
-
-    if (ImGui::BeginTable("HotkeyConflictTable", 5,
-                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-      ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed,
-                              130.0F);
-      ImGui::TableSetupColumn("Binding", ImGuiTableColumnFlags_WidthFixed,
-                              105.0F);
-      ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
-                              78.0F);
-      ImGui::TableSetupColumn("Conflict Analysis",
-                              ImGuiTableColumnFlags_WidthStretch);
-      ImGui::TableSetupColumn("Controls", ImGuiTableColumnFlags_WidthFixed,
-                              230.0F);
-      ImGui::TableHeadersRow();
-
-      for (std::size_t idx = 0; idx < rows.size(); ++idx) {
-        const auto &r = rows[idx];
-        const auto &rep = slot_conflict_reports_[idx];
-        HotkeyBinding *ptr = hotkey_for_slot(r.slot);
-
-        ImGui::PushID(static_cast<int>(idx));
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        ImGui::TextUnformatted(hotkey_slot_label(r.slot));
-        ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(format_hotkey(*ptr).c_str());
-        ImGui::TableSetColumnIndex(2);
-        ImGui::TextColored(severity_color(rep.worst), "%s",
-                           conflict_severity_label(rep.worst));
-        ImGui::TableSetColumnIndex(3);
-        if (!rep.findings.empty()) {
-          ImGui::TextWrapped("%s: %s", rep.findings.front().source.c_str(),
-                             rep.findings.front().detail.c_str());
-        }
-        ImGui::TableSetColumnIndex(4);
-        if (ImGui::SmallButton("Rebind")) {
-          rebind_target_ = r.target;
-          conflict_prompt_.active = false;
-        }
-        if (rep.worst != ConflictSeverity::clean) {
-          ImGui::SameLine();
-          if (ImGui::SmallButton("Auto-Fix")) {
-            *ptr = suggest_clean_hotkey(r.slot, settings_, game_key_bindings_);
-            save_settings_safe("Auto-fixed hotkey to conflict-free binding.");
-          }
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Default")) {
-          *ptr = r.default_val;
-          save_settings_safe("Reset hotkey to safe default.");
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Off")) {
-          ptr->enabled = false;
-          save_settings_safe("Disabled hotkey.");
-        }
-        ImGui::PopID();
+    if (ImGui::BeginTabItem("Workspace & Theme", nullptr,
+                            (req_subtab == 1) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Studio Theme & Visual Surface");
+      static constexpr const char *kUiThemeNames[] = {
+          "0. Cinema Dark Studio (Default)",
+          "1. Original DEV Blue (Classic)",
+          "2. I. Moth Priest's Codex (Dark Vellum)",
+          "3. II. Mzulft Oculory (Dwemer Brass)",
+          "4. III. Solitude Projection (35mm Charcoal)",
+          "5. IV. Sovngarde Sky-Map (Aurora Indigo)",
+      };
+      int ui_theme_sel = std::clamp(settings_.ui_theme, 0, 5);
+      ImGui::SetNextItemWidth(320.0F);
+      if (ImGui::Combo("Studio Theme##UiTheme", &ui_theme_sel, kUiThemeNames,
+                       6)) {
+        settings_.ui_theme = ui_theme_sel;
+        apply_ui_theme(settings_.ui_theme);
+        save_settings_safe("Applied and saved UI theme.");
       }
-      ImGui::EndTable();
-    }
+      ui_tooltip("Switch live between Cinema Dark Studio (default), Original DEV Blue, and palettes inspired by all 4 Skyrim Cinema website themes.");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(160.0F);
+      ImGui::SliderFloat("Panel Opacity", &settings_.panel_opacity, 0.40F,
+                         1.00F, "%.2f");
+      ui_tooltip("Adjust Director NLE window translucency over gameplay.");
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        save_settings_safe("Saved Panel Opacity.");
+      }
 
-    if (ImGui::CollapsingHeader(
-            "Scope B - In-Panel NLE Shortcuts (Zero Gameplay Conflict)")) {
-      const auto shortcuts = panel_nle_shortcuts();
-      if (ImGui::BeginTable("NleShortcutsTable", 3,
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "NLE Workspace Management (Premiere / Avid Style)");
+      if (ImGui::Button("Save Workspace##WsSave")) {
+        capture_current_workspace_to_settings();
+        save_settings_safe("Saved full NLE workspace layout (windows, sizes, pop-outs & compact bar) to SkyrimCinema.ini.");
+      }
+      ui_tooltip("Save all window positions, sizes, Pop-Out monitor locations, Viewfinder rect, Record compact width, and Live Monitor state.");
+      ImGui::SameLine();
+      ImGui::BeginDisabled(!settings_.workspace.has_saved_layout);
+      if (ImGui::Button("Restore Workspace##WsRestore")) {
+        apply_workspace_from_settings(true);
+        status_banner_ = "Restored saved NLE workspace layout.";
+      }
+      ImGui::EndDisabled();
+      ui_tooltip("Snap all panels and pop-out windows back to your saved workspace coordinates.");
+      ImGui::SameLine();
+      if (ImGui::Button("Reset Default Workspace##WsReset")) {
+        settings_.workspace = WorkspaceLayoutConfig{};
+        record_show_takes_pane_ = true;
+        show_record_live_monitor_ = true;
+        record_monitor_height_ = 215.0F;
+        popout_monitor_ = false;
+        popout_record_monitor_ = false;
+        op_state_.show_preview_monitor = true;
+        record_expanded_width_ = 1260.0F;
+        pending_main_win_w_ = 1260.0F;
+        pending_main_win_h_ = 850.0F;
+        save_settings_safe("Reset workspace layout to studio defaults.");
+      }
+      ui_tooltip("Clear custom saved window geometry and restore default 1260x850 studio layout.");
+
+      if (settings_.workspace.has_saved_layout) {
+        const auto &ws = settings_.workspace;
+        ImGui::TextDisabled(
+            "Saved Workspace: Main %.0fx%.0f @ (%.0f, %.0f) | Compact %.0fpx | "
+            "Takes=%s | PopOutNLE=%s | PopOutRec=%s | Viewfinder=%s",
+            static_cast<double>(ws.main_w), static_cast<double>(ws.main_h),
+            static_cast<double>(ws.main_x), static_cast<double>(ws.main_y),
+            static_cast<double>(ws.record_compact_w),
+            ws.record_show_takes_pane ? "Shown" : "Compact",
+            ws.popout_nle_monitor ? "Open" : "Docked",
+            ws.popout_record_monitor ? "Open" : "Docked",
+            ws.show_viewfinder ? "Shown" : "Hidden");
+      } else {
+        ImGui::TextDisabled(
+            "Workspace: Using automatic screen-fit sizing (click Save Workspace to lock your custom layout).");
+      }
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Quick Layout Presets");
+      if (ImGui::Button("Dual-Pane Studio (1260x850)")) {
+        apply_workspace_preset(0);
+      }
+      ui_tooltip("Full dual-pane Record/Edit window with docked monitors and Takes table shown.");
+      ImGui::SameLine();
+      if (ImGui::Button("Compact Record Bar (690x850)")) {
+        apply_workspace_preset(1);
+      }
+      ui_tooltip("Snaps directly to the Record tab in compact 690px mode (Takes pane hidden) so the Skyrim viewport stays clear.");
+      ImGui::SameLine();
+      if (ImGui::Button("Pop-Out Dual Monitors")) {
+        apply_workspace_preset(2);
+      }
+      ui_tooltip("Detaches both the Record Live Monitor and NLE Program/Source Video Monitor into independent floating windows.");
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Named Workspace Slots (3 Custom Presets)");
+      if (ImGui::BeginTable("NamedWorkspaceSlotsTable", 4,
                             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthFixed,
-                                120.0F);
-        ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed,
-                                90.0F);
-        ImGui::TableSetupColumn("Function", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_WidthFixed,
+                                52.0F);
+        ImGui::TableSetupColumn("Workspace Name",
+                                ImGuiTableColumnFlags_WidthFixed, 220.0F);
+        ImGui::TableSetupColumn("Layout Summary",
+                                ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed,
+                                155.0F);
         ImGui::TableHeadersRow();
-        for (const auto &s : shortcuts) {
+        for (int s_idx = 0;
+             s_idx < static_cast<int>(settings_.workspace_slots.size());
+             ++s_idx) {
+          const auto &slot =
+              settings_.workspace_slots[static_cast<std::size_t>(s_idx)];
+          ImGui::PushID(s_idx + 7600);
           ImGui::TableNextRow();
           ImGui::TableSetColumnIndex(0);
-          ImGui::TextUnformatted(s.keys);
+          ImGui::Text("Slot %d", s_idx + 1);
           ImGui::TableSetColumnIndex(1);
-          ImGui::TextUnformatted(s.category);
+          ImGui::SetNextItemWidth(-FLT_MIN);
+          if (ImGui::InputText(
+                  "##SlotName",
+                  workspace_slot_name_bufs_[static_cast<std::size_t>(s_idx)],
+                  sizeof(workspace_slot_name_bufs_[static_cast<std::size_t>(
+                      s_idx)]))) {
+            settings_.workspace_slots[static_cast<std::size_t>(s_idx)].name =
+                workspace_slot_name_bufs_[static_cast<std::size_t>(s_idx)];
+          }
           ImGui::TableSetColumnIndex(2);
-          ImGui::TextUnformatted(s.action);
+          if (slot.layout.has_saved_layout) {
+            ImGui::Text("%.0fx%.0f | Compact %.0fpx | PopNLE=%s",
+                        static_cast<double>(slot.layout.main_w),
+                        static_cast<double>(slot.layout.main_h),
+                        static_cast<double>(slot.layout.record_compact_w),
+                        slot.layout.popout_nle_monitor ? "On" : "Off");
+          } else {
+            ImGui::TextDisabled("Empty slot (click Save Here)");
+          }
+          ImGui::TableSetColumnIndex(3);
+          if (ImGui::SmallButton("Save Here")) {
+            save_workspace_to_slot(s_idx);
+          }
+          ImGui::SameLine();
+          ImGui::BeginDisabled(!slot.layout.has_saved_layout);
+          if (ImGui::SmallButton("Load")) {
+            load_workspace_from_slot(s_idx);
+          }
+          ImGui::EndDisabled();
+          ImGui::PopID();
         }
         ImGui::EndTable();
       }
+
+      ImGui::EndTabItem();
     }
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("Storage Budget & Appearance:");
-    float max_gb = static_cast<float>(settings_.storage_config.max_storage_gb);
-    if (ImGui::SliderFloat("Max Take Storage (GB)", &max_gb, 0.25F, 250.0F,
-                           "%.2f GB")) {
-      settings_.storage_config.max_storage_gb = static_cast<double>(max_gb);
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-      refresh_storage_status();
-    }
-    float min_free_gb =
-        static_cast<float>(settings_.storage_config.min_free_disk_gb);
-    if (ImGui::SliderFloat("Min Free Disk Reserve (GB)", &min_free_gb, 0.10F,
-                           50.0F, "%.2f GB")) {
-      settings_.storage_config.min_free_disk_gb =
-          static_cast<double>(min_free_gb);
-    }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-      refresh_storage_status();
-    }
-    const bool settings_picker_busy =
-        picker_open_.load(std::memory_order_acquire);
-    const float settings_field_w =
-        std::max(220.0F, ImGui::GetContentRegionAvail().x * 0.56F);
-    ImGui::SetNextItemWidth(settings_field_w);
-    ImGui::InputText("##TakesFolder", takes_folder_buf_,
-                     sizeof(takes_folder_buf_));
-    ImGui::SameLine();
-    ImGui::BeginDisabled(settings_picker_busy);
-    if (ImGui::Button("Browse...##TakesDir")) {
-      launch_path_picker(PickerTarget::takes_folder, resolved_takes_dir());
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Default##TakesDir")) {
-      const std::string def = path_to_utf8(default_takes_dir_);
-      std::memset(takes_folder_buf_, 0, sizeof(takes_folder_buf_));
-      std::memcpy(takes_folder_buf_, def.data(),
-                  std::min<std::size_t>(def.size(),
-                                        sizeof(takes_folder_buf_) - 1));
-      settings_.storage_config.takes_folder = def;
-      save_settings_safe("Restored default Takes folder.");
-      scan_takes_directory();
-      refresh_storage_status();
-    }
-    ImGui::SameLine();
-    ImGui::TextUnformatted("Takes Folder");
+    if (ImGui::BeginTabItem("Workflow", nullptr,
+                            (req_subtab == 2) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Acquisition & Editorial Automation");
 
-    ImGui::SetNextItemWidth(settings_field_w);
-    ImGui::InputText("##ScreenshotsFolder", screenshots_folder_buf_,
-                     sizeof(screenshots_folder_buf_));
-    ImGui::SameLine();
-    ImGui::BeginDisabled(settings_picker_busy);
-    if (ImGui::Button("Browse...##ShotsDir")) {
-      launch_path_picker(PickerTarget::screenshots_folder,
-                         resolved_screenshots_dir());
-    }
-    ImGui::EndDisabled();
-    ui_tooltip("Choose where clean framebuffer PNG screenshots (screencapture-NNN.png) are saved.");
-    ImGui::SameLine();
-    if (ImGui::Button("Default##ShotsDir")) {
-      const std::string def = path_to_utf8(default_screenshots_dir_);
-      std::memset(screenshots_folder_buf_, 0, sizeof(screenshots_folder_buf_));
-      std::memcpy(screenshots_folder_buf_, def.data(),
-                  std::min<std::size_t>(def.size(),
-                                        sizeof(screenshots_folder_buf_) - 1));
-      settings_.storage_config.screenshots_folder = def;
-      save_settings_safe("Restored default Screenshots folder.");
-      scan_takes_directory();
-    }
-    ui_tooltip("Restore default Documents\\My Games\\Skyrim Special Edition\\SkyrimCinema\\Screenshots folder.");
-    ImGui::SameLine();
-    if (ImGui::Button("Open##ShotsDir")) {
-      open_screenshots_folder();
-    }
-    ui_tooltip("Open Screenshots folder in Windows Explorer.");
-    ImGui::SameLine();
-    ImGui::TextUnformatted("Screenshots Folder");
-
-    ImGui::SliderFloat("Panel Opacity", &settings_.panel_opacity, 0.40F, 1.00F,
-                       "%.2f");
-    ui_tooltip("Adjust Director NLE window translucency over gameplay.");
-    if (ImGui::Checkbox("Trace Logging (SkyrimCinema.log)",
-                        &settings_.trace_logging)) {
-      if (auto logger = spdlog::default_logger()) {
-        const auto level = settings_.trace_logging ? spdlog::level::trace
-                                                   : spdlog::level::info;
-        logger->set_level(level);
-        logger->flush_on(spdlog::level::warn);
+      bool wf_changed = false;
+      if (ImGui::Checkbox("Auto-Queue Recorded Take to Timeline V1",
+                          &settings_.workflow_config.auto_queue_recorded_take)) {
+        wf_changed = true;
       }
-    }
-    ui_tooltip("Enable detailed diagnostic trace output in SKSE\\SkyrimCinema.log.");
-    if (ImGui::Button("Save All Settings")) {
-      settings_.export_config.output_folder = export_folder_buf_;
-      settings_.storage_config.takes_folder = takes_folder_buf_;
-      settings_.storage_config.screenshots_folder = screenshots_folder_buf_;
-      save_settings_safe("Saved Director settings to SkyrimCinema.ini.");
-      scan_takes_directory();
-      scan_exports_directory();
-      refresh_storage_status();
-    }
-    ui_tooltip("Persist all hotkeys, folders, storage budget caps, and finishing settings to SkyrimCinema.ini.");
+      ui_tooltip("Automatically append each completed live take onto Timeline V1 immediately after Stop.");
 
-    ImGui::Separator();
-    {
-      const bool anomaly =
-          live_telemetry_.controlmap_valid &&
-          !live_telemetry_.block_kbm_desired &&
-          !live_telemetry_.menus_or_paused &&
-          !live_telemetry_.engine_freecam_active &&
-          (live_telemetry_.controlmap_ignore_kbm ||
-           live_telemetry_.controlmap_missing_bits != 0U);
-      const bool suspended =
-          live_telemetry_.block_kbm_desired ||
-          live_telemetry_.controls_suspended_by_cinema;
-      const ImVec4 diag_col =
-          anomaly ? ImVec4(0.98F, 0.32F, 0.32F, 1.0F)
-                  : (suspended ? ImVec4(0.45F, 0.86F, 1.0F, 1.0F)
-                               : (live_telemetry_.controlmap_valid
-                                      ? ImVec4(0.45F, 0.92F, 0.62F, 1.0F)
-                                      : ImVec4(0.68F, 0.72F, 0.78F, 1.0F)));
-      const char *diag_badge =
-          anomaly ? "[ANOMALY - CLICK RESET]"
-                  : (suspended ? "[SUSPENDED BY OVERLAY]"
-                               : (live_telemetry_.controlmap_valid
-                                      ? "[HEALTHY]"
-                                      : "[WAITING FOR GAME TICK]"));
-      ImGui::TextColored(
-          diag_col, "Input & ControlMap Diagnostics & Emergency Reset: %s",
-          diag_badge);
-      ImGui::Text(
-          "Overlay: Panel=%s | OpMode=%s | LiveCam=%s | BlockDesired=%s | "
-          "SuspendedByCinema=%s",
-          panel_open_ref_ ? "OPEN" : "CLOSED",
-          op_state_.active ? "ON" : "OFF",
-          live_camera_preview_ ? "ON" : "OFF",
-          live_telemetry_.block_kbm_desired ? "YES" : "NO",
-          live_telemetry_.controls_suspended_by_cinema ? "YES" : "NO");
-      ImGui::Text(
-          "ControlMap: Valid=%s | ignoreKBM=%s | enabled=0x%08X | "
-          "missing=0x%08X | textEntry=%d | Console=%s",
-          live_telemetry_.controlmap_valid ? "YES" : "NO",
-          live_telemetry_.controlmap_ignore_kbm ? "TRUE" : "false",
-          static_cast<unsigned int>(live_telemetry_.controlmap_enabled_bits),
-          static_cast<unsigned int>(live_telemetry_.controlmap_missing_bits),
-          static_cast<int>(live_telemetry_.text_entry_count),
-          live_telemetry_.console_open ? "OPEN" : "closed");
-      ImGui::Text(
-          "Camera & Recovery: EngineFreeCam=%s | OurFreeCam=%s | "
-          "WatchdogHeals=%u | ManualResets=%u",
-          live_telemetry_.engine_freecam_active ? "ACTIVE" : "off",
-          live_telemetry_.free_cam_active ? "ON" : "off",
-          static_cast<unsigned int>(live_telemetry_.watchdog_heal_count),
-          static_cast<unsigned int>(live_telemetry_.manual_reset_count));
-      ImGui::TextDisabled(
-          "Global Panic Reset Hotkey: Ctrl+Shift+F12 (works even if controls "
-          "are stuck) | Console: sccreset / scckeys diag");
+      if (ImGui::Checkbox("Auto-Open Edit (NLE) Tab After Recording Stops",
+                          &settings_.workflow_config.auto_open_edit_after_rec)) {
+        wf_changed = true;
+      }
+      ui_tooltip("Jump cleanly from Record -> Edit (NLE) when a take finishes.");
 
-      if (ImGui::Button("Run Live Control Check")) {
-        if (request_input_diag_fn_) {
-          request_input_diag_fn_();
+      if (ImGui::Checkbox("Default Hide Game HUD on Rec",
+                          &settings_.workflow_config.default_hide_hud_on_rec)) {
+        op_state_.hide_game_hud_on_rec =
+            settings_.workflow_config.default_hide_hud_on_rec;
+        wf_changed = true;
+      }
+      ui_tooltip("Set the default state of 'Hide Game HUD on Rec' for live acquisition.");
+
+      if (ImGui::Checkbox("Auto-Save Project (.scproj.json) Before Export",
+                          &settings_.workflow_config.auto_save_project_on_export)) {
+        wf_changed = true;
+      }
+      ui_tooltip("Automatically save your timeline edit to the active .scproj.json file whenever you launch a render.");
+
+      if (ImGui::Checkbox("Default Timeline Snap to Cut Boundaries",
+                          &settings_.workflow_config.default_timeline_snap)) {
+        timeline_snap_ = settings_.workflow_config.default_timeline_snap;
+        wf_changed = true;
+      }
+      ui_tooltip("Enable magnetic playhead snapping by default in the NLE Timeline.");
+
+      if (ImGui::Checkbox("Default Live WASAPI Audio Monitoring",
+                          &settings_.workflow_config.default_monitor_audio)) {
+        monitor_muted_ = !settings_.workflow_config.default_monitor_audio;
+        wf_changed = true;
+      }
+      ui_tooltip("Unmute live 48 kHz WASAPI monitor audio on startup (toggleable per-session in NLE Monitor).");
+
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.85F, 0.72F, 0.42F, 1.0F),
+                         "Editorial Defaults");
+      ImGui::SetNextItemWidth(220.0F);
+      if (ImGui::SliderFloat("Default Still Clip Duration",
+                             &settings_.workflow_config.default_still_duration_sec,
+                             1.0F, 15.0F, "%.1f s")) {
+        wf_changed = true;
+      }
+      ui_tooltip("Duration used when inserting [IMG] still screenshots onto Timeline V1.");
+
+      ImGui::SetNextItemWidth(220.0F);
+      if (ImGui::SliderFloat("Default Transition Duration",
+                             &settings_.workflow_config.default_transition_sec,
+                             0.10F, 3.00F, "%.2f s")) {
+        wf_changed = true;
+      }
+      ui_tooltip("Default length applied when enabling a non-Cut Start FX or End FX transition in the Clip Inspector.");
+
+      if (wf_changed) {
+        status_banner_ = "Workflow setting updated (click Save Workflow Settings to persist across sessions).";
+      }
+      if (ImGui::Button("Save Workflow Settings")) {
+        save_settings_safe("Saved Workflow settings to SkyrimCinema.ini.");
+      }
+
+      ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem("Hotkeys", nullptr,
+                            (req_subtab == 3) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      ImGui::TextUnformatted(
+          "Scope A - Global Hotkeys & Live Skyrim ControlMap Conflict Studio");
+      if (ImGui::Button("Apply Function-Key Safe Preset (Recommended)")) {
+        apply_hotkey_preset(settings_, HotkeyPreset::function_keys);
+        conflict_prompt_.active = false;
+        save_settings_safe(
+            "Applied Function-Key Safe Preset (Shift+F8/F6/F7/F10).");
+      }
+      ui_tooltip("Bind non-conflicting Function-Key global hotkeys (Shift+F8 Panel, Shift+F6 Rec, Shift+F7 Pause, Shift+F10 Stop).");
+      ImGui::SameLine();
+      if (ImGui::Button("Apply Numpad Filmmaker Preset")) {
+        apply_hotkey_preset(settings_, HotkeyPreset::numpad);
+        conflict_prompt_.active = false;
+        save_settings_safe("Applied Numpad Preset (Shift+F8, NumPad7/8/9).");
+      }
+      ui_tooltip("Bind dedicated Numpad transport hotkeys (Shift+F8 Panel, NumPad7/8/9 Record/Pause/Stop).");
+      ImGui::SameLine();
+      if (ImGui::Button("Rescan Skyrim ControlMap")) {
+        if (rescan_controlmap_fn_) {
+          auto fresh = rescan_controlmap_fn_();
+          if (!fresh.empty()) {
+            set_game_key_bindings(std::move(fresh));
+            status_banner_ = "Rescanned live Skyrim ControlMap (" +
+                             std::to_string(game_key_bindings_.size()) +
+                             " key bindings).";
+          } else {
+            status_banner_ =
+                "Requested live Skyrim ControlMap rescan on game thread...";
+          }
+        } else {
+          refresh_conflict_cache();
         }
-        char diag_buf[192]{};
-        std::snprintf(
-            diag_buf, sizeof(diag_buf),
-            "Control Check: valid=%s ignoreKBM=%s enabled=0x%08X "
-            "missing=0x%08X freeCam=%s (heals=%u resets=%u).",
-            live_telemetry_.controlmap_valid ? "yes" : "no",
+      }
+      ui_tooltip("Re-scan live Skyrim RE::ControlMap keyboard bindings (including custom mods) to update conflict status.");
+
+      if (rebind_target_ != RebindTarget::none) {
+        ImGui::TextColored(ImVec4(0.95F, 0.80F, 0.30F, 1.0F),
+                           "Press any key or chord for '%s' (Esc to cancel)...",
+                           hotkey_slot_label(slot_for_target(rebind_target_)));
+      }
+
+      if (conflict_prompt_.active) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                              ImVec4(0.22F, 0.10F, 0.10F, 0.90F));
+        if (ImGui::BeginChild("ConflictResolutionBox", ImVec2(0.0F, 108.0F),
+                              true)) {
+          ImGui::TextColored(
+              ImVec4(1.0F, 0.40F, 0.40F, 1.0F),
+              "CONFLICT RESOLUTION: %s -> '%s' [%s]",
+              hotkey_slot_label(conflict_prompt_.slot),
+              format_hotkey(conflict_prompt_.candidate).c_str(),
+              conflict_severity_label(conflict_prompt_.report.worst));
+          for (const auto &f : conflict_prompt_.report.findings) {
+            ImGui::Text("  [%s] %s", f.source.c_str(), f.detail.c_str());
+          }
+
+          if (conflict_prompt_.report.has_internal_duplicate) {
+            if (ImGui::Button("Swap Keys")) {
+              HotkeyBinding *a = hotkey_for_slot(conflict_prompt_.slot);
+              HotkeyBinding *b =
+                  hotkey_for_slot(conflict_prompt_.report.duplicate_slot);
+              const HotkeyBinding prev = *a;
+              *a = *b;
+              *b = prev;
+              conflict_prompt_.active = false;
+              save_settings_safe("Swapped conflicting internal hotkeys.");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Overwrite (Disable Prior)")) {
+              *hotkey_for_slot(conflict_prompt_.slot) =
+                  conflict_prompt_.candidate;
+              hotkey_for_slot(conflict_prompt_.report.duplicate_slot)->enabled =
+                  false;
+              conflict_prompt_.active = false;
+              save_settings_safe("Assigned hotkey and disabled prior duplicate.");
+            }
+          } else {
+            const std::string sug = "Use Clean Suggestion (" +
+                                    format_hotkey(conflict_prompt_.suggested) +
+                                    ")";
+            if (ImGui::Button(sug.c_str())) {
+              *hotkey_for_slot(conflict_prompt_.slot) =
+                  conflict_prompt_.suggested;
+              conflict_prompt_.active = false;
+              save_settings_safe("Applied conflict-free hotkey suggestion.");
+            }
+            if (conflict_prompt_.report.worst != ConflictSeverity::forbidden) {
+              ImGui::SameLine();
+              if (ImGui::Button("Bind Anyway (Override Warning)")) {
+                *hotkey_for_slot(conflict_prompt_.slot) =
+                    conflict_prompt_.candidate;
+                conflict_prompt_.active = false;
+                save_settings_safe(
+                    "Saved hotkey with conflict warning acknowledged.");
+              }
+            }
+          }
+          ImGui::SameLine();
+          if (ImGui::Button("Cancel")) {
+            conflict_prompt_.active = false;
+          }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+      }
+
+      struct SlotRow {
+        HotkeySlot slot;
+        RebindTarget target;
+        HotkeyBinding default_val;
+      };
+      const std::array<SlotRow, 4> rows = {{
+          {HotkeySlot::toggle, RebindTarget::toggle,
+           HotkeyBinding{VK_F8, true, false, false, true}},
+          {HotkeySlot::rec_start, RebindTarget::rec_start,
+           HotkeyBinding{VK_F6, true, false, false, true}},
+          {HotkeySlot::rec_pause, RebindTarget::rec_pause,
+           HotkeyBinding{VK_F7, true, false, false, true}},
+          {HotkeySlot::rec_stop, RebindTarget::rec_stop,
+           HotkeyBinding{VK_F10, true, false, false, true}},
+      }};
+
+      if (ImGui::BeginTable("HotkeyConflictTable", 5,
+                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed,
+                                130.0F);
+        ImGui::TableSetupColumn("Binding", ImGuiTableColumnFlags_WidthFixed,
+                                105.0F);
+        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed,
+                                78.0F);
+        ImGui::TableSetupColumn("Conflict Analysis",
+                                ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Controls", ImGuiTableColumnFlags_WidthFixed,
+                                230.0F);
+        ImGui::TableHeadersRow();
+
+        for (std::size_t idx = 0; idx < rows.size(); ++idx) {
+          const auto &r = rows[idx];
+          const auto &rep = slot_conflict_reports_[idx];
+          HotkeyBinding *ptr = hotkey_for_slot(r.slot);
+
+          ImGui::PushID(static_cast<int>(idx));
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::TextUnformatted(hotkey_slot_label(r.slot));
+          ImGui::TableSetColumnIndex(1);
+          ImGui::TextUnformatted(format_hotkey(*ptr).c_str());
+          ImGui::TableSetColumnIndex(2);
+          ImGui::TextColored(severity_color(rep.worst), "%s",
+                             conflict_severity_label(rep.worst));
+          ImGui::TableSetColumnIndex(3);
+          if (!rep.findings.empty()) {
+            ImGui::TextWrapped("%s: %s", rep.findings.front().source.c_str(),
+                               rep.findings.front().detail.c_str());
+          }
+          ImGui::TableSetColumnIndex(4);
+          if (ImGui::SmallButton("Rebind")) {
+            rebind_target_ = r.target;
+            conflict_prompt_.active = false;
+          }
+          if (rep.worst != ConflictSeverity::clean) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Auto-Fix")) {
+              *ptr = suggest_clean_hotkey(r.slot, settings_, game_key_bindings_);
+              save_settings_safe("Auto-fixed hotkey to conflict-free binding.");
+            }
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Default")) {
+            *ptr = r.default_val;
+            save_settings_safe("Reset hotkey to safe default.");
+          }
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Off")) {
+            ptr->enabled = false;
+            save_settings_safe("Disabled hotkey.");
+          }
+          ImGui::PopID();
+        }
+        ImGui::EndTable();
+      }
+
+      if (ImGui::CollapsingHeader(
+              "Scope B - In-Panel NLE Shortcuts (Zero Gameplay Conflict)",
+              ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto shortcuts = panel_nle_shortcuts();
+        if (ImGui::BeginTable("NleShortcutsTable", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+          ImGui::TableSetupColumn("Keys", ImGuiTableColumnFlags_WidthFixed,
+                                  120.0F);
+          ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed,
+                                  90.0F);
+          ImGui::TableSetupColumn("Function",
+                                  ImGuiTableColumnFlags_WidthStretch);
+          ImGui::TableHeadersRow();
+          for (const auto &s : shortcuts) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(s.keys);
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(s.category);
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(s.action);
+          }
+          ImGui::EndTable();
+        }
+      }
+
+      ImGui::EndTabItem();
+    }
+
+    if (ImGui::BeginTabItem("System & Diagnostics", nullptr,
+                            (req_subtab == 4) ? ImGuiTabItemFlags_SetSelected : 0)) {
+      if (ImGui::Checkbox("Trace Logging (SkyrimCinema.log)",
+                          &settings_.trace_logging)) {
+        if (auto logger = spdlog::default_logger()) {
+          const auto level = settings_.trace_logging ? spdlog::level::trace
+                                                     : spdlog::level::info;
+          logger->set_level(level);
+          logger->flush_on(spdlog::level::warn);
+        }
+      }
+      ui_tooltip("Enable detailed diagnostic trace output in SKSE\\SkyrimCinema.log.");
+      ImGui::SameLine();
+      if (ImGui::Button("Save System Settings")) {
+        save_settings_safe("Saved System settings to SkyrimCinema.ini.");
+      }
+
+      ImGui::Separator();
+      {
+        const bool anomaly =
+            live_telemetry_.controlmap_valid &&
+            !live_telemetry_.block_kbm_desired &&
+            !live_telemetry_.menus_or_paused &&
+            !live_telemetry_.engine_freecam_active &&
+            (live_telemetry_.controlmap_ignore_kbm ||
+             live_telemetry_.controlmap_missing_bits != 0U);
+        const bool suspended =
+            live_telemetry_.block_kbm_desired ||
+            live_telemetry_.controls_suspended_by_cinema;
+        const ImVec4 diag_col =
+            anomaly ? ImVec4(0.98F, 0.32F, 0.32F, 1.0F)
+                    : (suspended ? ImVec4(0.45F, 0.86F, 1.0F, 1.0F)
+                                 : (live_telemetry_.controlmap_valid
+                                        ? ImVec4(0.45F, 0.92F, 0.62F, 1.0F)
+                                        : ImVec4(0.68F, 0.72F, 0.78F, 1.0F)));
+        const char *diag_badge =
+            anomaly ? "[ANOMALY - CLICK RESET]"
+                    : (suspended ? "[SUSPENDED BY OVERLAY]"
+                                 : (live_telemetry_.controlmap_valid
+                                        ? "[HEALTHY]"
+                                        : "[WAITING FOR GAME TICK]"));
+        ImGui::TextColored(
+            diag_col, "Input & ControlMap Diagnostics & Emergency Reset: %s",
+            diag_badge);
+        ImGui::Text(
+            "Overlay: Panel=%s | OpMode=%s | LiveCam=%s | BlockDesired=%s | "
+            "SuspendedByCinema=%s",
+            panel_open_ref_ ? "OPEN" : "CLOSED",
+            op_state_.active ? "ON" : "OFF",
+            live_camera_preview_ ? "ON" : "OFF",
+            live_telemetry_.block_kbm_desired ? "YES" : "NO",
+            live_telemetry_.controls_suspended_by_cinema ? "YES" : "NO");
+        ImGui::Text(
+            "ControlMap: Valid=%s | ignoreKBM=%s | enabled=0x%08X | "
+            "missing=0x%08X | textEntry=%d | Console=%s",
+            live_telemetry_.controlmap_valid ? "YES" : "NO",
             live_telemetry_.controlmap_ignore_kbm ? "TRUE" : "false",
             static_cast<unsigned int>(live_telemetry_.controlmap_enabled_bits),
             static_cast<unsigned int>(live_telemetry_.controlmap_missing_bits),
-            live_telemetry_.engine_freecam_active ? "ON" : "off",
+            static_cast<int>(live_telemetry_.text_entry_count),
+            live_telemetry_.console_open ? "OPEN" : "closed");
+        ImGui::Text(
+            "Camera & Recovery: EngineFreeCam=%s | OurFreeCam=%s | "
+            "WatchdogHeals=%u | ManualResets=%u",
+            live_telemetry_.engine_freecam_active ? "ACTIVE" : "off",
+            live_telemetry_.free_cam_active ? "ON" : "off",
             static_cast<unsigned int>(live_telemetry_.watchdog_heal_count),
             static_cast<unsigned int>(live_telemetry_.manual_reset_count));
-        status_banner_ = diag_buf;
-      }
-      ui_tooltip("Trigger an immediate SKSE game-thread poll of Skyrim's ControlMap and PlayerCamera state.");
-      ImGui::SameLine();
-      ImGui::PushStyleColor(ImGuiCol_Button,
-                            ImVec4(0.68F, 0.20F, 0.16F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
-                            ImVec4(0.84F, 0.28F, 0.22F, 1.0F));
-      ImGui::PushStyleColor(ImGuiCol_ButtonActive,
-                            ImVec4(0.55F, 0.15F, 0.12F, 1.0F));
-      if (ImGui::Button("Force Reset Controls & Camera (Ctrl+Shift+F12)")) {
-        if (force_reset_controls_fn_) {
-          force_reset_controls_fn_("SettingsResetBtn", true);
-        } else {
-          exit_live_cam_completely();
-          notify_controls_reset_toast("SettingsResetBtn");
+        ImGui::TextDisabled(
+            "Global Panic Reset Hotkey: Ctrl+Shift+F12 (works even if controls "
+            "are stuck) | Console: sccreset / scckeys diag");
+
+        if (ImGui::Button("Run Live Control Check")) {
+          if (request_input_diag_fn_) {
+            request_input_diag_fn_();
+          }
+          char diag_buf[192]{};
+          std::snprintf(
+              diag_buf, sizeof(diag_buf),
+              "Control Check: valid=%s ignoreKBM=%s enabled=0x%08X "
+              "missing=0x%08X freeCam=%s (heals=%u resets=%u).",
+              live_telemetry_.controlmap_valid ? "yes" : "no",
+              live_telemetry_.controlmap_ignore_kbm ? "TRUE" : "false",
+              static_cast<unsigned int>(live_telemetry_.controlmap_enabled_bits),
+              static_cast<unsigned int>(live_telemetry_.controlmap_missing_bits),
+              live_telemetry_.engine_freecam_active ? "ON" : "off",
+              static_cast<unsigned int>(live_telemetry_.watchdog_heal_count),
+              static_cast<unsigned int>(live_telemetry_.manual_reset_count));
+          status_banner_ = diag_buf;
         }
+        ui_tooltip("Trigger an immediate SKSE game-thread poll of Skyrim's ControlMap and PlayerCamera state.");
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              ImVec4(0.68F, 0.20F, 0.16F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              ImVec4(0.84F, 0.28F, 0.22F, 1.0F));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              ImVec4(0.55F, 0.15F, 0.12F, 1.0F));
+        if (ImGui::Button("Force Reset Controls & Camera (Ctrl+Shift+F12)")) {
+          if (force_reset_controls_fn_) {
+            force_reset_controls_fn_("SettingsResetBtn", true);
+          } else {
+            exit_live_cam_completely();
+            notify_controls_reset_toast("SettingsResetBtn");
+          }
+        }
+        ImGui::PopStyleColor(3);
+        ui_tooltip("Unconditionally closes overlay/Blocking Mode, exits FreeCam, clears ignoreKeyboardMouse, and re-enables all Skyrim movement/look/menu controls.");
       }
-      ImGui::PopStyleColor(3);
-      ui_tooltip("Unconditionally closes overlay/Blocking Mode, exits FreeCam, clears ignoreKeyboardMouse, and re-enables all Skyrim movement/look/menu controls.");
+
+      ImGui::Separator();
+      const ImVec4 gov_col =
+          (governor_policy_.pressure == ResourcePressure::critical)
+              ? ImVec4(0.98F, 0.38F, 0.34F, 1.0F)
+              : ((governor_policy_.pressure == ResourcePressure::elevated)
+                     ? ImVec4(0.98F, 0.78F, 0.25F, 1.0F)
+                     : ImVec4(0.45F, 0.92F, 0.62F, 1.0F));
+      ImGui::TextColored(gov_col, "Precision Resource Governor: [%s]",
+                         ResourceGovernor::pressure_label(governor_policy_.pressure));
+      const double v_used =
+          static_cast<double>(last_resource_sample_.vram_usage_bytes) /
+          (1024.0 * 1024.0);
+      const double v_budg =
+          static_cast<double>(last_resource_sample_.vram_budget_bytes) /
+          (1024.0 * 1024.0);
+      const double ws_mib =
+          static_cast<double>(last_resource_sample_.working_set_bytes) /
+          (1024.0 * 1024.0);
+      ImGui::Text(
+          "VRAM: %.0f / %.0f MiB (%.1f%%) | Staging: %d slots | Preview: %dx%d | Export Yield: %dms",
+          v_used, v_budg, governor_policy_.vram_ratio * 100.0,
+          governor_policy_.target_staging_slots,
+          governor_policy_.preview_max_width,
+          governor_policy_.preview_max_height,
+          governor_policy_.exporter_yield_ms);
+      ImGui::Text(
+          "Present p50/p95/p99: %.2f / %.2f / %.2f ms | Task: %llu us | Working Set: %.0f MiB | MFT: %s",
+          governor_policy_.present_p50_ms, governor_policy_.present_p95_ms,
+          governor_policy_.present_p99_ms,
+          static_cast<unsigned long long>(last_resource_sample_.task_duration_us),
+          ws_mib, last_resource_sample_.hardware_h264_active ? "HW ASIC" : "CPU");
+
+      ImGui::EndTabItem();
     }
 
-    ImGui::Separator();
-    const ImVec4 gov_col =
-        (governor_policy_.pressure == ResourcePressure::critical)
-            ? ImVec4(0.98F, 0.38F, 0.34F, 1.0F)
-            : ((governor_policy_.pressure == ResourcePressure::elevated)
-                   ? ImVec4(0.98F, 0.78F, 0.25F, 1.0F)
-                   : ImVec4(0.45F, 0.92F, 0.62F, 1.0F));
-    ImGui::TextColored(gov_col, "Precision Resource Governor: [%s]",
-                       ResourceGovernor::pressure_label(governor_policy_.pressure));
-    const double v_used = static_cast<double>(last_resource_sample_.vram_usage_bytes) /
-                          (1024.0 * 1024.0);
-    const double v_budg = static_cast<double>(last_resource_sample_.vram_budget_bytes) /
-                          (1024.0 * 1024.0);
-    const double ws_mib = static_cast<double>(last_resource_sample_.working_set_bytes) /
-                          (1024.0 * 1024.0);
-    ImGui::Text(
-        "VRAM: %.0f / %.0f MiB (%.1f%%) | Staging: %d slots | Preview: %dx%d | Export Yield: %dms",
-        v_used, v_budg, governor_policy_.vram_ratio * 100.0,
-        governor_policy_.target_staging_slots,
-        governor_policy_.preview_max_width,
-        governor_policy_.preview_max_height,
-        governor_policy_.exporter_yield_ms);
-    ImGui::Text(
-        "Present p50/p95/p99: %.2f / %.2f / %.2f ms | Task: %llu us | Working Set: %.0f MiB | MFT: %s",
-        governor_policy_.present_p50_ms, governor_policy_.present_p95_ms,
-        governor_policy_.present_p99_ms,
-        static_cast<unsigned long long>(last_resource_sample_.task_duration_us),
-        ws_mib, last_resource_sample_.hardware_h264_active ? "HW ASIC" : "CPU");
+    ImGui::EndTabBar();
   }
 
   // -------------------------------------------------------------------------
@@ -9282,6 +11053,7 @@ void DirectorUI::render_visual_timeline(float timeline_height) {
       settings_.storage_config.takes_folder = path_to_utf8(default_takes_dir_);
     }
     sync_text_buffers_from_settings();
+  apply_workspace_from_settings(false);
     if (rescan_controlmap_fn_) {
       auto fresh = rescan_controlmap_fn_();
       if (!fresh.empty()) {

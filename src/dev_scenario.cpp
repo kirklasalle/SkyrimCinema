@@ -1,6 +1,10 @@
 #include "skyrim_cinema/dev_scenario.h"
 
 #include <nlohmann/json.hpp>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
 
 #include <algorithm>
 #include <cmath>
@@ -676,6 +680,275 @@ std::vector<DevScenario> load_shot_library(
               return a.id < b.id;
             });
   return shots;
+}
+
+const char* keyframe_easing_to_string(KeyframeEasing easing) noexcept {
+  switch (easing) {
+  case KeyframeEasing::linear:
+    return "linear";
+  case KeyframeEasing::ease_in_out:
+    return "ease_in_out";
+  case KeyframeEasing::whip_snap:
+    return "whip_snap";
+  case KeyframeEasing::hold:
+    return "hold";
+  case KeyframeEasing::smoothstep:
+  default:
+    return "smoothstep";
+  }
+}
+
+std::string sanitize_shot_id(std::string_view raw) {
+  std::string out;
+  bool prev_us = false;
+  for (const char raw_ch : raw) {
+    if (raw_ch >= 'a' && raw_ch <= 'z') {
+      out.push_back(raw_ch);
+      prev_us = false;
+    } else if (raw_ch >= 'A' && raw_ch <= 'Z') {
+      out.push_back(static_cast<char>(raw_ch - 'A' + 'a'));
+      prev_us = false;
+    } else if (raw_ch >= '0' && raw_ch <= '9') {
+      out.push_back(raw_ch);
+      prev_us = false;
+    } else if (!prev_us && !out.empty()) {
+      out.push_back('_');
+      prev_us = true;
+    }
+  }
+  while (!out.empty() && out.back() == '_') {
+    out.pop_back();
+  }
+  if (out.size() > 48U) {
+    out.resize(48U);
+    while (!out.empty() && out.back() == '_') {
+      out.pop_back();
+    }
+  }
+  if (out.empty()) {
+    return "custom_shot";
+  }
+  return out;
+}
+
+void save_dev_scenario(const DevScenario& scenario,
+                       const std::filesystem::path& path) {
+  check_sc(!path.empty(), "Cannot save shot scenario to an empty path.");
+  const std::string resolved_id =
+      scenario.id.empty() ? sanitize_shot_id(path.stem().string()) : scenario.id;
+  check_sc(!resolved_id.empty() && resolved_id.size() <= 64U &&
+               is_safe_save_spec(resolved_id),
+           "Invalid scenario 'id' for save.");
+  check_sc(is_valid_shot_category(scenario.category),
+           "Unsupported scenario 'category' for save.");
+  check_sc(has_safe_utf8_text(scenario.description) &&
+               scenario.description.size() <= 240U,
+           "Invalid scenario 'description' for save.");
+  const std::string resolved_name =
+      scenario.name.empty() ? resolved_id : scenario.name;
+  check_sc(has_safe_utf8_text(resolved_name) && resolved_name.size() <= 128U,
+           "Invalid scenario 'name' for save.");
+  check_sc(is_safe_save_spec(scenario.autoload_save),
+           "Invalid 'autoload_save' for save.");
+  check_sc(has_safe_utf8_text(scenario.profile_id) &&
+               scenario.profile_id.size() <= 64U,
+           "Invalid 'profile_id' for save.");
+  check_sc(has_safe_utf8_text(scenario.profile_file) &&
+               scenario.profile_file.size() <= 260U,
+           "Invalid 'profile_file' for save.");
+  check_sc(scenario.selected_rig >= 0 &&
+               scenario.selected_rig < static_cast<int>(kMaxProfileRigs),
+           "'selected_rig' must be in [0, 3].");
+  check_sc(is_valid_rig_anchor(scenario.rig_anchor),
+           "Unsupported 'rig_anchor' for save.");
+  check_sc(is_valid_rig_motion(scenario.rig_motion),
+           "Unsupported 'rig_motion' for save.");
+  check_sc(std::isfinite(scenario.initial_roll_deg) &&
+               scenario.initial_roll_deg >= -45.0F &&
+               scenario.initial_roll_deg <= 45.0F,
+           "'initial_roll_deg' must be in [-45.0, 45.0].");
+  check_sc(scenario.initial_pov.empty() ||
+               scenario.initial_pov == "first_person" ||
+               scenario.initial_pov == "third_person",
+           "Invalid 'initial_pov' for save.");
+  check_sc(scenario.initial_focal_length_mm == 0.0F ||
+               (std::isfinite(scenario.initial_focal_length_mm) &&
+                scenario.initial_focal_length_mm >= kMinFocalLengthMm &&
+                scenario.initial_focal_length_mm <= kMaxFocalLengthMm),
+           "Invalid 'initial_focal_length_mm' for save.");
+  check_sc(std::isfinite(scenario.initial_focus_distance) &&
+               scenario.initial_focus_distance >= 15.0F &&
+               scenario.initial_focus_distance <= 4000.0F,
+           "Invalid 'initial_focus_distance' for save.");
+  check_sc(std::isfinite(scenario.initial_f_stop) &&
+               scenario.initial_f_stop >= 1.4F &&
+               scenario.initial_f_stop <= 16.0F,
+           "Invalid 'initial_f_stop' for save.");
+  check_sc(is_safe_save_spec(scenario.export_filename) &&
+               scenario.export_filename.size() <= 180U,
+           "Invalid 'export_filename' for save.");
+  check_sc(scenario.keyframes.size() <= kMaxKeyframes,
+           "Scenario exceeds max 256 keyframes.");
+
+  Json root = Json::object();
+  root["id"] = resolved_id;
+  root["category"] = scenario.category;
+  root["name"] = resolved_name;
+  root["description"] = scenario.description;
+  root["autoload_save"] = scenario.autoload_save;
+  root["profile_id"] = scenario.profile_id;
+  if (!scenario.profile_file.empty()) {
+    root["profile_file"] = scenario.profile_file;
+  }
+  root["selected_rig"] = scenario.selected_rig;
+  if (!scenario.rig_anchor.empty()) {
+    root["rig_anchor"] = scenario.rig_anchor;
+  }
+  if (!scenario.rig_motion.empty()) {
+    root["rig_motion"] = scenario.rig_motion;
+  }
+  if (scenario.has_initial_offset) {
+    check_sc(std::isfinite(scenario.initial_offset.x) &&
+                 std::isfinite(scenario.initial_offset.y) &&
+                 std::isfinite(scenario.initial_offset.z),
+             "Non-finite 'initial_offset'.");
+    root["initial_offset"] = {scenario.initial_offset.x,
+                              scenario.initial_offset.y,
+                              scenario.initial_offset.z};
+  }
+  if (scenario.has_initial_rotation) {
+    check_sc(std::isfinite(scenario.initial_rotation_deg.x) &&
+                 std::isfinite(scenario.initial_rotation_deg.y) &&
+                 std::isfinite(scenario.initial_rotation_deg.z),
+             "Non-finite 'initial_rotation_deg'.");
+    root["initial_rotation_deg"] = {scenario.initial_rotation_deg.x,
+                                    scenario.initial_rotation_deg.y,
+                                    scenario.initial_rotation_deg.z};
+  }
+  root["initial_roll_deg"] = scenario.initial_roll_deg;
+  root["walkable_follow"] = scenario.walkable_follow;
+  root["player_pov_free"] = scenario.player_pov_free;
+  root["initial_pov"] = scenario.initial_pov;
+  root["hide_game_hud_on_rec"] = scenario.hide_game_hud_on_rec;
+  root["sync_first_person_fov"] = scenario.sync_first_person_fov;
+  root["pov_override_fov"] = scenario.pov_override_fov;
+  root["live_camera_preview"] = scenario.live_camera_preview;
+  root["lens_fx_enabled"] = scenario.lens_fx_enabled;
+  root["auto_focus"] = scenario.auto_focus;
+  root["initial_focal_length_mm"] = scenario.initial_focal_length_mm;
+  root["initial_focus_distance"] = scenario.initial_focus_distance;
+  root["initial_f_stop"] = scenario.initial_f_stop;
+  root["take_label"] = scenario.take_label;
+  root["export_filename"] = scenario.export_filename;
+  root["resolution"] = scenario.resolution_preset.empty()
+                           ? std::string{"1080p"}
+                           : scenario.resolution_preset;
+  root["master_fade_in_sec"] = std::clamp(scenario.master_fade_in_sec, 0.0F, 3.0F);
+  root["master_fade_out_sec"] = std::clamp(scenario.master_fade_out_sec, 0.0F, 3.0F);
+  root["lower_third_text"] = scenario.lower_third_text;
+  root["lower_third_subtitle"] = scenario.lower_third_subtitle;
+  root["lower_third_start_sec"] = std::clamp(scenario.lower_third_start_sec, 0.0F, 120.0F);
+  root["lower_third_duration_sec"] = std::clamp(scenario.lower_third_duration_sec, 0.5F, 15.0F);
+  root["lower_third_fade_sec"] = std::clamp(scenario.lower_third_fade_sec, 0.0F, 3.0F);
+  root["lower_third_position"] = std::clamp(scenario.lower_third_position, 0, 8);
+  root["lower_third_offset_x_pct"] = std::clamp(scenario.lower_third_offset_x_pct, -45.0F, 45.0F);
+  root["lower_third_offset_y_pct"] = std::clamp(scenario.lower_third_offset_y_pct, -45.0F, 45.0F);
+  root["lower_third_scale"] = std::clamp(scenario.lower_third_scale, 0.6F, 2.0F);
+  root["lower_third_box_opacity"] = std::clamp(scenario.lower_third_box_opacity, 0.0F, 1.0F);
+  root["lower_third_accent_theme"] = std::clamp(scenario.lower_third_accent_theme, 0, 3);
+  root["lower_third_safe_margin"] = scenario.lower_third_safe_margin;
+  root["auto_queue_take_to_timeline"] = scenario.auto_queue_take_to_timeline;
+
+  std::vector<DevScenarioKeyframe> sorted_kfs = scenario.keyframes;
+  std::stable_sort(sorted_kfs.begin(), sorted_kfs.end(),
+                   [](const DevScenarioKeyframe& a,
+                      const DevScenarioKeyframe& b) {
+                     return a.time_sec < b.time_sec;
+                   });
+  Json kfs = Json::array();
+  for (const auto& kf : sorted_kfs) {
+    check_sc(std::isfinite(kf.time_sec) && kf.time_sec >= 0.0,
+             "Keyframe 'time_sec' must be finite and >= 0.");
+    check_sc(std::isfinite(kf.roll_deg) && kf.roll_deg >= -45.0F &&
+                 kf.roll_deg <= 45.0F,
+             "Keyframe 'roll_deg' must be in [-45.0, 45.0].");
+    check_sc(kf.focal_length_mm == 0.0F ||
+                 (kf.focal_length_mm >= kMinFocalLengthMm &&
+                  kf.focal_length_mm <= kMaxFocalLengthMm),
+             "Keyframe 'focal_length_mm' invalid.");
+    check_sc(kf.focus_distance == 0.0F ||
+                 (kf.focus_distance >= 15.0F && kf.focus_distance <= 4000.0F),
+             "Keyframe 'focus_distance' invalid.");
+    check_sc(kf.f_stop == 0.0F || (kf.f_stop >= 1.4F && kf.f_stop <= 16.0F),
+             "Keyframe 'f_stop' invalid.");
+    check_sc(kf.switch_rig_index >= -1 &&
+                 kf.switch_rig_index < static_cast<int>(kMaxProfileRigs),
+             "Keyframe 'switch_rig_index' invalid.");
+    check_sc(kf.pov_snap.empty() || kf.pov_snap == "first_person" ||
+                 kf.pov_snap == "third_person",
+             "Keyframe 'pov_snap' invalid.");
+
+    Json item = Json::object();
+    item["time_sec"] = kf.time_sec;
+    item["offset_delta"] = {kf.offset_delta.x, kf.offset_delta.y, kf.offset_delta.z};
+    item["rotation_delta_deg"] = {kf.rotation_delta_deg.x,
+                                  kf.rotation_delta_deg.y,
+                                  kf.rotation_delta_deg.z};
+    item["focal_length_mm"] = kf.focal_length_mm;
+    item["focus_distance"] = kf.focus_distance;
+    item["f_stop"] = kf.f_stop;
+    item["switch_rig_index"] = kf.switch_rig_index;
+    item["easing"] = keyframe_easing_to_string(kf.easing);
+    if (std::abs(kf.roll_deg) > 1e-4F) {
+      item["roll_deg"] = kf.roll_deg;
+    }
+    if (!kf.pov_snap.empty()) {
+      item["pov_snap"] = kf.pov_snap;
+    }
+    kfs.push_back(std::move(item));
+  }
+  root["keyframes"] = std::move(kfs);
+
+  const std::string payload = root.dump(2) + "\n";
+  check_sc(payload.size() <= kMaxScenarioBytes,
+           "Serialized scenario exceeds 512 KiB limit.");
+
+  std::error_code ec;
+  if (path.has_parent_path()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  const std::filesystem::path tmp_path(path.wstring() + L".tmp");
+  HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    throw std::runtime_error("Cannot create temp shot file (Win32 error " +
+                             std::to_string(GetLastError()) + ").");
+  }
+  DWORD written = 0;
+  const BOOL wr_ok = WriteFile(h, payload.data(),
+                               static_cast<DWORD>(payload.size()), &written,
+                               nullptr);
+  DWORD wr_err = wr_ok ? ERROR_SUCCESS : GetLastError();
+  if (wr_err == ERROR_SUCCESS && written != payload.size()) {
+    wr_err = ERROR_WRITE_FAULT;
+  }
+  if (wr_err == ERROR_SUCCESS && !FlushFileBuffers(h)) {
+    wr_err = GetLastError();
+  }
+  if (!CloseHandle(h) && wr_err == ERROR_SUCCESS) {
+    wr_err = GetLastError();
+  }
+  if (wr_err == ERROR_SUCCESS) {
+    if (!MoveFileExW(tmp_path.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      wr_err = GetLastError();
+    }
+  }
+  if (wr_err != ERROR_SUCCESS) {
+    DeleteFileW(tmp_path.c_str());
+    throw std::runtime_error("Cannot finalize shot file '" + path.string() +
+                             "' (Win32 error " + std::to_string(wr_err) + ").");
+  }
 }
 
 } // namespace skyrim_cinema

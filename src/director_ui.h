@@ -341,6 +341,21 @@ namespace skyrim_cinema
         [[nodiscard]] std::size_t count_sequence_clips_for_take(std::string_view take_id) const noexcept;
         void apply_dev_scenario_to_ui();
         void apply_scenario_settings(const DevScenario& sc, bool arm_motion_on_rec);
+        void capture_current_as_keyframe();
+        [[nodiscard]] DevScenario build_authored_shot_scenario() const;
+        bool save_authored_shot_to_library();
+        void load_keyframes_into_authoring(const DevScenario& sc);
+        void apply_ui_theme(int theme_id) noexcept;
+        void capture_current_workspace_to_settings();
+        void apply_workspace_from_settings(bool force_reapply) noexcept;
+        void apply_workspace_preset(int preset_id);
+        void save_workspace_to_slot(int slot_idx);
+        void load_workspace_from_slot(int slot_idx);
+        void sync_export_from_project(bool include_lower_third, bool force_filename);
+        void apply_workflow_defaults_on_init() noexcept;
+        void create_new_project_scaffold();
+        void apply_project_slate_to_lower_third();
+        void load_project_from_path(const std::filesystem::path& path);
         void save_project_file();
         void load_project_file();
         void save_settings_safe(const char* success_message);
@@ -492,6 +507,10 @@ namespace skyrim_cinema
         char takes_folder_buf_[512]{};
         char screenshots_folder_buf_[512]{};
         char project_path_buf_[512]{};
+        char project_name_buf_[128]{};
+        char director_name_buf_[96]{};
+        char scene_slate_buf_[96]{};
+        char project_notes_buf_[256]{};
         char custom_profile_name_buf_[128]{};
         char rig_label_buf_[128]{};
         int rig_label_synced_profile_{-1};
@@ -577,6 +596,15 @@ namespace skyrim_cinema
         int pending_one_shot_pov_cmd_{0}; // 0=none, 1=first_person, 2=third_person
         std::string last_dev_pov_snap_{};
         bool dev_fast_damping_{false};
+        std::vector<DevScenarioKeyframe> authored_keyframes_{};
+        CameraRig authored_kf_baseline_{};
+        bool has_authored_kf_baseline_{false};
+        float kf_next_time_sec_{0.0F};
+        int kf_easing_idx_{0};
+        int kf_pov_snap_idx_{0};
+        int kf_category_idx_{1};
+        char custom_shot_name_buf_[128]{};
+        float kf_preview_scrub_sec_{0.0F};
 
         // Precision Resource Governor & Stress Telemetry CSV state
         ResourceGovernor resource_governor_{};
@@ -586,5 +614,36 @@ namespace skyrim_cinema
         std::string stress_tier_tag_{"tier0"};
         bool stress_telemetry_header_written_{false};
         std::chrono::steady_clock::time_point stress_telemetry_start_{};
+
+        // UI Theme, Tab Handoff & Premiere/Avid-style Save Workspace tracking
+        int applied_ui_theme_{-1};
+        int pending_tab_select_{-1}; // 0=Record, 1=Edit, 2=Export, 3=Settings
+        int pending_settings_subtab_{-1}; // 0=Project, 1=Workspace, 2=Workflow, 3=Hotkeys, 4=System
+        int last_active_tab_{0};
+        char workspace_slot_name_bufs_[3][48]{};
+        float record_expanded_width_{1260.0F};
+        float pending_main_win_w_{-1.0F};
+        float pending_main_win_h_{-1.0F};
+        float pending_main_win_x_{-1.0F};
+        float pending_main_win_y_{-1.0F};
+        bool pending_apply_popout_nle_rect_{false};
+        bool pending_apply_popout_rec_rect_{false};
+        bool pending_apply_viewfinder_rect_{false};
+        float cur_main_x_{-1.0F};
+        float cur_main_y_{-1.0F};
+        float cur_main_w_{1260.0F};
+        float cur_main_h_{850.0F};
+        float cur_pop_nle_x_{-1.0F};
+        float cur_pop_nle_y_{-1.0F};
+        float cur_pop_nle_w_{680.0F};
+        float cur_pop_nle_h_{480.0F};
+        float cur_pop_rec_x_{-1.0F};
+        float cur_pop_rec_y_{-1.0F};
+        float cur_pop_rec_w_{500.0F};
+        float cur_pop_rec_h_{360.0F};
+        float cur_vf_x_{-1.0F};
+        float cur_vf_y_{-1.0F};
+        float cur_vf_w_{410.0F};
+        float cur_vf_h_{345.0F};
     };
 } // namespace skyrim_cinema

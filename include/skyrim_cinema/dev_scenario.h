@@ -86,9 +86,19 @@ struct DevScenario {
   std::vector<DevScenarioKeyframe> keyframes;
 };
 
+[[nodiscard]] const char* keyframe_easing_to_string(
+    KeyframeEasing easing) noexcept;
+
+[[nodiscard]] std::string sanitize_shot_id(std::string_view raw);
+
 /// Loads, validates, and sorts keyframes for a DEV scenario manifest JSON file.
 /// Throws std::runtime_error on invalid paths, malformed JSON, or out-of-range values.
 [[nodiscard]] DevScenario load_dev_scenario(const std::filesystem::path& path);
+
+/// Validates and atomically writes a DevScenario / Shot Library preset JSON file.
+/// Throws std::runtime_error on validation failures or Windows file I/O errors.
+void save_dev_scenario(const DevScenario& scenario,
+                       const std::filesystem::path& path);
 
 /// Scans `shots_dir` for `*.json`, validates each via `load_dev_scenario`, skips
 /// unreadable/invalid files gracefully, and returns them sorted by category and id.

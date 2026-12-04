@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -247,6 +248,143 @@ namespace skyrim_cinema
             }
             return clean;
         }
+
+        std::string sanitize_filename_token(std::string_view raw)
+        {
+            std::string tok;
+            tok.reserve(std::min<std::size_t>(raw.size(), 48U));
+            bool prev_us = false;
+            for (const char ch : raw) {
+                const auto uch = static_cast<unsigned char>(ch);
+                if (std::isalnum(uch) != 0) {
+                    tok.push_back(ch);
+                    prev_us = false;
+                } else if (std::isspace(uch) != 0 || ch == '-' || ch == '_' || ch == '/' || ch == '\\') {
+                    if (!tok.empty() && !prev_us) {
+                        tok.push_back('_');
+                        prev_us = true;
+                    }
+                }
+                if (tok.size() >= 48U) {
+                    break;
+                }
+            }
+            while (!tok.empty() && tok.back() == '_') {
+                tok.pop_back();
+            }
+            return tok;
+        }
+
+        void parse_workspace_key(WorkspaceLayoutConfig& ws, std::string_view key, const std::string& value)
+        {
+            const std::string lower_val = to_lower(value);
+            const auto parse_bool_w = [&]() {
+                return (lower_val == "1" || lower_val == "true" || lower_val == "yes");
+            };
+            if (key == "hassavedlayout") {
+                ws.has_saved_layout = parse_bool_w();
+            } else if (key == "mainx") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.main_x = std::clamp(p, -4000.0F, 7680.0F); }
+            } else if (key == "mainy") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.main_y = std::clamp(p, -4000.0F, 4320.0F); }
+            } else if (key == "mainw") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.main_w = std::clamp(p, 460.0F, 7680.0F); }
+            } else if (key == "mainh") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.main_h = std::clamp(p, 360.0F, 4320.0F); }
+            } else if (key == "recordcompactw") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.record_compact_w = std::clamp(p, 480.0F, 960.0F); }
+            } else if (key == "recordshowtakespane") {
+                ws.record_show_takes_pane = parse_bool_w();
+            } else if (key == "showrecordlivemonitor") {
+                ws.show_record_live_monitor = parse_bool_w();
+            } else if (key == "recordmonitorheight") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.record_monitor_height = std::clamp(p, 120.0F, 600.0F); }
+            } else if (key == "popoutnlemonitor") {
+                ws.popout_nle_monitor = parse_bool_w();
+            } else if (key == "popoutnlex") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_nle_x = std::clamp(p, -4000.0F, 7680.0F); }
+            } else if (key == "popoutnley") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_nle_y = std::clamp(p, -4000.0F, 4320.0F); }
+            } else if (key == "popoutnlew") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_nle_w = std::clamp(p, 320.0F, 7680.0F); }
+            } else if (key == "popoutnleh") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_nle_h = std::clamp(p, 240.0F, 4320.0F); }
+            } else if (key == "popoutrecordmonitor") {
+                ws.popout_record_monitor = parse_bool_w();
+            } else if (key == "popoutrecx") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_rec_x = std::clamp(p, -4000.0F, 7680.0F); }
+            } else if (key == "popoutrecy") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_rec_y = std::clamp(p, -4000.0F, 4320.0F); }
+            } else if (key == "popoutrecw") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_rec_w = std::clamp(p, 320.0F, 7680.0F); }
+            } else if (key == "popoutrech") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.popout_rec_h = std::clamp(p, 240.0F, 4320.0F); }
+            } else if (key == "showviewfinder") {
+                ws.show_viewfinder = parse_bool_w();
+            } else if (key == "viewfinderx") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.viewfinder_x = std::clamp(p, -4000.0F, 7680.0F); }
+            } else if (key == "viewfindery") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.viewfinder_y = std::clamp(p, -4000.0F, 4320.0F); }
+            } else if (key == "viewfinderw") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.viewfinder_w = std::clamp(p, 280.0F, 7680.0F); }
+            } else if (key == "viewfinderh") {
+                const float p = std::stof(value);
+                if (std::isfinite(p)) { ws.viewfinder_h = std::clamp(p, 220.0F, 4320.0F); }
+            }
+        }
+
+        void write_workspace_section(
+            std::ostringstream& out,
+            const std::string& section_name,
+            const WorkspaceLayoutConfig& ws,
+            const std::string* optional_slot_name)
+        {
+            out << "[" << section_name << "]\r\n";
+            if (optional_slot_name != nullptr) {
+                out << "Name=" << sanitize_single_line(*optional_slot_name) << "\r\n";
+            }
+            out << "HasSavedLayout=" << (ws.has_saved_layout ? 1 : 0) << "\r\n"
+                << "MainX=" << ws.main_x << "\r\n"
+                << "MainY=" << ws.main_y << "\r\n"
+                << "MainW=" << std::clamp(ws.main_w, 460.0F, 7680.0F) << "\r\n"
+                << "MainH=" << std::clamp(ws.main_h, 360.0F, 4320.0F) << "\r\n"
+                << "RecordCompactW=" << std::clamp(ws.record_compact_w, 480.0F, 960.0F) << "\r\n"
+                << "RecordShowTakesPane=" << (ws.record_show_takes_pane ? 1 : 0) << "\r\n"
+                << "ShowRecordLiveMonitor=" << (ws.show_record_live_monitor ? 1 : 0) << "\r\n"
+                << "RecordMonitorHeight=" << std::clamp(ws.record_monitor_height, 120.0F, 600.0F) << "\r\n"
+                << "PopoutNleMonitor=" << (ws.popout_nle_monitor ? 1 : 0) << "\r\n"
+                << "PopoutNleX=" << ws.popout_nle_x << "\r\n"
+                << "PopoutNleY=" << ws.popout_nle_y << "\r\n"
+                << "PopoutNleW=" << std::clamp(ws.popout_nle_w, 320.0F, 7680.0F) << "\r\n"
+                << "PopoutNleH=" << std::clamp(ws.popout_nle_h, 240.0F, 4320.0F) << "\r\n"
+                << "PopoutRecordMonitor=" << (ws.popout_record_monitor ? 1 : 0) << "\r\n"
+                << "PopoutRecX=" << ws.popout_rec_x << "\r\n"
+                << "PopoutRecY=" << ws.popout_rec_y << "\r\n"
+                << "PopoutRecW=" << std::clamp(ws.popout_rec_w, 320.0F, 7680.0F) << "\r\n"
+                << "PopoutRecH=" << std::clamp(ws.popout_rec_h, 240.0F, 4320.0F) << "\r\n"
+                << "ShowViewfinder=" << (ws.show_viewfinder ? 1 : 0) << "\r\n"
+                << "ViewfinderX=" << ws.viewfinder_x << "\r\n"
+                << "ViewfinderY=" << ws.viewfinder_y << "\r\n"
+                << "ViewfinderW=" << std::clamp(ws.viewfinder_w, 280.0F, 7680.0F) << "\r\n"
+                << "ViewfinderH=" << std::clamp(ws.viewfinder_h, 220.0F, 4320.0F) << "\r\n\r\n";
+        }
     }
 
     bool is_supported_hotkey_vk(std::uint32_t vk) noexcept
@@ -364,6 +502,46 @@ namespace skyrim_cinema
                binding.alt == alt;
     }
 
+    std::string build_project_export_filename(
+        const ProjectConfig& project,
+        ExportFormat format)
+    {
+        const std::string proj_tok = sanitize_filename_token(project.project_name);
+        const std::string slate_tok = sanitize_filename_token(project.scene_slate);
+        std::string stem;
+        if (!proj_tok.empty() && !slate_tok.empty()) {
+            stem = proj_tok + "_" + slate_tok;
+        } else if (!proj_tok.empty()) {
+            stem = proj_tok;
+        } else if (!slate_tok.empty()) {
+            stem = slate_tok;
+        } else {
+            stem = "SkyrimCinemaExport";
+        }
+        return (format == ExportFormat::mp4_h264_mf) ? (stem + ".mp4") : stem;
+    }
+
+    void record_recent_project(ProjectConfig& cfg, std::string_view path)
+    {
+        const std::string clean = sanitize_single_line(trim(path));
+        if (clean.empty()) {
+            return;
+        }
+        const std::string clean_lower = to_lower(clean);
+        cfg.recent_projects.erase(
+            std::remove_if(
+                cfg.recent_projects.begin(),
+                cfg.recent_projects.end(),
+                [&](const std::string& item) {
+                    return to_lower(item) == clean_lower;
+                }),
+            cfg.recent_projects.end());
+        cfg.recent_projects.insert(cfg.recent_projects.begin(), clean);
+        if (cfg.recent_projects.size() > 6U) {
+            cfg.recent_projects.resize(6U);
+        }
+    }
+
     DirectorSettings load_director_settings(const std::filesystem::path& ini_path)
     {
         DirectorSettings settings;
@@ -376,6 +554,7 @@ namespace skyrim_cinema
         bool saw_rec_start = false;
         bool saw_rec_stop = false;
         bool saw_rec_pause = false;
+        std::array<std::string, 6> parsed_recents{};
 
         std::string section;
         std::string line;
@@ -411,10 +590,26 @@ namespace skyrim_cinema
                         settings.rec_pause_hotkey = parse_hotkey(value);
                         saw_rec_pause = true;
                     }
-                } else if (section == "ui" && key == "panelopacity") {
-                    const float parsed = std::stof(value);
-                    if (std::isfinite(parsed)) {
-                        settings.panel_opacity = std::clamp(parsed, 0.40F, 1.00F);
+                } else if (section == "ui") {
+                    if (key == "panelopacity") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.panel_opacity = std::clamp(parsed, 0.40F, 1.00F);
+                        }
+                    } else if (key == "uitheme") {
+                        settings.ui_theme = std::clamp(std::stoi(value), 0, 5);
+                    }
+                } else if (section == "workspace") {
+                    parse_workspace_key(settings.workspace, key, value);
+                } else if (section == "workspaceslot0" || section == "workspaceslot1" || section == "workspaceslot2") {
+                    const std::size_t slot_idx = static_cast<std::size_t>(section.back() - '0');
+                    if (key == "name") {
+                        const std::string clean_slot_name = sanitize_single_line(trim(value));
+                        if (!clean_slot_name.empty()) {
+                            settings.workspace_slots[slot_idx].name = clean_slot_name;
+                        }
+                    } else {
+                        parse_workspace_key(settings.workspace_slots[slot_idx].layout, key, value);
                     }
                 } else if (section == "debug" && key == "tracelogging") {
                     const std::string lower_val = to_lower(value);
@@ -434,6 +629,54 @@ namespace skyrim_cinema
                         settings.storage_config.takes_folder = sanitize_single_line(value);
                     } else if (key == "screenshotsfolder") {
                         settings.storage_config.screenshots_folder = sanitize_single_line(value);
+                    }
+                } else if (section == "project") {
+                    const std::string clean_val = sanitize_single_line(value);
+                    if (key == "projectname") {
+                        if (!clean_val.empty()) {
+                            settings.project_config.project_name = clean_val;
+                        }
+                    } else if (key == "directorname") {
+                        settings.project_config.director_name = clean_val;
+                    } else if (key == "sceneslate") {
+                        settings.project_config.scene_slate = clean_val;
+                    } else if (key == "notes") {
+                        settings.project_config.notes = clean_val;
+                    } else if (key == "projectfile") {
+                        settings.project_config.project_file = clean_val;
+                    } else if (key.rfind("recentproject", 0) == 0 && key.size() == 14U) {
+                        const char digit = key[13];
+                        if (digit >= '0' && digit <= '5') {
+                            parsed_recents[static_cast<std::size_t>(digit - '0')] = clean_val;
+                        }
+                    }
+                } else if (section == "workflow") {
+                    const std::string lower_val = to_lower(value);
+                    const auto parse_bool_wf = [&]() {
+                        return (lower_val == "1" || lower_val == "true" || lower_val == "yes");
+                    };
+                    if (key == "autoqueuerecordedtake") {
+                        settings.workflow_config.auto_queue_recorded_take = parse_bool_wf();
+                    } else if (key == "autoopeneditafterrec") {
+                        settings.workflow_config.auto_open_edit_after_rec = parse_bool_wf();
+                    } else if (key == "defaulthidehudonrec") {
+                        settings.workflow_config.default_hide_hud_on_rec = parse_bool_wf();
+                    } else if (key == "autosaveprojectonexport") {
+                        settings.workflow_config.auto_save_project_on_export = parse_bool_wf();
+                    } else if (key == "defaultstilldurationsec") {
+                        const float p = std::stof(value);
+                        if (std::isfinite(p)) {
+                            settings.workflow_config.default_still_duration_sec = std::clamp(p, 1.0F, 15.0F);
+                        }
+                    } else if (key == "defaulttransitionsec") {
+                        const float p = std::stof(value);
+                        if (std::isfinite(p)) {
+                            settings.workflow_config.default_transition_sec = std::clamp(p, 0.10F, 3.0F);
+                        }
+                    } else if (key == "defaulttimelinesnap") {
+                        settings.workflow_config.default_timeline_snap = parse_bool_wf();
+                    } else if (key == "defaultmonitoraudio") {
+                        settings.workflow_config.default_monitor_audio = parse_bool_wf();
                     }
                 } else if (section == "export") {
                     const std::string lower_val = to_lower(value);
@@ -461,6 +704,19 @@ namespace skyrim_cinema
                         settings.export_config.include_game_audio = (lower_val == "1" || lower_val == "true");
                     } else if (key == "outputfolder") {
                         settings.export_config.output_folder = sanitize_single_line(value);
+                    } else if (key == "outputfilename") {
+                        settings.export_config.output_filename = sanitize_single_line(value);
+                    } else if (key == "autosyncfromproject") {
+                        settings.export_config.auto_sync_from_project =
+                            (lower_val == "1" || lower_val == "true" || lower_val == "yes");
+                    } else if (key == "masteraudiogain") {
+                        const float parsed = std::stof(value);
+                        if (std::isfinite(parsed)) {
+                            settings.export_config.master_audio_gain = std::clamp(parsed, 0.0F, 2.0F);
+                        }
+                    } else if (key == "audionormalizepeak") {
+                        settings.export_config.audio_normalize_peak =
+                            (lower_val == "1" || lower_val == "true" || lower_val == "yes");
                     } else if (key == "masterfadeinsec") {
                         const float parsed = std::stof(value);
                         if (std::isfinite(parsed)) {
@@ -538,6 +794,25 @@ namespace skyrim_cinema
             }
         }
         settings.controls_schema_version = 2;
+        settings.project_config.recent_projects.clear();
+        for (const auto& rp : parsed_recents) {
+            if (rp.empty()) {
+                continue;
+            }
+            const std::string rp_lower = to_lower(rp);
+            const bool dup = std::any_of(
+                settings.project_config.recent_projects.begin(),
+                settings.project_config.recent_projects.end(),
+                [&](const std::string& existing) {
+                    return to_lower(existing) == rp_lower;
+                });
+            if (!dup) {
+                settings.project_config.recent_projects.push_back(rp);
+                if (settings.project_config.recent_projects.size() >= 6U) {
+                    break;
+                }
+            }
+        }
         return settings;
     }
 
@@ -571,8 +846,17 @@ namespace skyrim_cinema
             << "RecordStopHotkey=" << format_hotkey(settings.rec_stop_hotkey) << "\r\n"
             << "RecordPauseHotkey=" << format_hotkey(settings.rec_pause_hotkey) << "\r\n\r\n"
             << "[UI]\r\n"
-            << "PanelOpacity=" << opacity << "\r\n\r\n"
-            << "[Debug]\r\n"
+            << "PanelOpacity=" << opacity << "\r\n"
+            << "UiTheme=" << std::clamp(settings.ui_theme, 0, 5) << "\r\n\r\n";
+        write_workspace_section(out, "Workspace", settings.workspace, nullptr);
+        for (std::size_t s_idx = 0; s_idx < settings.workspace_slots.size(); ++s_idx) {
+            write_workspace_section(
+                out,
+                "WorkspaceSlot" + std::to_string(s_idx),
+                settings.workspace_slots[s_idx].layout,
+                &settings.workspace_slots[s_idx].name);
+        }
+        out << "[Debug]\r\n"
             << "TraceLogging=" << (settings.trace_logging ? 1 : 0) << "\r\n\r\n"
             << "[Storage]\r\n"
             << "MaxStorageGB=" << max_storage_gb << "\r\n"
@@ -587,6 +871,10 @@ namespace skyrim_cinema
             << "FPS=" << fps << "\r\n"
             << "IncludeGameAudio=" << (settings.export_config.include_game_audio ? 1 : 0) << "\r\n"
             << "OutputFolder=" << sanitize_single_line(settings.export_config.output_folder) << "\r\n"
+            << "OutputFilename=" << sanitize_single_line(settings.export_config.output_filename) << "\r\n"
+            << "AutoSyncFromProject=" << (settings.export_config.auto_sync_from_project ? 1 : 0) << "\r\n"
+            << "MasterAudioGain=" << std::clamp(settings.export_config.master_audio_gain, 0.0F, 2.0F) << "\r\n"
+            << "AudioNormalizePeak=" << (settings.export_config.audio_normalize_peak ? 1 : 0) << "\r\n"
             << "MasterFadeInSec=" << std::clamp(settings.export_config.master_fade_in_sec, 0.0F, 3.0F) << "\r\n"
             << "MasterFadeOutSec=" << std::clamp(settings.export_config.master_fade_out_sec, 0.0F, 3.0F) << "\r\n"
             << "TitleText=" << sanitize_single_line(settings.export_config.title_text) << "\r\n"
@@ -600,7 +888,30 @@ namespace skyrim_cinema
             << "TitleScale=" << std::clamp(settings.export_config.title_scale, 0.6F, 2.0F) << "\r\n"
             << "TitleBoxOpacity=" << std::clamp(settings.export_config.title_box_opacity, 0.0F, 1.0F) << "\r\n"
             << "TitleAccentTheme=" << std::clamp(settings.export_config.title_accent_theme, 0, 3) << "\r\n"
-            << "TitleSafeMargin=" << (settings.export_config.title_safe_margin ? 1 : 0) << "\r\n";
+            << "TitleSafeMargin=" << (settings.export_config.title_safe_margin ? 1 : 0) << "\r\n\r\n"
+            << "[Project]\r\n"
+            << "ProjectName=" << sanitize_single_line(settings.project_config.project_name) << "\r\n"
+            << "DirectorName=" << sanitize_single_line(settings.project_config.director_name) << "\r\n"
+            << "SceneSlate=" << sanitize_single_line(settings.project_config.scene_slate) << "\r\n"
+            << "Notes=" << sanitize_single_line(settings.project_config.notes) << "\r\n"
+            << "ProjectFile=" << sanitize_single_line(settings.project_config.project_file) << "\r\n";
+        const std::size_t recent_count = std::min<std::size_t>(settings.project_config.recent_projects.size(), 6U);
+        for (std::size_t r_idx = 0; r_idx < recent_count; ++r_idx) {
+            out << "RecentProject" << r_idx << "="
+                << sanitize_single_line(settings.project_config.recent_projects[r_idx]) << "\r\n";
+        }
+        out << "\r\n"
+            << "[Workflow]\r\n"
+            << "AutoQueueRecordedTake=" << (settings.workflow_config.auto_queue_recorded_take ? 1 : 0) << "\r\n"
+            << "AutoOpenEditAfterRec=" << (settings.workflow_config.auto_open_edit_after_rec ? 1 : 0) << "\r\n"
+            << "DefaultHideHudOnRec=" << (settings.workflow_config.default_hide_hud_on_rec ? 1 : 0) << "\r\n"
+            << "AutoSaveProjectOnExport=" << (settings.workflow_config.auto_save_project_on_export ? 1 : 0) << "\r\n"
+            << "DefaultStillDurationSec="
+            << std::clamp(settings.workflow_config.default_still_duration_sec, 1.0F, 15.0F) << "\r\n"
+            << "DefaultTransitionSec="
+            << std::clamp(settings.workflow_config.default_transition_sec, 0.10F, 3.0F) << "\r\n"
+            << "DefaultTimelineSnap=" << (settings.workflow_config.default_timeline_snap ? 1 : 0) << "\r\n"
+            << "DefaultMonitorAudio=" << (settings.workflow_config.default_monitor_audio ? 1 : 0) << "\r\n";
         atomic_write_text(ini_path, out.str());
     }
 

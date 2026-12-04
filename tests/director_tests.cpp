@@ -15,6 +15,7 @@
 #include "skyrim_cinema/video_exporter.h"
 #include "skyrim_cinema/video_player.h"
 #include "skyrim_cinema/video_recorder.h"
+#include "skyrim_cinema/vr_simulcam.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -2504,6 +2505,463 @@ namespace
         require(saw_dragon_soul && saw_panorama && saw_dutch,
                 "Expected signature Dragon Soul, 360 Panorama, and Dutch Angle shots.");
     }
+
+    void phase4_keyframe_persistence_tests(const std::filesystem::path& directory)
+    {
+        require(sanitize_shot_id("My Hero Shot! ../01") == "my_hero_shot_01",
+                "sanitize_shot_id must sanitize mixed case and punctuation cleanly.");
+        require(sanitize_shot_id("...") == "custom_shot",
+                "sanitize_shot_id must fall back cleanly when empty.");
+
+        const auto shots_dir = directory / "custom_shots";
+        std::filesystem::create_directories(shots_dir);
+
+        DevScenario orig;
+        orig.id = "custom_dragon_combo";
+        orig.category = "special";
+        orig.name = "Custom Dragon Combo";
+        orig.description = "Authored in Keyframe Studio";
+        orig.autoload_save = "most_recent";
+        orig.profile_id = "exploration";
+        orig.selected_rig = 0;
+        orig.rig_anchor = "player";
+        orig.rig_motion = "follow";
+        orig.has_initial_offset = true;
+        orig.initial_offset = Vector3{10.0F, -220.0F, 145.0F};
+        orig.has_initial_rotation = true;
+        orig.initial_rotation_deg = Vector3{-4.0F, 18.0F, 12.0F};
+        orig.initial_roll_deg = 18.0F;
+        orig.player_pov_free = true;
+        orig.hide_game_hud_on_rec = true;
+        orig.initial_focal_length_mm = 35.0F;
+        orig.initial_focus_distance = 190.0F;
+        orig.initial_f_stop = 2.8F;
+        orig.take_label = "Custom_Take";
+        orig.export_filename = "custom_dragon_combo.mp4";
+        orig.lower_third_text = "DRAGON COMBO";
+        orig.lower_third_subtitle = "35MM -> 85MM WHIP SNAP";
+        orig.lower_third_position = 2;
+        orig.lower_third_accent_theme = 1;
+
+        DevScenarioKeyframe k0;
+        k0.time_sec = 0.0;
+        k0.focal_length_mm = 35.0F;
+        k0.focus_distance = 190.0F;
+        k0.f_stop = 2.8F;
+        k0.roll_deg = 18.0F;
+        k0.easing = KeyframeEasing::smoothstep;
+
+        DevScenarioKeyframe k1;
+        k1.time_sec = 4.0;
+        k1.offset_delta = Vector3{40.0F, 95.0F, -18.0F};
+        k1.rotation_delta_deg = Vector3{3.0F, 0.0F, 22.0F};
+        k1.focal_length_mm = 85.0F;
+        k1.focus_distance = 140.0F;
+        k1.f_stop = 1.8F;
+        k1.roll_deg = 24.0F;
+        k1.easing = KeyframeEasing::whip_snap;
+
+        DevScenarioKeyframe k2;
+        k2.time_sec = 8.0;
+        k2.focal_length_mm = 50.0F;
+        k2.focus_distance = 220.0F;
+        k2.f_stop = 4.0F;
+        k2.easing = KeyframeEasing::hold;
+        k2.pov_snap = "first_person";
+
+        // Intentionally insert out-of-order to verify save_dev_scenario sorts cleanly.
+        orig.keyframes = {k2, k0, k1};
+
+        const auto saved_path = shots_dir / "custom_dragon_combo.json";
+        save_dev_scenario(orig, saved_path);
+        const DevScenario loaded = load_dev_scenario(saved_path);
+        require(loaded.id == orig.id && loaded.name == orig.name,
+                "Loaded shot id/name must round-trip cleanly.");
+        require(loaded.has_initial_offset && std::abs(loaded.initial_offset.y - (-220.0F)) < 0.01F,
+                "Loaded shot initial_offset must round-trip.");
+        require(loaded.has_initial_rotation && std::abs(loaded.initial_roll_deg - 18.0F) < 0.01F,
+                "Loaded shot initial_roll_deg must round-trip.");
+        require(loaded.player_pov_free && loaded.hide_game_hud_on_rec,
+                "Loaded shot POV flags must round-trip.");
+        require(loaded.keyframes.size() == 3U &&
+                    loaded.keyframes[0].time_sec == 0.0 &&
+                    loaded.keyframes[1].easing == KeyframeEasing::whip_snap &&
+                    std::abs(loaded.keyframes[1].roll_deg - 24.0F) < 0.01F &&
+                    loaded.keyframes[2].pov_snap == "first_person",
+                "Loaded keyframes must be sorted and match easing/roll/pov_snap.");
+
+        const auto lib = load_shot_library(shots_dir);
+        require(lib.size() == 1U && lib[0].id == "custom_dragon_combo",
+                "load_shot_library must discover newly saved custom shot JSON.");
+    }
+
+    void phase6_vr_simulcam_tests()
+    {
+        VrSimulCamEngine vr;
+        VrSimulCamConfig cfg;
+        cfg.position_smoothing_hz = 10.0F;
+        cfg.rotation_smoothing_hz = 10.0F;
+        cfg.horizon_level_strength = 1.0F;
+        cfg.intentional_roll_deg = 0.0F;
+        vr.set_config(cfg);
+
+        // 1. Initial sample snaps cleanly + Gyro Horizon Leveling cancels accidental 25-deg wrist roll.
+        constexpr double kPi = 3.14159265358979323846;
+        const float deg2rad = static_cast<float>(kPi / 180.0);
+        VrControllerPose r_hand;
+        r_hand.valid = true;
+        r_hand.position = Vector3{100.0F, 200.0F, 120.0F};
+        r_hand.orientation = euler_xyz_to_quaternion(5.0F * deg2rad, 25.0F * deg2rad, 45.0F * deg2rad);
+
+        VrControllerPose l_hand;
+        l_hand.valid = true;
+
+        const auto out1 = vr.step(r_hand, l_hand, 1.0 / 90.0, 9.5);
+        require(out1.comfort_budget_ok && std::abs(out1.roll_deg) < 0.05F,
+                "Gyro horizon leveling with strength=1.0 must eliminate accidental wrist roll.");
+        require(std::abs(out1.pitch_deg - 5.0F) < 0.25F && std::abs(out1.yaw_deg - 45.0F) < 0.25F,
+                "Gyro horizon leveling must preserve pitch and yaw while canceling roll.");
+
+        // 2. Intentional Dutch roll + exponential jitter smoothing.
+        cfg.intentional_roll_deg = 15.0F;
+        vr.set_config(cfg);
+        r_hand.position = Vector3{110.0F, 200.0F, 120.0F}; // +10u jump
+        const auto out2 = vr.step(r_hand, l_hand, 0.0111, 14.5);
+        require(!out2.comfort_budget_ok,
+                "Frame time 14.5ms (> 11.11ms) must flag comfort_budget_ok=false for 90 Hz VR safety.");
+        require(out2.position.x > 100.0F && out2.position.x < 103.0F,
+                "Exponential smoothing must damp sudden handheld step jumps instead of snapping.");
+        require(std::abs(out2.roll_deg - 15.0F) < 0.25F,
+                "Intentional Dutch roll target (15 deg) must hold cleanly.");
+
+        // 3. Left-hand thumbstick focal length zoom & grip+stick focus pull.
+        l_hand.stick_y = 1.0F;
+        l_hand.grip = 0.8F;
+        l_hand.stick_x = 1.0F;
+        const auto out3 = vr.step(r_hand, l_hand, 0.20, 9.0);
+        require(out3.focal_length_mm > 36.0F && out3.focus_distance > 225.0F,
+                "Left thumbstick + grip must drive optical focal length and focus distance cleanly.");
+
+        // 4. Virtual Tripod drop locks pose & exports valid CameraRig.
+        require(vr.drop_tripod(0, "Hearth Low"), "drop_tripod(0) must succeed.");
+        r_hand.position = Vector3{500.0F, -300.0F, 240.0F};
+        const auto out4 = vr.step(r_hand, l_hand, 0.05, 8.5);
+        require(out4.tripod_locked && std::abs(out4.position.x - out3.position.x) < 1.5F,
+                "Locked tripod slot must ignore subsequent hand movement.");
+
+        const CameraRig exported = vr.export_slot_as_camera_rig(0, Vector3{100.0F, 200.0F, 0.0F});
+        require(exported.anchor == "scene_origin" && exported.role == "Hearth Low" &&
+                    std::isfinite(exported.offset.x) && exported.fov_degrees > 10.0F,
+                "Exported VR tripod CameraRig must be valid and interoperable with CameraProfile.");
+
+        // 5. Left-wrist Director Slate raycast intersection & late-bound OpenVR probe.
+        float u = -1.0F;
+        float v = -1.0F;
+        const bool hit = VrSimulCamEngine::raycast_wrist_slate(
+            Vector3{0.0F, 0.0F, 1.0F}, Vector3{0.0F, 0.0F, -1.0F},
+            Vector3{0.0F, 0.0F, 0.0F}, Quaternion{1.0F, 0.0F, 0.0F, 0.0F},
+            0.28F, 0.18F, u, v);
+        require(hit && std::abs(u - 0.5F) < 1e-4F && std::abs(v - 0.5F) < 1e-4F,
+                "Direct perpendicular ray must hit center (u=0.5, v=0.5) of wrist slate.");
+        const bool miss_edge = VrSimulCamEngine::raycast_wrist_slate(
+            Vector3{0.40F, 0.0F, 1.0F}, Vector3{0.0F, 0.0F, -1.0F},
+            Vector3{0.0F, 0.0F, 0.0F}, Quaternion{1.0F, 0.0F, 0.0F, 0.0F},
+            0.28F, 0.18F, u, v);
+        require(!miss_edge, "Ray outside quad bounds must miss.");
+        const bool miss_back = VrSimulCamEngine::raycast_wrist_slate(
+            Vector3{0.0F, 0.0F, 1.0F}, Vector3{0.0F, 0.0F, 1.0F},
+            Vector3{0.0F, 0.0F, 0.0F}, Quaternion{1.0F, 0.0F, 0.0F, 0.0F},
+            0.28F, 0.18F, u, v);
+        require(!miss_back, "Ray pointing away from wrist slate must miss.");
+        require(!VrSimulCamEngine::is_openvr_module_loaded(),
+                "openvr_api.dll must not be statically linked into offline director tests.");
+    }
+
+    void ui_workspace_and_theme_persistence_tests(const std::filesystem::path& directory)
+    {
+        DirectorSettings def_s;
+        require(def_s.ui_theme == 0 && !def_s.workspace.has_saved_layout,
+                "Default settings must use Cinema Dark Studio theme (0) with no saved workspace yet.");
+
+        DirectorSettings s;
+        s.ui_theme = 5; // Sovngarde Sky-Map
+        s.workspace.has_saved_layout = true;
+        s.workspace.main_x = 120.0F;
+        s.workspace.main_y = 64.0F;
+        s.workspace.main_w = 1320.0F;
+        s.workspace.main_h = 880.0F;
+        s.workspace.record_compact_w = 690.0F;
+        s.workspace.record_show_takes_pane = false;
+        s.workspace.show_record_live_monitor = true;
+        s.workspace.record_monitor_height = 245.0F;
+        s.workspace.popout_nle_monitor = true;
+        s.workspace.popout_nle_x = 40.0F;
+        s.workspace.popout_nle_y = 80.0F;
+        s.workspace.popout_nle_w = 720.0F;
+        s.workspace.popout_nle_h = 500.0F;
+        s.workspace.popout_record_monitor = true;
+        s.workspace.popout_rec_x = 900.0F;
+        s.workspace.popout_rec_y = 140.0F;
+        s.workspace.popout_rec_w = 540.0F;
+        s.workspace.popout_rec_h = 380.0F;
+        s.workspace.show_viewfinder = false;
+        s.workspace.viewfinder_x = 30.0F;
+        s.workspace.viewfinder_y = 50.0F;
+        s.workspace.viewfinder_w = 420.0F;
+        s.workspace.viewfinder_h = 360.0F;
+
+        const auto ini = directory / "workspace_theme_test.ini";
+        save_director_settings(s, ini);
+        const DirectorSettings loaded = load_director_settings(ini);
+        require(loaded.ui_theme == 5, "Loaded ui_theme must match saved theme index.");
+        require(loaded.workspace.has_saved_layout &&
+                    std::abs(loaded.workspace.main_x - 120.0F) < 0.01F &&
+                    std::abs(loaded.workspace.main_w - 1320.0F) < 0.01F &&
+                    std::abs(loaded.workspace.record_compact_w - 690.0F) < 0.01F &&
+                    !loaded.workspace.record_show_takes_pane &&
+                    loaded.workspace.popout_nle_monitor &&
+                    std::abs(loaded.workspace.popout_nle_w - 720.0F) < 0.01F &&
+                    loaded.workspace.popout_record_monitor &&
+                    !loaded.workspace.show_viewfinder &&
+                    std::abs(loaded.workspace.viewfinder_w - 420.0F) < 0.01F,
+                "Saved Premiere/Avid-style WorkspaceLayoutConfig must round-trip cleanly through INI.");
+    }
+
+    void project_and_workflow_settings_tests(const std::filesystem::path& directory)
+    {
+        ProjectConfig pc{};
+        record_recent_project(pc, "");
+        record_recent_project(pc, "   \r\n ");
+        require(pc.recent_projects.empty(), "Empty or blank recent paths must be ignored.");
+
+        for (int i = 1; i <= 7; ++i) {
+            record_recent_project(pc, "C:\\Films\\Proj" + std::to_string(i) + "\\proj.scproj.json");
+        }
+        require(pc.recent_projects.size() == 6U &&
+                    pc.recent_projects.front() == "C:\\Films\\Proj7\\proj.scproj.json" &&
+                    pc.recent_projects.back() == "C:\\Films\\Proj2\\proj.scproj.json",
+                "record_recent_project must cap recent projects at 6 newest entries.");
+
+        // Case-insensitive dedup + promote to index 0
+        record_recent_project(pc, "c:\\films\\proj3\\proj.scproj.json");
+        require(pc.recent_projects.size() == 6U &&
+                    pc.recent_projects.front() == "c:\\films\\proj3\\proj.scproj.json",
+                "record_recent_project must deduplicate case-insensitively and promote to front.");
+
+        DirectorSettings s{};
+        s.project_config.project_name = "Dragonreach Epilogue";
+        s.project_config.director_name = "Kirk LaSalle";
+        s.project_config.scene_slate = "Scene 04 / Shot B";
+        s.project_config.notes = "Clear weather, 50mm prime.";
+        s.project_config.project_file = "D:\\Skyrim\\Projects\\dragonreach\\Projects\\dragonreach.scproj.json";
+        s.project_config.recent_projects = pc.recent_projects;
+
+        s.workflow_config.auto_queue_recorded_take = true;
+        s.workflow_config.auto_open_edit_after_rec = true;
+        s.workflow_config.default_hide_hud_on_rec = true;
+        s.workflow_config.auto_save_project_on_export = false;
+        s.workflow_config.default_still_duration_sec = 7.5F;
+        s.workflow_config.default_transition_sec = 1.25F;
+        s.workflow_config.default_timeline_snap = false;
+        s.workflow_config.default_monitor_audio = false;
+
+        const auto ini = directory / "project_workflow_test.ini";
+        save_director_settings(s, ini);
+        const DirectorSettings loaded = load_director_settings(ini);
+        require(loaded.project_config.project_name == "Dragonreach Epilogue" &&
+                    loaded.project_config.director_name == "Kirk LaSalle" &&
+                    loaded.project_config.scene_slate == "Scene 04 / Shot B" &&
+                    loaded.project_config.notes == "Clear weather, 50mm prime." &&
+                    loaded.project_config.project_file == s.project_config.project_file &&
+                    loaded.project_config.recent_projects.size() == 6U &&
+                    loaded.project_config.recent_projects[0] == pc.recent_projects[0],
+                "Saved [Project] metadata and 6 recent projects must round-trip cleanly.");
+        require(loaded.workflow_config.auto_queue_recorded_take &&
+                    loaded.workflow_config.auto_open_edit_after_rec &&
+                    loaded.workflow_config.default_hide_hud_on_rec &&
+                    !loaded.workflow_config.auto_save_project_on_export &&
+                    std::abs(loaded.workflow_config.default_still_duration_sec - 7.5F) < 0.01F &&
+                    std::abs(loaded.workflow_config.default_transition_sec - 1.25F) < 0.01F &&
+                    !loaded.workflow_config.default_timeline_snap &&
+                    !loaded.workflow_config.default_monitor_audio,
+                "Saved [Workflow] automation & editorial defaults must round-trip cleanly.");
+
+        // Out-of-range float clamping on load
+        const auto clamp_ini = directory / "project_workflow_clamp.ini";
+        {
+            std::ofstream f(clamp_ini, std::ios::binary);
+            f << "[Workflow]\r\n"
+              << "DefaultStillDurationSec=99.0\r\n"
+              << "DefaultTransitionSec=0.01\r\n";
+        }
+        const DirectorSettings clamped = load_director_settings(clamp_ini);
+        require(std::abs(clamped.workflow_config.default_still_duration_sec - 15.0F) < 0.01F &&
+                    std::abs(clamped.workflow_config.default_transition_sec - 0.10F) < 0.01F,
+                "Out-of-range Workflow float settings must clamp safely on load.");
+    }
+
+    void ui_pass3_export_audio_and_workspace_slots_tests(const std::filesystem::path& directory)
+    {
+        // 1. Project -> Export filename builder
+        {
+            ProjectConfig p{};
+            p.project_name = "Whiterun Battle: Cut #2!";
+            p.scene_slate = "Scene 03 / Hero";
+            require(build_project_export_filename(p, ExportFormat::mp4_h264_mf) ==
+                        "Whiterun_Battle_Cut_2_Scene_03_Hero.mp4",
+                    "MP4 project export filename must sanitize and combine Project + Slate.");
+            require(build_project_export_filename(p, ExportFormat::png_sequence) ==
+                        "Whiterun_Battle_Cut_2_Scene_03_Hero",
+                    "PNG sequence export name must omit .mp4 extension.");
+
+            p.scene_slate.clear();
+            require(build_project_export_filename(p, ExportFormat::mp4_h264_mf) ==
+                        "Whiterun_Battle_Cut_2.mp4",
+                    "Empty scene slate must omit trailing underscore.");
+
+            p.project_name.clear();
+            require(build_project_export_filename(p, ExportFormat::mp4_h264_mf) ==
+                        "SkyrimCinemaExport.mp4",
+                    "Empty project name + slate must fall back to SkyrimCinemaExport.mp4.");
+        }
+
+        // 2. Named Workspace Slots & Export Audio Finishing INI round-trip + clamping
+        {
+            DirectorSettings s{};
+            s.export_config.output_filename = "CustomMaster_01.mp4";
+            s.export_config.auto_sync_from_project = false;
+            s.export_config.master_audio_gain = 1.45F;
+            s.export_config.audio_normalize_peak = true;
+
+            s.workspace_slots[0].name = "Director Blocking";
+            s.workspace_slots[0].layout.has_saved_layout = true;
+            s.workspace_slots[0].layout.record_show_takes_pane = false;
+            s.workspace_slots[0].layout.record_compact_w = 690.0F;
+
+            s.workspace_slots[1].name = "Color & Edit";
+            s.workspace_slots[1].layout.has_saved_layout = true;
+            s.workspace_slots[1].layout.main_w = 1440.0F;
+            s.workspace_slots[1].layout.popout_nle_monitor = true;
+
+            const auto ini = directory / "pass3_slots_audio.ini";
+            save_director_settings(s, ini);
+            const DirectorSettings loaded = load_director_settings(ini);
+            require(loaded.export_config.output_filename == "CustomMaster_01.mp4" &&
+                        !loaded.export_config.auto_sync_from_project &&
+                        std::abs(loaded.export_config.master_audio_gain - 1.45F) < 0.01F &&
+                        loaded.export_config.audio_normalize_peak,
+                    "Export OutputFilename, AutoSync, MasterAudioGain, and Normalize must round-trip.");
+            require(loaded.workspace_slots[0].name == "Director Blocking" &&
+                        loaded.workspace_slots[0].layout.has_saved_layout &&
+                        !loaded.workspace_slots[0].layout.record_show_takes_pane &&
+                        std::abs(loaded.workspace_slots[0].layout.record_compact_w - 690.0F) < 0.01F &&
+                        loaded.workspace_slots[1].name == "Color & Edit" &&
+                        loaded.workspace_slots[1].layout.has_saved_layout &&
+                        std::abs(loaded.workspace_slots[1].layout.main_w - 1440.0F) < 0.01F &&
+                        loaded.workspace_slots[1].layout.popout_nle_monitor &&
+                        !loaded.workspace_slots[2].layout.has_saved_layout,
+                    "Named Workspace Slots 0..2 must round-trip independently through INI.");
+
+            const auto clamp_ini = directory / "pass3_audio_clamp.ini";
+            {
+                std::ofstream f(clamp_ini, std::ios::binary);
+                f << "[Export]\r\nMasterAudioGain=9.5\r\n";
+            }
+            const DirectorSettings clamped = load_director_settings(clamp_ini);
+            require(std::abs(clamped.export_config.master_audio_gain - 2.0F) < 0.01F,
+                    "MasterAudioGain must clamp safely to [0.0, 2.0].");
+        }
+
+        // 3. VideoExporter single-pass float mix + -1.0 dBFS peak normalization verification
+        {
+            const auto norm_dir = directory / "audio_norm_export";
+            std::filesystem::create_directories(norm_dir);
+            const auto quiet_src = norm_dir / "quiet_src.mp4";
+            {
+                VideoRecorder rec;
+                VideoRecorderConfig rcfg;
+                rcfg.target_width = 320;
+                rcfg.target_height = 240;
+                rcfg.fps = 30;
+                rcfg.bitrate_bps = 1'200'000U;
+                rcfg.enable_audio = true;
+                require(rec.start(quiet_src, rcfg), "Quiet source MP4 must start.");
+
+                std::vector<std::uint8_t> bgra(320ULL * 240ULL * 4ULL, 180U);
+                for (int f = 0; f < 45; ++f) {
+                    const std::int64_t pts_us = static_cast<std::int64_t>(f) * 33'333;
+                    require(rec.push_cpu_frame(bgra.data(), 320, 240, 320 * 4, false, pts_us),
+                            "Quiet video frame push must succeed.");
+                    std::vector<std::int16_t> pcm(1600ULL * 2ULL, 0);
+                    for (std::size_t s = 0; s < 1600ULL; ++s) {
+                        const double t = static_cast<double>(f * 1600 + static_cast<int>(s)) / 48000.0;
+                        const std::int16_t sample = static_cast<std::int16_t>(
+                            std::lround(std::sin(2.0 * 3.14159265 * 440.0 * t) * 0.12 * 32767.0));
+                        pcm[s * 2ULL + 0] = sample;
+                        pcm[s * 2ULL + 1] = sample;
+                    }
+                    require(rec.push_audio_pcm(pcm.data(), 1600ULL, false),
+                            "Quiet audio frame push must succeed.");
+                }
+                std::uint64_t bytes = 0;
+                require(rec.stop(&bytes) && bytes > 0, "Quiet source MP4 must finalize.");
+            }
+
+            EditSequence seq;
+            EditClip clip{};
+            clip.id = "cut-norm";
+            clip.take_id = "quiet-take";
+            clip.take_duration = Timestamp{std::chrono::milliseconds{1500}};
+            clip.source_in = Timestamp::zero();
+            clip.source_out = Timestamp{std::chrono::milliseconds{1500}};
+            clip.camera_id = "wide";
+            seq.append(clip);
+            std::unordered_map<std::string, std::filesystem::path> map{{"quiet-take", quiet_src}};
+
+            auto run_export = [&](const std::filesystem::path& out_p, bool normalize, float gain) {
+                VideoExporter exp;
+                ExportConfig ecfg{};
+                ecfg.format = ExportFormat::mp4_h264_mf;
+                ecfg.preset = QualityPreset::fast_preview;
+                ecfg.width = 320;
+                ecfg.height = 240;
+                ecfg.fps = 30;
+                ecfg.include_game_audio = true;
+                ecfg.master_audio_gain = gain;
+                ecfg.audio_normalize_peak = normalize;
+                ecfg.master_fade_in_sec = 0.2F;
+                ecfg.master_fade_out_sec = 0.2F;
+                require(exp.start_export(seq, map, ecfg, out_p), "Audio finishing export must start.");
+                for (int wait_i = 0; wait_i < 200; ++wait_i) {
+                    const ExportProgress p = exp.progress();
+                    if (!p.running && p.finished) {
+                        require(p.succeeded, ("Audio finishing export failed: " + p.message).c_str());
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                require(exp.progress().succeeded, "Audio finishing export must finish cleanly.");
+            };
+
+            const auto out_raw = norm_dir / "out_raw.mp4";
+            const auto out_norm = norm_dir / "out_norm.mp4";
+            run_export(out_raw, false, 1.0F);
+            run_export(out_norm, true, 1.0F);
+
+            const auto peaks_raw = extract_mp4_waveform_peaks(out_raw, 16);
+            const auto peaks_norm = extract_mp4_waveform_peaks(out_norm, 16);
+            float max_raw = 0.0F;
+            float max_norm = 0.0F;
+            for (const float v : peaks_raw) {
+                max_raw = std::max(max_raw, v);
+            }
+            for (const float v : peaks_norm) {
+                max_norm = std::max(max_norm, v);
+            }
+            require(max_raw > 0.02F && max_norm > max_raw * 2.5F && max_norm <= 1.0F,
+                    "Peak normalization (-1 dBFS) must substantially boost quiet audio without clipping.");
+        }
+    }
 }
 
 int main()
@@ -2550,6 +3008,16 @@ int main()
         std::cout << "PASS: Special cameras (player_pov, actor_b_pov, panorama_360, Dutch roll, whip_snap easing, one-shot POV snap)\n";
         phase3_shot_library_tests();
         std::cout << "PASS: Unified 31-shot Cinematic Shot Library validation across all 5 categories\n";
+        phase4_keyframe_persistence_tests(directory);
+        std::cout << "PASS: Phase 4 Keyframe Choreography atomic save & Shot Library reload round-trip\n";
+        phase6_vr_simulcam_tests();
+        std::cout << "PASS: Phase 6 Skyrim VR Handheld SimulCam smoothing, horizon level, tripod lock, and wrist-slate raycast\n";
+        ui_workspace_and_theme_persistence_tests(directory);
+        std::cout << "PASS: UI theme selector (0..5) and NLE Workspace layout INI persistence\n";
+        project_and_workflow_settings_tests(directory);
+        std::cout << "PASS: Professional Project management, recent projects LRU, and Workflow INI persistence\n";
+        ui_pass3_export_audio_and_workspace_slots_tests(directory);
+        std::cout << "PASS: Project-synced Export filename, Named Workspace Slots (0..2), and Master Gain / Peak Normalize\n";
         if (owns_directory) {
             std::error_code ec;
             std::filesystem::remove_all(directory, ec);

@@ -89,6 +89,10 @@ namespace skyrim_cinema
             std::size_t& cursor_idx,
             std::uint64_t sample_start,
             std::uint64_t sample_end,
+            float master_gain,
+            double seq_dur_sec,
+            float master_fade_in_sec,
+            float master_fade_out_sec,
             std::vector<std::int16_t>& out_pcm)
         {
             const std::size_t frames = static_cast<std::size_t>(sample_end - sample_start);
@@ -177,6 +181,24 @@ namespace skyrim_cinema
                 if (partner_gain > 0.0001F && partner_idx != cursor_idx) {
                     sample_pcm_at(spans[partner_idx], partner_rel_us, partner_gain, mix_l, mix_r);
                 }
+
+                const double aud_t = static_cast<double>(sample_start + i) / 48000.0;
+                float env_gain = master_gain;
+                if (master_fade_in_sec > 0.01F && aud_t < static_cast<double>(master_fade_in_sec)) {
+                    env_gain *= std::clamp(
+                        static_cast<float>(aud_t / static_cast<double>(master_fade_in_sec)),
+                        0.0F,
+                        1.0F);
+                }
+                if (master_fade_out_sec > 0.01F &&
+                    (seq_dur_sec - aud_t) < static_cast<double>(master_fade_out_sec)) {
+                    env_gain *= std::clamp(
+                        static_cast<float>((seq_dur_sec - aud_t) / static_cast<double>(master_fade_out_sec)),
+                        0.0F,
+                        1.0F);
+                }
+                mix_l *= env_gain;
+                mix_r *= env_gain;
 
                 const float clamped_l = std::clamp(mix_l, -1.0F, 1.0F);
                 const float clamped_r = std::clamp(mix_r, -1.0F, 1.0F);
@@ -412,6 +434,31 @@ namespace skyrim_cinema
         const bool mux_audio = (cfg.format == ExportFormat::mp4_h264_mf &&
                                 export_audio_enabled &&
                                 mp4_writer.stats().audio_enabled);
+        float effective_master_gain = std::clamp(cfg.master_audio_gain, 0.0F, 2.0F);
+        if (mux_audio && cfg.audio_normalize_peak) {
+            float peak_amp = 0.0F;
+            for (const auto& span : audio_spans) {
+                if (span.clip.muted || span.pcm_48k_stereo.empty()) {
+                    continue;
+                }
+                const float c_vol = std::clamp(span.clip.volume, 0.0F, 2.0F);
+                if (c_vol <= 0.0001F) {
+                    continue;
+                }
+                for (const std::int16_t s : span.pcm_48k_stereo) {
+                    const int mag = (s == -32768) ? 32768 : std::abs(static_cast<int>(s));
+                    const float weighted = (static_cast<float>(mag) / 32768.0F) * c_vol;
+                    if (weighted > peak_amp) {
+                        peak_amp = weighted;
+                    }
+                }
+            }
+            if (peak_amp > 0.001F) {
+                // -1.0 dBFS target ceiling (10^(-1/20) = 0.89125)
+                const float norm_gain = std::clamp(0.89125F / peak_amp, 0.10F, 4.0F);
+                effective_master_gain = std::clamp(effective_master_gain * norm_gain, 0.0F, 4.0F);
+            }
+        }
 
         for (std::uint64_t f = 0; f < total_frames; ++f) {
             {
@@ -569,31 +616,17 @@ namespace skyrim_cinema
                 if (mux_audio) {
                     const std::uint64_t sample_start = (f * 48000ULL) / static_cast<std::uint64_t>(fps);
                     const std::uint64_t sample_end = ((f + 1ULL) * 48000ULL) / static_cast<std::uint64_t>(fps);
-                    mix_audio_slice(audio_spans, audio_cursor_idx, sample_start, sample_end, audio_slice_pcm);
+                    mix_audio_slice(
+                        audio_spans,
+                        audio_cursor_idx,
+                        sample_start,
+                        sample_end,
+                        effective_master_gain,
+                        seq_dur_sec,
+                        cfg.master_fade_in_sec,
+                        cfg.master_fade_out_sec,
+                        audio_slice_pcm);
                     if (!audio_slice_pcm.empty()) {
-                        if (cfg.master_fade_in_sec > 0.01F || cfg.master_fade_out_sec > 0.01F) {
-                            const std::size_t aud_frames = audio_slice_pcm.size() / 2ULL;
-                            for (std::size_t af = 0; af < aud_frames; ++af) {
-                                const double aud_t = static_cast<double>(sample_start + af) / 48000.0;
-                                float aud_gain = 1.0F;
-                                if (cfg.master_fade_in_sec > 0.01F && aud_t < static_cast<double>(cfg.master_fade_in_sec)) {
-                                    aud_gain *= std::clamp(
-                                        static_cast<float>(aud_t / static_cast<double>(cfg.master_fade_in_sec)), 0.0F, 1.0F);
-                                }
-                                if (cfg.master_fade_out_sec > 0.01F &&
-                                    (seq_dur_sec - aud_t) < static_cast<double>(cfg.master_fade_out_sec)) {
-                                    aud_gain *= std::clamp(
-                                        static_cast<float>((seq_dur_sec - aud_t) / static_cast<double>(cfg.master_fade_out_sec)),
-                                        0.0F, 1.0F);
-                                }
-                                if (aud_gain < 0.999F) {
-                                    audio_slice_pcm[af * 2ULL + 0] = static_cast<std::int16_t>(
-                                        std::lround(static_cast<float>(audio_slice_pcm[af * 2ULL + 0]) * aud_gain));
-                                    audio_slice_pcm[af * 2ULL + 1] = static_cast<std::int16_t>(
-                                        std::lround(static_cast<float>(audio_slice_pcm[af * 2ULL + 1]) * aud_gain));
-                                }
-                            }
-                        }
                         (void)mp4_writer.push_audio_pcm(audio_slice_pcm.data(), audio_slice_pcm.size() / 2ULL, false);
                     }
                 }

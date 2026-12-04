@@ -178,52 +178,75 @@ Follow this full start-to-finish walkthrough on any outdoor town road (e.g., Riv
 5. Split clips (`C`), duplicate (`Dup`), reorder, inspect real decoded **`A1 AUD`** waveform bars, and save/load `.json` projects anytime.
 
 ### Step 4 — Export (`Export` Tab)
-1. Switch to **Export**, verify filename/folder, output resolution (`720p` / `1080p` / `1920x1200` / `1440p` / `4K`), framerate, encoder (`MP4 (H.264 + AAC)` or `PNG Sequence`), and **`Include Game Audio`** checkbox.
-2. Click **Export** — `VideoExporter` automatically uses recorded 3D angle `.mp4`s (or renders virtual FOV framing crops) while keeping master `48 kHz` AAC audio continuous across every cut until **`Done`** appears.
+1. Switch to **Export** (`Proceed to Export ->` from Edit). The **Active Project** banner shows your active `Project Name`, `Slate`, and `Director`, and automatically syncs your deliverable filename (`<ProjectName>_<SceneSlate>.mp4` when **Auto-Sync Export Name & Folder from Project** is checked) or click **`Sync All from Project (Name + Lower-Third)`** to push metadata straight into Lower-Third Broadcast Studio.
+2. Verify resolution (`720p` / `1080p` / `1920x1200` / `1440p` / `4K`), framerate (`24` / `30` / `60`), format (`MP4 (H.264 + AAC)` or `PNG Sequence`), **`Include Game Audio (AAC 48 kHz)`**, **Master Fade In/Out (`0.0s–3.0s`)**, **Master Audio Gain (`0%–200%`)**, and optional **Peak Normalize (`-1 dBFS`)**.
+3. Click **`Render Final MP4 / PNG Video`** — `VideoExporter` automatically uses recorded 3D angle `.mp4`s (or virtual FOV crops) while mixing normalized/faded `48 kHz` AAC audio cleanly until **`Play`** / **`Del`** appear inside **Rendered Exports**.
 
 ---
 
 ## 4. Tab-by-Tab Interface Reference
 
-### Record & Director's Blocking Mode Studio (`v0.2.0`)
+### Record & Director's Blocking Mode Studio (`v0.4.0` Cinema Dark Studio)
 
 <p align="center">
-  <img src="screenshots/SkyrimCinema_Director-NLE_Record_UI_05.jpg" alt="Director NLE Record Studio showing Director's Blocking Mode card, 2-camera blocking table, Live Camera Monitor, and Takes/Stills drawer" width="48%" />
-  &nbsp;
-  <img src="screenshots/SkyrimCinema_Director-NLE_Record_UI_06.jpg" alt="Director NLE Record Studio with Takes drawer collapsed and expanded Live Camera Monitor with framing guides" width="48%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_04.png" alt="v0.4.0 Record Studio in Cinema Dark Studio Theme — Active Project Header, Blocking Mode, Camera Blocking, 31-Shot Library & Keyframe Studio" width="90%" />
 </p>
 <p align="center">
+  <img src="screenshots/SkyrimCinema_Director-NLE_Record_UI_06.jpg" alt="Record Studio with Takes drawer collapsed (680px compact view) and Live Camera Monitor" width="48%" />
+  &nbsp;
   <img src="screenshots/SkyrimCinema_In-Game_Blocking_Cam1.jpg" alt="Full-Screen Director's Blocking Mode 3rd-Person Set Observer — Camera 1 Active with 3D Wireframe Rig & Frustum" width="48%" />
-  &nbsp;
-  <img src="screenshots/SkyrimCinema_In-Game_Blocking_Cam2.jpg" alt="Full-Screen Director's Blocking Mode 3rd-Person Set Observer — Switched Live to Camera 2 (43mm)" width="48%" />
 </p>
 
-- **Master Toggle (`DIRECTOR'S BLOCKING MODE (Live 3D Cam)`):** Toggle Blocking Mode via the framed studio card or `Shift+F11`. While ON, screen edges show a soft icy-blue/white glow and `Esc` / `Shift+F8` switches cleanly between full-screen camera flying and this panel; toggle OFF to confirm placement and restore normal Skyrim controls.
-- **Cinematic Shot Library (31 Shots) & Playable Camera Modes:** Expand **Cinematic Shot Library** at the top of the **Record** tab to filter presets across **Scale**, **Moves**, **Lens**, **POV & Special** (including **#20 Dragon Soul Live (`Player POV 1st/3rd Free`)**, **1st-P Immersion**, **NPC Eye-Line POV**, **Dutch Angle Roll**, **Whip Pan 120°**, and **360° Center Panorama**), and **Multi-Cam**. Click **`Load Shot`** for manual control or **`Arm Move on Rec`** to run timed keyframes on `Shift+F6`, and optionally check **`Hide Game HUD on Rec`**.
-- **2-Camera Defaults, Editable Labels & Lock-Off:** Profiles default to `[1] Camera 1` and `[2] Camera 2` (expandable up to 4 via `+ Add Cam`). Clicking any row switches live preview in the monitor below; lock framed shots with **`Lock Off Cam (L)`** or **`Tripod World Lock`** and save setups via **`Save Rig Setup`**.
+- **Master Toggle (`DIRECTOR'S BLOCKING MODE (Live 3D Cam)`):** Positioned right at the top of **Record** (with unclipped flush-right **`Reset Keys`**) or toggled via `Shift+F11`. While ON, screen edges show a soft icy-blue/white glow and `Esc` / `Shift+F8` switches cleanly between full-screen camera flying and this panel; toggle OFF to confirm placement and restore normal Skyrim controls.
+- **2-Camera Defaults, Editable Labels & Lock-Off (`Camera Blocking 2 / 4`):** Profiles default to `[1] Camera 1` and `[2] Camera 2` (expandable up to 4 via `+ Add Cam`). Clicking any row switches live preview in the monitor below; lock framed shots with **`Lock Off Cam (L)`** or **`Tripod World Lock`** and save setups via **`Save Rig Setup`**.
 - **35mm Lens Optics, Dutch Roll & Real-Time Mid-Take Changes:** Tune focal length (`8mm–200mm` detents), Focus Pull (`220u` + `Auto Focus`), Aperture (`f/1.4–f/16` + `Lens FX`), and **Dutch Roll (`-45°` to `+45°`)** before rolling **and live in real time while recording** (e.g., pulling from a wide lens into an intimate close-up mid-take during **#15 360° Hero Orbit** with zero dropped frames). Toggle **3rd-Person Set Observer (`F`)** to inspect 3D wireframe camera props.
-- **Live Camera Monitor & Collapsible Takes Drawer:** Click **`Hide Takes >>` / `<< Show Takes`** to focus the workspace, resize the monitor bar cleanly, capture HUD-free stills with **`Screenshot`**, or toggle **`Safe`**, **`Thirds`**, and **`Golden`** + **`Rot 0/90/180/270`**.
+- **Cinematic Shot Library (31 Shots) & Keyframe Choreography Studio:** Expand right below **Camera Blocking** to filter **31** curated presets across **Scale**, **Moves**, **Lens**, **POV & Special** (including **#20 Dragon Soul Live (`Player POV 1st/3rd Free`)**, **1st-P Immersion**, **NPC Eye-Line POV**, **Dutch Angle Roll**, **Whip Pan 120°**, and **360° Center Panorama**), and **Multi-Cam**. Use **Keyframe Choreography Studio** (`+ Capture Key`, `Time (s)`, `Easing`, `POV Snap`, **`Live Scrub Preview`**, **`Arm on Rec`**, **`Save to Library`** -> atomic `custom_*.json`, or **`Edit Keys`** from any preset) to author multi-keyframe camera sweeps directly in-game.
+- **Live Camera Monitor & Compact `680px` Snap-Resize:** Click **`Hide Takes >>`** to snap the window compactly to `~680px` (keeping the Skyrim viewport unobstructed) and **`<< Show Takes`** (or **`Edit (NLE) ->`**) to restore full `~1260px` dual-pane width. Capture HUD-free stills with **`Screenshot`** or toggle **`Safe`**, **`Thirds`**, and **`Golden`** + **`Rot 0/90/180/270`**.
 
 ### Edit (NLE) Workspace
 
-![Edit (NLE) Workspace](screenshots/SkyrimCinema_Director-NLE_EditNLE_01.png)
+![v0.4.0 Edit (NLE) Workspace — Full-Width Auto-Fill Media Bin, 2-Row Monitor & V1/A1 Timeline](screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Edit_05.png)
 
-- **Left Pane — Media Bin:** Lists every captured MP4 take and `[IMG]` PNG screenshot with duration, file size, format tag (`MP4 1080p` / `PNG 1080p`), filter box (`Filter takes...`), **`+`** append button, inline **`Ren`** (rename) / **`Del`** (safe cache invalidation + disk delete with confirmation) / **`Folder`** actions, plus the built-in `demo-take-01` synthetic clip.
-- **Top-Right Pane — Dual Video Monitor & Camera Views Bar:** Switch instantly between **Source** and **Program (Timeline)** preview, toggle **`Safe Guides`**, **`Thirds`**, and **`Golden`** + **`Rot 0/90/180/270`**, click **`Screenshot`** to capture the current monitor frame, **Pop-Out**, toggle **Monitor Audio**, adjust **Vol (`0%–150%`)** with the live stereo L/R peak bar beside it, click **Camera View buttons (`[1]–[4]`)** directly above the video frame (with **`Live Cut`**, **`Live Cam`**, **`Shoot 3D`**, and **`Link...`** controls), operate transport (`|<`, `J`, `K`, `L`, `-1f`, `+1f`, `Space`, `>|`), and cut continuously with **`A: Cut & Continue`**.
+- **Left Pane — Auto-Sizing Full-Fill Media Bin:** Displays every captured `.mp4` take and `[IMG]` still with crisp full-width labels, hover metadata tooltips, filter box (`Filter takes...`), dynamic-width **`+`** (append full clip), **`Ren`** (rename), **`Del`** (safe cache invalidation + disk delete confirmation), **`Refresh`**, and **`Folder`** buttons — plus click-selection and drag-and-drop (`SC_MEDIA_TAKE`) onto Timeline **V1** at any splitter width.
+- **Top-Right Pane — 2-Row GPU Video Monitor & Camera Views Bar:**
+  - *Row 1:* **Source** / **Program (Timeline)** switch, **`Monitor Audio`**, **`Vol (0%–150%)`** + live stereo L/R dBFS peak meter, **`Pop-Out`**, and **`S` / `M` / `L`** monitor presets.
+  - *Row 2:* **`Safe Guides`**, **`Thirds`**, **`Golden`** + **`Rot 0/90/180/270`**, and HUD-free monitor **`Screenshot`**.
+  - *Camera Bar & Transport:* Clickable **`[1]–[4]`** rig buttons (`Live Cut`, `Live Cam`, `Shoot 3D`, `Link...`), transport (`|<`, `J`, `K`, `L`, `-1F`, `+1F`, `Space`, `>|`), `I` / `O` marks, and **`A: Cut & Continue`**.
 - **Bottom Pane — Dual Track Timeline (`V1 VID` / `A1 AUD`):**
-  - Top toolbar: `C: Split`, `Dup`, `Del`, `Undo`, `Redo`, zoom scale (`px/s`), `Snap`, `Save Proj`, `Load Proj`.
-  - Clip inspector row: exact clip `In` / `Out`, **`Cam`** selector, speed (`Spd`), video opacity (`Opac`), clip audio volume (`Vol`), `Mute` toggle, `Start FX` and `End FX` transition selectors & durations.
-  - Visual tracks: **`V1 VID`** displays proportional clip blocks with camera badges and transition indicators; **`A1 AUD`** renders the decoded `48 kHz` audio amplitude waveform directly beneath each video block.
+  - Top toolbar: `C: Split`, `Dup`, `Del`, `Undo`, `Redo`, zoom scale (`px/s`), `Snap`, `Save Proj`, `Load Proj`, and **`Proceed to Export ->`**.
+  - Clip inspector row: `In/Out`, **`Cam`** selector, speed (`Spd`), video opacity (`Opac`), clip audio volume (`Vol`), `Mute`, `Start FX` and `End FX` transition selectors & durations.
+  - Visual tracks: **`V1 VID`** proportional clip blocks + **`A1 AUD`** real decoded `48 kHz` audio waveforms.
 
-### Settings & Hotkey Conflict Inspector
+### Export Tab (`Active Project` Sync, Audio Finishing & Lower-Third Studio)
 
 <p align="center">
-  <img src="screenshots/SkyrimCinema_Director-NLE_Settings_01.png" alt="Settings tab showing live hotkey editor, ControlMap conflict scanner, storage cap, and camera profiles" width="90%" />
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Export_06.png" alt="v0.4.0 Export Tab — Active Project Banner, Audio Gain/Normalize, 3x3 Lower-Third Studio & Rendered Exports" width="90%" />
 </p>
 
-- **Hotkey Binding & Re-scan:** Rebind Toggle, Start, Pause, and Stop hotkeys using live conflict checks against Skyrim's active `ControlMap` bindings (`Scanned 56 Skyrim ControlMap keyboard bindings`).
-- **Storage Cap & Folder Pickers (`Browse...`):** Configure the automatic disk budget cap (with real-time free disk calculation) and customize **Takes Folder**, **Screenshots Folder**, and **Output Folder** (Export tab) using native Windows **`Browse...`** folder dialogs.
-- **Record Workspace Options:** Collapse/expand the right-hand Recorded Takes drawer (`Hide Takes >>` / `<< Show Takes`), drag-resize the Live Camera Monitor height, and inspect hover tooltips on any button, checkbox, or slider.
+- **Active Project Banner:** Displays `Project`, `Slate`, and `Dir` at the top with **`Auto-Sync Export Name & Folder from Project`**, **`Sync All from Project (Name + Lower-Third)`**, and **`Project Settings ->`**.
+- **Master Audio & Visual Finishing:** Combine synchronized **Master Fade In/Out (`0.0s–3.0s`)**, **Master Audio Gain (`0%–200%`)**, and **Peak Normalize (`-1 dBFS`)** with the **3×3 Lower-Third Broadcast Studio** (`Headline`, `Subtitle`, X/Y % offsets, timing window, scale, box alpha, and 4 accent themes).
+
+### Settings Hub (`5 Pro Sub-Tabs`)
+
+<p align="center">
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Settings-Project_07.png" alt="Settings — Project Sub-Tab" width="48%" />
+  &nbsp;
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Settings-Workspace-Theme_08.png" alt="Settings — Workspace & Theme Sub-Tab" width="48%" />
+</p>
+<p align="center">
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Settings-Workflow_09.png" alt="Settings — Workflow Sub-Tab" width="48%" />
+  &nbsp;
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Settings-Hotkeys_10.png" alt="Settings — Hotkeys Sub-Tab" width="48%" />
+</p>
+<p align="center">
+  <img src="screenshots/SkyrimCinema_Director-NLE_UI-UX_Updated_Settings-System-Diagnostics_11.png" alt="Settings — System & Diagnostics Sub-Tab" width="75%" />
+</p>
+
+1. **`Project`:** Configure **Project Name**, **Director**, **Scene Slate**, and **Notes** (mirrored in the panel header), click **`New Project (Create Folders)`** to scaffold an isolated `Projects/<Name>/{Takes,Exports,Screenshots,Projects}` tree, manage all 4 folders via Windows `Browse...` / `Default` / `Open`, tune Storage Budget caps, and 1-click load any of up to **6 Recent Projects** (auto-switching back to that production's `Takes`/`Exports` folders).
+2. **`Workspace & Theme`:** Switch live across **6 Studio Themes** (`0. Cinema Dark Studio` default, `1. Original DEV Blue`, and all 4 website palettes), adjust `Panel Opacity`, use Premiere/Avid-style **`Save / Restore / Reset Workspace`**, choose 3 **Quick Layout Presets** (`Dual-Pane Studio 1260x850`, `Compact Record Bar 690x850`, `Pop-Out Dual Monitors`), or save/load **3 Named Workspace Slots** (`Director`, `Editor`, `Dual Monitor`).
+3. **`Workflow`:** Persist session defaults for **`Auto-Queue Recorded Take to Timeline V1`**, **`Auto-Open Edit (NLE) Tab After Recording Stops`**, **`Default Hide Game HUD on Rec`**, **`Auto-Save Project (.scproj.json) Before Export`**, **`Default Timeline Snap`**, **`Default Live WASAPI Audio Monitoring`**, **`Default Still Clip Duration` (`1.0–15.0s`)**, and **`Default Transition Duration` (`0.10–3.00s`)**.
+4. **`Hotkeys`:** Scope A live `RE::ControlMap` Conflict Studio (`Function-Key Safe`, `Numpad`, `Rescan ControlMap`, `Auto-Fix`) + expandable Scope B In-Panel NLE Shortcuts table.
+5. **`System & Diagnostics`:** Toggle `Trace Logging (SkyrimCinema.log)`, run **`Run Live Control Check`**, fire emergency **`Force Reset Controls & Camera (Ctrl+Shift+F12)`**, and monitor real-time **Precision Resource Governor** VRAM, staging slots, preview scale, `Present p50/p95/p99`, SKSE task latency, working set, and MFT HW ASIC status.
 
 ---
 
@@ -296,7 +319,8 @@ All four verification videos below were recorded and exported directly inside Sk
 - **Screenshots:** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\Screenshots\`
 - **Exports:** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\Exports\`
 - **Saved NLE Projects:** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\Projects\`
-- **User Settings:** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\settings.ini`
+- **User Settings:** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\SkyrimCinema.ini` (or `settings.ini` when upgraded)
+- **Scaffolded Productions (`New Project`):** `Documents\My Games\Skyrim Special Edition\SkyrimCinema\Projects\<ProjectSlug>\{Takes,Exports,Screenshots,Projects}\`
 - **Plugin Log:** `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimCinema.log`
 
 ### Common Fixes

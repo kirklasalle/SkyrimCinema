@@ -48,7 +48,8 @@ if(BUILD_DIRECTOR_TOOLS OR BUILD_SKSE_PLUGIN)
         "src/replay_file.cpp"
         "src/resource_governor.cpp"
         "src/scc_console.cpp"
-        "src/storage_budget.cpp")
+        "src/storage_budget.cpp"
+        "src/vr_simulcam.cpp")
     target_include_directories(skyrim_cinema_director PUBLIC "${PROJECT_SOURCE_DIR}/include")
     target_compile_features(skyrim_cinema_director PUBLIC cxx_std_20)
     set_target_properties(skyrim_cinema_director PROPERTIES CXX_EXTENSIONS OFF)

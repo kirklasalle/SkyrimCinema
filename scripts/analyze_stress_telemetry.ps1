@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Path = "out\stress-reports",
     [string]$OutMarkdown = ""
 )

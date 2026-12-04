@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace skyrim_cinema
 {
@@ -38,6 +40,10 @@ namespace skyrim_cinema
         int fps{30};
         bool include_game_audio{true};
         std::string output_folder;
+        std::string output_filename;
+        bool auto_sync_from_project{true};
+        float master_audio_gain{1.0F};
+        bool audio_normalize_peak{false};
         float master_fade_in_sec{0.0F};
         float master_fade_out_sec{0.0F};
         std::string title_text;
@@ -62,6 +68,62 @@ namespace skyrim_cinema
         std::string screenshots_folder;
     };
 
+    struct ProjectConfig
+    {
+        std::string project_name{"Untitled Skyrim Film"};
+        std::string director_name{"Kirk LaSalle"};
+        std::string scene_slate{"Scene 01"};
+        std::string notes;
+        std::string project_file;
+        std::vector<std::string> recent_projects;
+    };
+
+    struct WorkflowConfig
+    {
+        bool auto_queue_recorded_take{false};
+        bool auto_open_edit_after_rec{false};
+        bool default_hide_hud_on_rec{false};
+        bool auto_save_project_on_export{true};
+        float default_still_duration_sec{4.0F};
+        float default_transition_sec{0.50F};
+        bool default_timeline_snap{true};
+        bool default_monitor_audio{true};
+    };
+
+    struct WorkspaceLayoutConfig
+    {
+        bool has_saved_layout{false};
+        float main_x{-1.0F};
+        float main_y{-1.0F};
+        float main_w{1260.0F};
+        float main_h{850.0F};
+        float record_compact_w{680.0F};
+        bool record_show_takes_pane{true};
+        bool show_record_live_monitor{true};
+        float record_monitor_height{215.0F};
+        bool popout_nle_monitor{false};
+        float popout_nle_x{-1.0F};
+        float popout_nle_y{-1.0F};
+        float popout_nle_w{680.0F};
+        float popout_nle_h{480.0F};
+        bool popout_record_monitor{false};
+        float popout_rec_x{-1.0F};
+        float popout_rec_y{-1.0F};
+        float popout_rec_w{500.0F};
+        float popout_rec_h{360.0F};
+        bool show_viewfinder{true};
+        float viewfinder_x{-1.0F};
+        float viewfinder_y{-1.0F};
+        float viewfinder_w{410.0F};
+        float viewfinder_h{345.0F};
+    };
+
+    struct NamedWorkspaceSlot
+    {
+        std::string name;
+        WorkspaceLayoutConfig layout{};
+    };
+
     enum class HotkeyPreset
     {
         function_keys = 0,
@@ -76,10 +138,24 @@ namespace skyrim_cinema
         HotkeyBinding rec_stop_hotkey{0x79, true, false, false, true};  // Shift+F10
         HotkeyBinding rec_pause_hotkey{0x76, true, false, false, true}; // Shift+F7
         float panel_opacity{0.88F};
+        int ui_theme{0}; // 0=CinemaDarkStudio, 1=OriginalDevBlue, 2=MothPriestCodex, 3=MzulftOculory, 4=SolitudeProjection, 5=SovngardeSkyMap
         bool trace_logging{true};
         ExportConfig export_config{};
         StorageConfig storage_config{};
+        WorkspaceLayoutConfig workspace{};
+        std::array<NamedWorkspaceSlot, 3> workspace_slots{{
+            NamedWorkspaceSlot{"Director", {}},
+            NamedWorkspaceSlot{"Editor", {}},
+            NamedWorkspaceSlot{"Dual Monitor", {}},
+        }};
+        ProjectConfig project_config{};
+        WorkflowConfig workflow_config{};
     };
+
+    void record_recent_project(ProjectConfig& cfg, std::string_view path);
+    [[nodiscard]] std::string build_project_export_filename(
+        const ProjectConfig& project,
+        ExportFormat format);
 
     [[nodiscard]] bool is_supported_hotkey_vk(std::uint32_t vk) noexcept;
     [[nodiscard]] std::string format_hotkey(const HotkeyBinding& binding);

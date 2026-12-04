@@ -2,6 +2,28 @@
 
 All notable changes to **Skyrim Cinema** (`SkyrimCinema.dll` for Skyrim SE/AE `1.7.104.0` / SKSE64 `2.3.1`) are documented in this file.
 
+## [0.4.0] - 2026-12-04
+
+### Added
+- **Cinema Dark Studio UI & 6 Live Themes (`director_ui.cpp`, `hotkey_config.h/.cpp`):**
+  - Introduced **Cinema Dark Studio** (obsidian slate + subtle Nordic brass/gold accents + semantic green/red/cyan action controls) as Theme `0` (Default), alongside **Original DEV Blue (`1`)** and 4 palettes inspired by the showcase themes: **I. Moth Priest's Codex (`2`)**, **II. Mzulft Oculory (`3`)**, **III. Solitude Projection (`4`)**, and **IV. Sovngarde Sky-Map (`5`)**.
+  - Reordered **Record** tab to put **`DIRECTOR'S BLOCKING MODE`** (with unclipped flush-right `Reset Keys`) -> Profile/Mode -> **`Camera Blocking`** at the top, followed by **`Cinematic Shot Library (31 Shots)`**, **`Keyframe Choreography Studio`**, Preflight, and Live Camera Monitor.
+  - Added smooth snap-resize (`~680px` compact Record width on **`Hide Takes >>`** and automatic `~1260px` restoration on **`<< Show Takes`** or switching tabs) plus 1-click workflow handoffs (`Edit (NLE) ->`, `Proceed to Export ->`, `<- Back to Edit`).
+- **5-Sub-Tab Pro Settings Hub (`Project`, `Workspace & Theme`, `Workflow`, `Hotkeys`, `System & Diagnostics`):**
+  - **Project:** Active production metadata (`Project Name`, `Director`, `Scene Slate`, `Notes`) shown live in the top Director header strip, **`New Project (Create Folders)`** folder scaffolder (`Projects/<slug>/{Takes,Exports,Screenshots,Projects}`), unified 4-folder controls (`Takes`, `Exports`, `Screenshots`, `Project File`), Storage Budget gauge, **`Apply Slate -> Lower-Third`**, and a 6-slot **Recent Projects** LRU table with automatic folder switching.
+  - **Workspace & Theme:** Premiere/Avid-style **`Save Workspace`**, **`Restore Workspace`**, and **`Reset Default Workspace`** (`[Workspace]` INI geometry), 3 **Quick Layout Presets** (`Dual-Pane Studio 1260x850`, `Compact Record Bar 690x850`, `Pop-Out Dual Monitors`), and **3 Named Workspace Slots** (`[WorkspaceSlot0..2]`: `Director`, `Editor`, `Dual Monitor`).
+  - **Workflow (`[Workflow]` INI):** Persisted defaults for `Auto-Queue Recorded Take to Timeline V1`, `Auto-Open Edit (NLE) After Stop`, `Default Hide Game HUD on Rec`, `Auto-Save Project Before Export`, `Default Timeline Snap`, `Default Live WASAPI Audio Monitoring`, `Default Still Clip Duration (1.0–15.0s)`, and `Default Transition Duration (0.10–3.00s)`.
+- **Project-Informed Export & Master Audio Finishing (`hotkey_config.h/.cpp`, `video_exporter.cpp`, `director_ui.cpp`):**
+  - Added the **`Active Project`** banner in **Export** with `build_project_export_filename()` (`<ProjectName>_<SceneSlate>.mp4` / folder stem), **`Auto-Sync Export Name & Folder from Project`**, **`Sync All from Project (Name + Lower-Third)`**, and `Project Settings ->`.
+  - Upgraded `VideoExporter::worker_loop` + `mix_audio_slice()` with single-pass float **`Master Audio Gain (0%–200%)`**, **`Peak Normalize (-1.0 dBFS)`** loudness scanning, and synchronized master fade curves prior to `int16_t` quantization.
+- **Phase 4 Keyframe Choreography Studio (`dev_scenario.h/.cpp`, `director_ui.cpp`):**
+  - Added in-panel timeline keyframing directly inside **Record**: **`+ Capture Key`**, `Time (s)`, `Easing` (`smoothstep`, `linear`, `ease_in_out`, `whip_snap`, `hold`), `POV Snap`, keyframe table, **`Live Scrub Preview`**, **`Arm on Rec`**, **`Save to Library`** (atomic `custom_*.json`), and **`Edit Keys`** from the Shot Library.
+- **Phase 6 Skyrim VR Handheld SimulCam Foundation (`vr_simulcam.h/.cpp`):**
+  - Added pure C++20 VR camera math engine (`VrSimulCamController` — SLERP handheld smoothing, Gyro Horizon Leveling, 1–4 VR tripod slots with `export_slot_as_camera_rig()`, left-thumbstick lens/focus pull, left-wrist Director Slate raycast, 90 Hz frame budget checks, and late-bound `openvr_api.dll` probe with zero static OpenVR linkage).
+
+### Fixed
+- **Edit (NLE) Media Bin Layout & Selection (`director_ui.cpp`):** Replaced invalid Dear ImGui `-FLT_MIN` `ImVec2` sizes on `NleMediaBin`, `MediaBinTable`, and clip `ImGui::Selectable` rows with `0.0F` full-fill sizing, added dynamically measured action button columns (`+`, `Ren`, `Del`) so labels never truncate to single letters and drag-and-drop (`SC_MEDIA_TAKE`) + selection work across the full clip width, and split the NLE Video Monitor toolbar into 2 crisp rows.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
